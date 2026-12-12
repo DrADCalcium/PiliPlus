@@ -283,6 +283,14 @@ List<SettingsModel> get playSettings => [
       setKey: SettingBoxKey.enableArrowKeyVolume,
       defaultVal: true,
     ),
+  if (Platform.isWindows)
+    const SwitchModel(
+      title: '自动切换输入法',
+      subtitle: '播放时切换为英文，输入弹幕时切换为中文',
+      leading: Icon(Icons.keyboard_outlined),
+      setKey: SettingBoxKey.autoSwitchPlayerIme,
+      defaultVal: false,
+    ),
   const SwitchModel(
     title: '自动佩戴直播间粉丝牌',
     leading: Icon(MdiIcons.medalOutline),

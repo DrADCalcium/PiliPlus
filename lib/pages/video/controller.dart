@@ -54,6 +54,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
+import 'package:PiliPlus/utils/desktop/player_ime.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -656,6 +657,7 @@ class VideoDetailController extends GetxController
     }
     await Get.key.currentState!.push(
       PublishRoute(
+        settings: const DanmakuRouteSettings(),
         pageBuilder: (buildContext, animation, secondaryAnimation) {
           final child = SendDanmakuPanel(
             cid: cid.value,

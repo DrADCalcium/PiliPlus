@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "player_ime.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -26,7 +27,9 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
 
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  HWND view = flutter_controller_->view()->GetNativeWindow();
+  SetChildContent(view);
+  RegisterPlayerIme(flutter_controller_->engine()->messenger(), view);
 
   // flutter_controller_->engine()->SetNextFrameCallback([&]() {
   //   this->Show();

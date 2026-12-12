@@ -1021,6 +1021,10 @@ abstract final class Pref {
       !PlatformUtils.isDesktop ||
       _setting.get(SettingBoxKey.enableArrowKeyVolume, defaultValue: true);
 
+  static bool get autoSwitchPlayerIme =>
+      Platform.isWindows &&
+      _setting.get(SettingBoxKey.autoSwitchPlayerIme, defaultValue: false);
+
   static bool get pauseOnMinimize =>
       _setting.get(SettingBoxKey.pauseOnMinimize, defaultValue: false);
 

@@ -27,6 +27,7 @@ abstract final class SettingBoxKey {
       enableOnlineTotal = 'enableOnlineTotal',
       keyboardControl = 'keyboardControl',
       enableArrowKeyVolume = 'enableArrowKeyVolume',
+      autoSwitchPlayerIme = 'autoSwitchPlayerIme',
       pauseOnMinimize = 'pauseOnMinimize',
       pgcSkipType = 'pgcSkipType',
       audioPlayMode = 'audioPlayMode',

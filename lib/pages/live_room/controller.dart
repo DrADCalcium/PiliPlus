@@ -38,6 +38,7 @@ import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/danmaku_utils.dart';
+import 'package:PiliPlus/utils/desktop/player_ime.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/get_ext.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
@@ -312,6 +313,7 @@ class LiveRoomController extends GetxController
     getUserMedal();
     Get.key.currentState!.push(
       PublishRoute(
+        settings: const DanmakuRouteSettings(),
         barrierColor: Colors.transparent,
         pageBuilder: (context, animation, secondaryAnimation) {
           return Theme(
