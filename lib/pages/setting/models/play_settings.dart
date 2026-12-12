@@ -276,6 +276,13 @@ List<SettingsModel> get playSettings => [
     setKey: SettingBoxKey.keyboardControl,
     defaultVal: true,
   ),
+  if (PlatformUtils.isDesktop)
+    const SwitchModel(
+      title: '上下方向键调节音量',
+      leading: Icon(Icons.swap_vert),
+      setKey: SettingBoxKey.enableArrowKeyVolume,
+      defaultVal: true,
+    ),
   const SwitchModel(
     title: '自动佩戴直播间粉丝牌',
     leading: Icon(MdiIcons.medalOutline),

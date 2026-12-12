@@ -8,6 +8,7 @@ import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/services.dart'
     show KeyDownEvent, KeyUpEvent, LogicalKeyboardKey, HardwareKeyboard;
@@ -90,7 +91,13 @@ class PlayerFocus extends StatelessWidget {
           ..longPressTimer?.cancel()
           ..longPressTimer = Timer.periodic(
             const Duration(milliseconds: 150),
-            (_) => _setVolume(isIncrease: isIncrease),
+            (timer) {
+              if (!Pref.enableArrowKeyVolume) {
+                timer.cancel();
+                return;
+              }
+              _setVolume(isIncrease: isIncrease);
+            },
           );
       }
     } else if (event is KeyUpEvent) {
@@ -127,7 +134,9 @@ class PlayerFocus extends StatelessWidget {
 
     final isArrowUp = key == LogicalKeyboardKey.arrowUp;
     if (isArrowUp || key == LogicalKeyboardKey.arrowDown) {
-      _updateVolume(event, isIncrease: isArrowUp);
+      if (Pref.enableArrowKeyVolume) {
+        _updateVolume(event, isIncrease: isArrowUp);
+      }
       return true;
     }
 
