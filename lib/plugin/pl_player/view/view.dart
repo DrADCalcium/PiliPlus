@@ -119,6 +119,11 @@ class PLVideoPlayer extends StatefulWidget {
   State<PLVideoPlayer> createState() => _PLVideoPlayerState();
 }
 
+class _LevelDrag {
+  double? value;
+  double pendingDy = 0;
+}
+
 class _PLVideoPlayerState extends State<PLVideoPlayer>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   late AnimationController _animationController;
@@ -141,6 +146,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   GestureType? _gestureType;
   Offset? _initialFocalPoint;
+  _LevelDrag? _levelDrag;
 
   bool _pauseDueToPauseUponEnteringBackgroundMode = false;
 
@@ -918,8 +924,58 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPanStart(ScaleStartDetails details) {
+    _levelDrag = null;
     _gestureType = null;
     _initialFocalPoint = details.localFocalPoint;
+  }
+
+  Future<void> _startLevelDrag() async {
+    final drag = _LevelDrag();
+    _levelDrag = drag;
+    final isBrightness = _gestureType == .left;
+    final current = isBrightness ? _brightnessValue : plPlayerController.volume;
+    double? initial;
+    try {
+      initial = isBrightness
+          ? await ScreenBrightnessPlatform.instance.application
+          : await FlutterVolumeController.getVolume();
+    } catch (_) {}
+    if (!mounted || _levelDrag != drag) return;
+
+    current.value = initial ?? current.value;
+    drag.value = current.value;
+    if (drag.pendingDy != 0) {
+      _updateLevelDrag(drag.pendingDy);
+    }
+  }
+
+  void _updateLevelDrag(double dy) {
+    final drag = _levelDrag;
+    if (drag != null && drag.value == null) {
+      drag.pendingDy += dy;
+      return;
+    }
+
+    if (_gestureType == .left) {
+      final brightness = clampDouble(
+        (drag?.value ?? _brightnessValue.value) - dy / (maxHeight * 3),
+        0.0,
+        1.0,
+      );
+      drag?.value = brightness;
+      setBrightness(brightness);
+    } else {
+      EasyThrottle.throttle('setVolume', const Duration(milliseconds: 20), () {
+        final current = drag?.value ?? plPlayerController.volume.value;
+        final volume = clampDouble(
+          current - dy / (maxHeight * 0.5),
+          0.0,
+          plPlayerController.maxVolume,
+        );
+        drag?.value = volume;
+        plPlayerController.setVolume(volume);
+      });
+    }
   }
 
   void _onScaleUpdate(double scale) {
@@ -1004,6 +1060,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           // 右边区域
           _gestureType = .right;
         }
+        if (PlatformUtils.isMobile && _gestureType != .center) {
+          _startLevelDrag();
+        }
       }
       return;
     }
@@ -1050,12 +1109,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       }
 
       _onHorizontalDragUpdate(delta.dx);
-    } else if (_gestureType == .left) {
-      // 左边区域 👈
-      final double level = maxHeight * 3;
-      final double brightness = (_brightnessValue.value - delta.dy / level)
-          .clamp(0.0, 1.0);
-      setBrightness(brightness);
+    } else if (_gestureType == .left || _gestureType == .right) {
+      _updateLevelDrag(delta.dy);
     } else if (_gestureType == .center) {
       // 全屏
       const double threshold = 2.5; // 滑动阈值
@@ -1080,19 +1135,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           );
         }
       }
-    } else if (_gestureType == .right) {
-      // 右边区域
-      EasyThrottle.throttle(
-        'setVolume',
-        const Duration(milliseconds: 20),
-        () => plPlayerController.setVolume(
-          clampDouble(
-            plPlayerController.volume.value - delta.dy / (maxHeight * 0.5),
-            0.0,
-            plPlayerController.maxVolume,
-          ),
-        ),
-      );
     }
   }
 
@@ -1100,6 +1142,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     if (_gestureType == .horizontal) {
       _onHorizontalDragEnd();
     }
+    _levelDrag = null;
     _initialFocalPoint = null;
     _gestureType = null;
   }
