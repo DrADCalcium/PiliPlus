@@ -120,8 +120,14 @@ class PLVideoPlayer extends StatefulWidget {
 }
 
 class _LevelDrag {
+  _LevelDrag(this.isBrightness, this.pendingDy);
+
+  final bool isBrightness;
+  double pendingDy;
   double? value;
-  double pendingDy = 0;
+  int? frameId;
+  bool ended = false;
+  bool restoreAnimation = false;
 }
 
 class _PLVideoPlayerState extends State<PLVideoPlayer>
@@ -358,8 +364,20 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     }
   }
 
+  Future<void> _setBrightnessAnimation(bool enabled) async {
+    try {
+      await ScreenBrightnessPlatform.instance.setAnimate(enabled);
+    } catch (_) {}
+  }
+
   Future<void> setBrightness(double value) async {
     _brightnessValue.value = value;
+    plPlayerController.brightness.value = value;
+    _brightnessIndicator.value = true;
+    _brightnessTimer?.cancel();
+    _brightnessTimer = Timer(const Duration(milliseconds: 200), () {
+      _brightnessIndicator.value = false;
+    });
     try {
       if (Platform.isIOS || plPlayerController.setSystemBrightness) {
         await ScreenBrightnessPlatform.instance.setSystemScreenBrightness(
@@ -371,14 +389,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         );
       }
     } catch (_) {}
-    _brightnessIndicator.value = true;
-    _brightnessTimer?.cancel();
-    _brightnessTimer = Timer(const Duration(milliseconds: 200), () {
-      if (mounted) {
-        _brightnessIndicator.value = false;
-      }
-    });
-    plPlayerController.brightness.value = value;
   }
 
   @override
@@ -389,6 +399,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     _longPressRecognizer?.dispose();
     _doubleTapGestureRecognizer.dispose();
     _scaleGestureRecognizer.dispose();
+    _endLevelDrag(cancel: true);
+    _brightnessTimer?.cancel();
     _brightnessListener?.cancel();
     _resetSubPaddingIfNeeded();
     _controlsListener?.cancel();
@@ -924,57 +936,89 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPanStart(ScaleStartDetails details) {
-    _levelDrag = null;
+    _endLevelDrag(cancel: true);
     _gestureType = null;
     _initialFocalPoint = details.localFocalPoint;
   }
 
-  Future<void> _startLevelDrag() async {
-    final drag = _LevelDrag();
-    _levelDrag = drag;
+  Future<void> _startLevelDrag(double dy) async {
     final isBrightness = _gestureType == .left;
+    final drag = _LevelDrag(isBrightness, dy);
+    _levelDrag = drag;
     final current = isBrightness ? _brightnessValue : plPlayerController.volume;
+    final animation = isBrightness
+        ? ScreenBrightnessPlatform.instance.isAnimate.catchError((_) => false)
+        : null;
     double? initial;
     try {
       initial = isBrightness
           ? await ScreenBrightnessPlatform.instance.application
           : await FlutterVolumeController.getVolume();
     } catch (_) {}
+    final animated = animation != null && await animation;
     if (!mounted || _levelDrag != drag) return;
 
+    if (animated) {
+      drag.restoreAnimation = true;
+      unawaited(_setBrightnessAnimation(false));
+    }
     current.value = initial ?? current.value;
     drag.value = current.value;
     if (drag.pendingDy != 0) {
-      _updateLevelDrag(drag.pendingDy);
+      _updateLevelDrag(drag.pendingDy, immediate: true);
     }
+    if (drag.ended) _endLevelDrag();
   }
 
-  void _updateLevelDrag(double dy) {
+  void _updateLevelDrag(double dy, {bool immediate = false}) {
     final drag = _levelDrag;
-    if (drag != null && drag.value == null) {
+    if (drag == null) {
+      if (PlatformUtils.isDesktop) _adjustDesktopVolume(dy);
+      return;
+    }
+    final current = drag.value;
+    if (current == null) {
       drag.pendingDy += dy;
       return;
     }
 
-    if (_gestureType == .left) {
-      final brightness = clampDouble(
-        (drag?.value ?? _brightnessValue.value) - dy / (maxHeight * 3),
-        0.0,
-        1.0,
-      );
-      drag?.value = brightness;
-      setBrightness(brightness);
+    drag.value = clampDouble(
+      current - dy / (maxHeight * (drag.isBrightness ? 3 : 0.5)),
+      0.0,
+      drag.isBrightness ? 1.0 : plPlayerController.maxVolume,
+    );
+    if (immediate) {
+      _applyLevelDrag(drag);
     } else {
-      EasyThrottle.throttle('setVolume', const Duration(milliseconds: 20), () {
-        final current = drag?.value ?? plPlayerController.volume.value;
-        final volume = clampDouble(
-          current - dy / (maxHeight * 0.5),
-          0.0,
-          plPlayerController.maxVolume,
-        );
-        drag?.value = volume;
-        plPlayerController.setVolume(volume);
+      drag.frameId ??= WidgetsBinding.instance.scheduleFrameCallback((_) {
+        drag.frameId = null;
+        if (mounted && _levelDrag == drag) _applyLevelDrag(drag);
       });
+    }
+  }
+
+  void _applyLevelDrag(_LevelDrag drag) {
+    if (drag.isBrightness) {
+      setBrightness(drag.value!);
+    } else {
+      plPlayerController.setVolume(drag.value!);
+    }
+  }
+
+  void _endLevelDrag({bool cancel = false}) {
+    final drag = _levelDrag;
+    if (drag == null) return;
+    if (!cancel && drag.value == null) {
+      drag.ended = true;
+      return;
+    }
+    _levelDrag = null;
+    if (drag.frameId case final id?) {
+      WidgetsBinding.instance.cancelFrameCallbackWithId(id);
+      if (!cancel) _applyLevelDrag(drag);
+    }
+    if (drag.restoreAnimation) {
+      unawaited(_setBrightnessAnimation(true));
     }
   }
 
@@ -1061,7 +1105,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           _gestureType = .right;
         }
         if (PlatformUtils.isMobile && _gestureType != .center) {
-          _startLevelDrag();
+          _startLevelDrag(cumulativeDelta.dy);
         }
       }
       return;
@@ -1142,7 +1186,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     if (_gestureType == .horizontal) {
       _onHorizontalDragEnd();
     }
-    _levelDrag = null;
+    _endLevelDrag();
     _initialFocalPoint = null;
     _gestureType = null;
   }
@@ -1297,6 +1341,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
+    _endLevelDrag(cancel: true);
     _pendingFullScreenToggle = null;
   }
 
@@ -1325,19 +1370,22 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         return;
       }
 
-      EasyThrottle.throttle(
-        'setVolume',
-        const Duration(milliseconds: 20),
-        () => plPlayerController.setVolume(
-          clampDouble(
-            plPlayerController.volume.value -
-                event.localPanDelta.dy / (maxHeight * 0.5),
-            0.0,
-            plPlayerController.maxVolume,
-          ),
-        ),
-      );
+      _adjustDesktopVolume(event.localPanDelta.dy);
     }
+  }
+
+  void _adjustDesktopVolume(double dy) {
+    EasyThrottle.throttle(
+      'setVolume',
+      const Duration(milliseconds: 20),
+      () => plPlayerController.setVolume(
+        clampDouble(
+          plPlayerController.volume.value - dy / (maxHeight * 0.5),
+          0.0,
+          plPlayerController.maxVolume,
+        ),
+      ),
+    );
   }
 
   void _onPointerPanZoomEnd(PointerPanZoomEndEvent event) {
@@ -1519,10 +1567,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             child: Obx(
               () {
                 final volume = plPlayerController.volume.value;
+                final visible = plPlayerController.volumeIndicator.value;
                 return AnimatedOpacity(
                   curve: Curves.easeInOut,
-                  opacity: plPlayerController.volumeIndicator.value ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 150),
+                  opacity: visible ? 1.0 : 0.0,
+                  duration: visible && PlatformUtils.isMobile
+                      ? Duration.zero
+                      : const Duration(milliseconds: 150),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
@@ -1571,7 +1622,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
               () => AnimatedOpacity(
                 curve: Curves.easeInOut,
                 opacity: _brightnessIndicator.value ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 150),
+                duration: _brightnessIndicator.value
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,

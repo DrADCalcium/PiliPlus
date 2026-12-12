@@ -1274,19 +1274,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   final double maxVolume = PlatformUtils.isDesktop ? Pref.maxVolume : 1.0;
   Future<void> setVolume(double volume, {bool showIndicator = true}) async {
-    if (this.volume.value != volume) {
-      this.volume.value = volume;
-      try {
-        if (PlatformUtils.isDesktop) {
-          await setVolumeCapped(_videoPlayerController, volume);
-        } else {
-          FlutterVolumeController.updateShowSystemUI(false);
-          await FlutterVolumeController.setVolume(volume);
-        }
-      } catch (err) {
-        if (kDebugMode) debugPrint(err.toString());
-      }
-    }
     if (showIndicator) {
       volumeIndicator.value = true;
     }
@@ -1299,6 +1286,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         setting.put(SettingBoxKey.desktopVolume, volume.toPrecision(3));
       }
     });
+    if (this.volume.value != volume) {
+      this.volume.value = volume;
+      try {
+        if (PlatformUtils.isDesktop) {
+          await setVolumeCapped(_videoPlayerController, volume);
+        } else {
+          await Future.wait<void>([
+            if (FlutterVolumeController.showSystemUI)
+              FlutterVolumeController.updateShowSystemUI(false),
+            FlutterVolumeController.setVolume(volume),
+          ]);
+        }
+      } catch (err) {
+        if (kDebugMode) debugPrint(err.toString());
+      }
+    }
   }
 
   /// Toggle Change the videofit accordingly
