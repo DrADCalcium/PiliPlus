@@ -98,22 +98,25 @@ class WindowController {
     }
   }
 
+  bool _shouldSaveBounds(nativeapi.Window window) {
+    if (PlPlayerController.instance?.updatePipBounds(window) ?? false) {
+      return false;
+    }
+    // The window may have changed state during the debounce delay.
+    return !Platform.isWindows ||
+        !(window.isMaximized || window.isMinimized || window.isFullScreen);
+  }
+
   void onWindowMoved() {
     final window = _window;
-    if (window == null) return;
-    if (PlPlayerController.instance?.updatePipBounds(window) ?? false) {
-      return;
-    }
+    if (window == null || !_shouldSaveBounds(window)) return;
     final position = window.position;
     _setting.put(SettingBoxKey.windowPosition, [position.x, position.y]);
   }
 
   void onWindowResized() {
     final window = _window;
-    if (window == null) return;
-    if (PlPlayerController.instance?.updatePipBounds(window) ?? false) {
-      return;
-    }
+    if (window == null || !_shouldSaveBounds(window)) return;
     final bounds = window.bounds;
     _setting.putAll({
       SettingBoxKey.windowSize: [bounds.width, bounds.height],
