@@ -8,6 +8,11 @@ on:
         required: false
         default: ""
         type: string
+      ref:
+        description: "git ref to checkout"
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
 
 jobs:
@@ -19,6 +24,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref || '' }}
 
       - name: Setup flutter
         uses: subosito/flutter-action@v2
@@ -43,11 +49,11 @@ jobs:
           zip -r9 PiliPlus_ios_${{env.version}}.ipa Payload/Runner.app
 
       - name: Release
-        if: ${{ github.event.inputs.tag != '' }}
+        if: ${{ (inputs.tag || github.event.inputs.tag || '') != '' }}
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event.inputs.tag }}
-          name: ${{ github.event.inputs.tag }}
+          tag_name: ${{ inputs.tag || github.event.inputs.tag }}
+          name: ${{ inputs.tag || github.event.inputs.tag }}
           files: |
             PiliPlus_ios_*.ipa
 

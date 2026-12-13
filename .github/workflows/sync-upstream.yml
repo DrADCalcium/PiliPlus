@@ -1,0 +1,549 @@
+name: Sync Upstream & Auto Release
+
+on:
+  schedule:
+    # Check upstream every 6 hours (UTC 00:00, 06:00, 12:00, 18:00)
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      sync_main:
+        description: "Sync upstream main commits into fork main"
+        required: false
+        default: true
+        type: boolean
+      check_release:
+        description: "Check upstream latest release (including same-tag rebuilds) and build Win x64 + iOS IPA"
+        required: false
+        default: true
+        type: boolean
+      force_build_tag:
+        description: "Optional: force build Win x64 + iOS IPA for a tag (e.g. 2.2.1 or latest) from current main"
+        required: false
+        default: ""
+        type: string
+      build_win_x64:
+        description: "Build Windows x64 when releasing"
+        required: false
+        default: true
+        type: boolean
+      build_ios:
+        description: "Build iOS IPA when releasing"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: bggRGjQaUbCoE/PiliPlus
+  UPSTREAM_BRANCH: main
+  FORK_BRANCH: main
+
+jobs:
+  sync:
+    if: github.repository != 'bggRGjQaUbCoE/PiliPlus'
+    name: Sync Upstream & Check Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      actions: write
+    outputs:
+      should_build: ${{ steps.sync.outputs.should_build }}
+      trigger_fallback: ${{ steps.sync.outputs.trigger_fallback }}
+      release_tag: ${{ steps.sync.outputs.release_tag }}
+      release_sha: ${{ steps.sync.outputs.release_sha }}
+      build_win_x64: ${{ steps.sync.outputs.build_win_x64 }}
+      build_ios: ${{ steps.sync.outputs.build_ios }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.FORK_BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Sync upstream and check latest release
+        id: sync
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_PAT: ${{ secrets.SYNC_PAT }}
+          SYNC_MAIN: ${{ github.event_name != 'workflow_dispatch' || inputs.sync_main }}
+          CHECK_RELEASE: ${{ github.event_name != 'workflow_dispatch' || inputs.check_release }}
+          FORCE_BUILD_TAG: ${{ inputs.force_build_tag || '' }}
+          BUILD_WIN_X64: ${{ github.event_name != 'workflow_dispatch' || inputs.build_win_x64 }}
+          BUILD_IOS: ${{ github.event_name != 'workflow_dispatch' || inputs.build_ios }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+
+          SHOULD_BUILD="false"
+          TRIGGER_FALLBACK="false"
+          RELEASE_TAG=""
+          RELEASE_SHA=""
+          DISPATCH_REF=""
+          HAD_SYNC_ISSUE="false"
+          UPSTREAM_MAIN_FETCHED="false"
+          SUMMARY_LINES=()
+
+          fetch_upstream_main() {
+            if [ "$UPSTREAM_MAIN_FETCHED" != "true" ]; then
+              git fetch --no-tags upstream "${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}"
+              UPSTREAM_MAIN_FETCHED="true"
+            fi
+          }
+
+          upsert_sync_issue() {
+            local title="$1"
+            local body_file="$2"
+            GH_TOKEN="$GITHUB_TOKEN" gh label create "auto-sync" \
+              --repo "$GITHUB_REPOSITORY" \
+              --color "d93f0b" \
+              --description "Upstream auto-sync notifications" \
+              --force >/dev/null 2>&1 || true
+
+            local existing
+            existing=$(GH_TOKEN="$GITHUB_TOKEN" gh issue list \
+              --repo "$GITHUB_REPOSITORY" \
+              --label "auto-sync" \
+              --state open \
+              --json number \
+              --jq '.[0].number // empty')
+
+            if [ -n "$existing" ]; then
+              GH_TOKEN="$GITHUB_TOKEN" gh issue edit "$existing" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "$title" \
+                --body-file "$body_file" >/dev/null
+              echo "Updated existing sync issue #${existing}"
+            else
+              if ! GH_TOKEN="$GITHUB_TOKEN" gh issue create \
+                --repo "$GITHUB_REPOSITORY" \
+                --label "auto-sync" \
+                --assignee "$GITHUB_REPOSITORY_OWNER" \
+                --title "$title" \
+                --body-file "$body_file" >/dev/null 2>&1; then
+                GH_TOKEN="$GITHUB_TOKEN" gh issue create \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --label "auto-sync" \
+                  --title "$title" \
+                  --body-file "$body_file" >/dev/null
+              fi
+              echo "Created new sync issue: ${title}"
+            fi
+          }
+
+          close_sync_issues() {
+            local head_sha="$1"
+            local numbers
+            numbers=$(GH_TOKEN="$GITHUB_TOKEN" gh issue list \
+              --repo "$GITHUB_REPOSITORY" \
+              --label "auto-sync" \
+              --state open \
+              --json number \
+              --jq '.[].number')
+
+            if [ -n "$numbers" ]; then
+              for num in $numbers; do
+                GH_TOKEN="$GITHUB_TOKEN" gh issue comment "$num" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --body "上游自动同步已恢复成功（当前提交：\`${head_sha}\`），自动关闭此 Issue。" >/dev/null || true
+                GH_TOKEN="$GITHUB_TOKEN" gh issue close "$num" \
+                  --repo "$GITHUB_REPOSITORY" >/dev/null || true
+              done
+            fi
+          }
+
+          push_main() {
+            local label="$1"
+            local err_file
+            err_file=$(mktemp)
+            if git push origin "HEAD:refs/heads/${FORK_BRANCH}" 2>"$err_file"; then
+              rm -f "$err_file"
+              return 0
+            fi
+
+            local err_msg
+            err_msg=$(cat "$err_file")
+            rm -f "$err_file"
+            echo "::error::git push failed while syncing ${label}: ${err_msg}"
+
+            local issue_body
+            issue_body=$(mktemp)
+            if echo "$err_msg" | grep -qiE "workflow|without.*workflows.*permission|refusing to allow"; then
+              cat >"$issue_body" <<EOF
+          自动合并 \`${label}\` 成功（无代码冲突），但推送到 \`${FORK_BRANCH}\` 时被 GitHub 拒绝，因为上游本次更新修改了 \`.github/workflows/\` 下的工作流文件，而默认的 \`GITHUB_TOKEN\` 没有修改工作流的权限。
+
+          cc @${GITHUB_REPOSITORY_OWNER}
+
+          ### 推荐解决方法（配置一次，以后全自动）
+          1. 在 GitHub 生成一个 Personal Access Token：
+             - **Classic PAT**：勾选 \`repo\` 和 \`workflow\` 权限；或
+             - **Fine-grained PAT**：仅授权本仓库，开启 **Contents (Read and write)**、**Workflows (Read and write)**、**Actions (Read and write)**。
+          2. 进入本仓库 **Settings → Secrets and variables → Actions → New repository secret**，添加名为 \`SYNC_PAT\` 的 Secret。
+          3. 手动重新运行 **Sync Upstream & Auto Release** 工作流即可完成同步与构建。
+
+          ### 临时本地同步命令
+          \`\`\`bash
+          git remote add upstream https://github.com/${UPSTREAM_REPO}.git 2>/dev/null || true
+          git fetch upstream
+          git checkout ${FORK_BRANCH}
+          git pull origin ${FORK_BRANCH}
+          git merge upstream/${UPSTREAM_BRANCH}
+          git push origin ${FORK_BRANCH}
+          \`\`\`
+
+          <details>
+          <summary>原始错误日志</summary>
+
+          \`\`\`
+          ${err_msg}
+          \`\`\`
+          </details>
+          EOF
+              upsert_sync_issue "[Auto Sync] 需要 SYNC_PAT 权限以同步上游工作流变更 (${label})" "$issue_body"
+            else
+              cat >"$issue_body" <<EOF
+          自动合并 \`${label}\` 成功，但推送到 \`origin/${FORK_BRANCH}\` 失败。
+
+          \`\`\`
+          ${err_msg}
+          \`\`\`
+          EOF
+              upsert_sync_issue "[Auto Sync] 推送上游同步提交失败 (${label})" "$issue_body"
+            fi
+            rm -f "$issue_body"
+            return 1
+          }
+
+          merge_ref() {
+            local target_ref="$1"
+            local label="$2"
+
+            if git merge-base --is-ancestor "$target_ref" HEAD; then
+              echo "Already up to date with ${label}."
+              return 0
+            fi
+
+            echo "Merging ${label} (${target_ref}) into ${FORK_BRANCH}..."
+            if git merge --no-edit -m "chore(sync): merge ${label}" "$target_ref"; then
+              if push_main "$label"; then
+                SUMMARY_LINES+=("- 已自动合并并推送 \`${label}\`（保留了本仓库所有自定义修改）")
+                return 0
+              else
+                return 3
+              fi
+            else
+              local conflicts
+              conflicts=$(git diff --name-only --diff-filter=U || true)
+              git merge --abort || true
+              echo "::error::Merge conflict while syncing ${label}."
+              echo "Conflicting files:"
+              echo "$conflicts"
+
+              local issue_body
+              issue_body=$(mktemp)
+              cat >"$issue_body" <<EOF
+          自动同步 \`${label}\` 时检测到代码冲突。为了保护你的自定义功能修改不被覆盖，本次同步已安全中止，未向 \`${FORK_BRANCH}\` 推送任何改动。
+
+          cc @${GITHUB_REPOSITORY_OWNER}
+
+          ### 冲突文件
+          \`\`\`
+          ${conflicts:-"(未能识别具体冲突文件，请查看 Actions 日志)"}
+          \`\`\`
+
+          ### 本地解决步骤（保留你的功能修改）
+          \`\`\`bash
+          git remote add upstream https://github.com/${UPSTREAM_REPO}.git 2>/dev/null || true
+          git fetch upstream --tags
+          git checkout ${FORK_BRANCH}
+          git pull origin ${FORK_BRANCH}
+          git merge ${target_ref}
+          # 手动解决上述冲突，保留你的自定义功能后：
+          git add .
+          git commit
+          git push origin ${FORK_BRANCH}
+          \`\`\`
+
+          解决并推送后，重新运行 **Sync Upstream & Auto Release** 工作流（或等待下次定时触发），即可自动触发对应版本的 Windows x64 和 iOS IPA 构建并关闭本 Issue。
+          EOF
+              upsert_sync_issue "[Auto Sync] 合并上游冲突，需手动处理 (${label})" "$issue_body"
+              rm -f "$issue_body"
+              return 2
+            fi
+          }
+
+          # Query upstream latest release metadata (excludes drafts & prereleases)
+          UPSTREAM_TAG=""
+          UPSTREAM_RELEASE_NAME=""
+          UPSTREAM_RELEASE_URL=""
+          UPSTREAM_RELEASE_BODY=""
+          UPSTREAM_MAX_BUILD=0
+          UPSTREAM_ASSET_SHORT_SHA=""
+          if [ "$CHECK_RELEASE" = "true" ] || [ "$FORCE_BUILD_TAG" = "latest" ]; then
+            UPSTREAM_RELEASE_JSON=$(GH_TOKEN="$GITHUB_TOKEN" gh api "repos/${UPSTREAM_REPO}/releases/latest" 2>/dev/null || true)
+            if [ -n "$UPSTREAM_RELEASE_JSON" ]; then
+              UPSTREAM_TAG=$(echo "$UPSTREAM_RELEASE_JSON" | jq -r '.tag_name // empty')
+              UPSTREAM_RELEASE_NAME=$(echo "$UPSTREAM_RELEASE_JSON" | jq -r '.name // empty')
+              UPSTREAM_RELEASE_URL=$(echo "$UPSTREAM_RELEASE_JSON" | jq -r '.html_url // empty')
+              UPSTREAM_RELEASE_BODY=$(echo "$UPSTREAM_RELEASE_JSON" | jq -r '.body // empty')
+              UPSTREAM_MAX_BUILD=$(echo "$UPSTREAM_RELEASE_JSON" | jq -r '
+                [(.assets // [])[].name | capture("\\+(?<n>[0-9]+)")? | .n | tonumber] | max // 0
+              ')
+              if [ "$UPSTREAM_MAX_BUILD" -gt 0 ]; then
+                UPSTREAM_ASSET_SHORT_SHA=$(echo "$UPSTREAM_RELEASE_JSON" | jq -r --arg b "$UPSTREAM_MAX_BUILD" '
+                  [(.assets // [])[].name | capture("-(?<sha>[0-9a-f]{7,40})\\+" + $b + "(?:[^0-9]|$)")? | .sha] | first // empty
+                ')
+              fi
+              echo "Upstream latest release: tag=${UPSTREAM_TAG}, max_build=${UPSTREAM_MAX_BUILD}, asset_sha=${UPSTREAM_ASSET_SHORT_SHA:-none}"
+            else
+              echo "No upstream latest release found."
+            fi
+          fi
+
+          # Phase 1: Check if upstream published a new release OR republished an existing tag
+          # with a newer build number / commit (e.g. reusing tag 2.2.1 with +5660 assets).
+          if [ "$CHECK_RELEASE" = "true" ] && [ -z "$FORCE_BUILD_TAG" ] && [ -n "$UPSTREAM_TAG" ]; then
+            fetch_upstream_main
+            git fetch --no-tags upstream "refs/tags/${UPSTREAM_TAG}:refs/upstream-tags/${UPSTREAM_TAG}"
+            UPSTREAM_TAG_SHA=$(git rev-parse "refs/upstream-tags/${UPSTREAM_TAG}^{commit}")
+            UPSTREAM_TAG_COUNT=$(git rev-list --count "$UPSTREAM_TAG_SHA")
+
+            TARGET_UPSTREAM_SHA="$UPSTREAM_TAG_SHA"
+            if [ -n "$UPSTREAM_ASSET_SHORT_SHA" ] && RESOLVED_SHA=$(git rev-parse --verify "${UPSTREAM_ASSET_SHORT_SHA}^{commit}" 2>/dev/null); then
+              TARGET_UPSTREAM_SHA="$RESOLVED_SHA"
+            elif [ "$UPSTREAM_MAX_BUILD" -gt "$UPSTREAM_TAG_COUNT" ]; then
+              TARGET_UPSTREAM_SHA=$(git rev-parse "refs/remotes/upstream/${UPSTREAM_BRANCH}^{commit}")
+            fi
+            echo "Resolved upstream release target commit: ${TARGET_UPSTREAM_SHA} (tag commit: ${UPSTREAM_TAG_SHA}, tag count: ${UPSTREAM_TAG_COUNT})"
+
+            NEED_RELEASE="false"
+            IS_RELEASE_UPDATE="false"
+            RELEASE_REASON=""
+
+            FORK_RELEASE_JSON=$(GH_TOKEN="$GITHUB_TOKEN" gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${UPSTREAM_TAG}" 2>/dev/null || true)
+            FORK_RELEASE_ID=$(echo "$FORK_RELEASE_JSON" | jq -r '.id // empty' 2>/dev/null || true)
+
+            if [ -z "$FORK_RELEASE_ID" ]; then
+              NEED_RELEASE="true"
+              IS_RELEASE_UPDATE="false"
+              RELEASE_REASON="new release ${UPSTREAM_TAG}"
+            else
+              FORK_RELEASE_BODY=$(echo "$FORK_RELEASE_JSON" | jq -r '.body // empty')
+              PREV_BUILD=$(printf '%s' "$FORK_RELEASE_BODY" | sed -nE 's/.*<!-- upstream-sync:.*build=([0-9]+).*/\1/p' | head -n1 || true)
+              PREV_SHA=$(printf '%s' "$FORK_RELEASE_BODY" | sed -nE 's/.*<!-- upstream-sync:.*sha=([0-9a-f]+).*/\1/p' | head -n1 || true)
+              echo "Fork existing release ${UPSTREAM_TAG}: prev_build=${PREV_BUILD:-none}, prev_sha=${PREV_SHA:-none}"
+
+              if [ -n "$PREV_BUILD" ] || [ -n "$PREV_SHA" ]; then
+                if [ "$UPSTREAM_MAX_BUILD" -gt "${PREV_BUILD:-0}" ]; then
+                  NEED_RELEASE="true"
+                  IS_RELEASE_UPDATE="true"
+                  RELEASE_REASON="same tag ${UPSTREAM_TAG} updated build (${PREV_BUILD:-0} -> ${UPSTREAM_MAX_BUILD})"
+                elif [ -n "$PREV_SHA" ] && [ "$TARGET_UPSTREAM_SHA" != "$PREV_SHA" ] && ! git merge-base --is-ancestor "$TARGET_UPSTREAM_SHA" "$PREV_SHA" 2>/dev/null; then
+                  NEED_RELEASE="true"
+                  IS_RELEASE_UPDATE="true"
+                  RELEASE_REASON="same tag ${UPSTREAM_TAG} updated commit (${PREV_SHA:0:9} -> ${TARGET_UPSTREAM_SHA:0:9})"
+                fi
+              else
+                # Fork release existed without sync marker (e.g. manually created); compare against fork tag commit
+                FORK_TAG_SHA=$(git rev-parse --verify "refs/tags/${UPSTREAM_TAG}^{commit}" 2>/dev/null || true)
+                if [ -n "$FORK_TAG_SHA" ] && ! git merge-base --is-ancestor "$TARGET_UPSTREAM_SHA" "$FORK_TAG_SHA" 2>/dev/null; then
+                  NEED_RELEASE="true"
+                  IS_RELEASE_UPDATE="true"
+                  RELEASE_REASON="same tag ${UPSTREAM_TAG} has newer upstream commit (${TARGET_UPSTREAM_SHA:0:9})"
+                fi
+              fi
+            fi
+
+            if [ "$NEED_RELEASE" != "true" ]; then
+              UPSTREAM_LABEL="${UPSTREAM_TAG}"
+              if [ "$UPSTREAM_MAX_BUILD" -gt 0 ]; then
+                UPSTREAM_LABEL="${UPSTREAM_TAG}+${UPSTREAM_MAX_BUILD}"
+              fi
+              echo "Fork release ${UPSTREAM_TAG} is already up to date with upstream ${UPSTREAM_LABEL}."
+              SUMMARY_LINES+=("- 上游最新版本为 \`${UPSTREAM_LABEL}\`（\`${TARGET_UPSTREAM_SHA:0:9}\`），本仓库已同步构建，无需重复构建")
+            else
+              UPSTREAM_LABEL="${UPSTREAM_TAG}"
+              if [ "$UPSTREAM_MAX_BUILD" -gt 0 ]; then
+                UPSTREAM_LABEL="${UPSTREAM_TAG}+${UPSTREAM_MAX_BUILD}"
+              fi
+              echo "Upstream release trigger (${RELEASE_REASON}): ${UPSTREAM_LABEL}"
+
+              if merge_ref "$TARGET_UPSTREAM_SHA" "upstream release ${UPSTREAM_LABEL}"; then
+                RELEASE_SHA=$(git rev-parse HEAD)
+                RELEASE_TAG="$UPSTREAM_TAG"
+                DISPATCH_REF="$RELEASE_TAG"
+                SHOULD_BUILD="true"
+
+                CUSTOM_COMMITS=$(git log --no-merges --format="- %h %s" "${TARGET_UPSTREAM_SHA}..${RELEASE_SHA}" || true)
+                NOTES_FILE=$(mktemp)
+                {
+                  echo "> 基于上游版本 [${UPSTREAM_LABEL}](${UPSTREAM_RELEASE_URL})（提交 \`${TARGET_UPSTREAM_SHA:0:9}\`）自动同步构建，保留本仓库全部自定义功能修改。"
+                  echo ""
+                  if [ -n "$CUSTOM_COMMITS" ]; then
+                    echo "### 本仓库保留的自定义修改"
+                    echo "$CUSTOM_COMMITS"
+                    echo ""
+                  fi
+                  if [ -n "$UPSTREAM_RELEASE_BODY" ]; then
+                    echo "### 上游更新说明"
+                    echo "$UPSTREAM_RELEASE_BODY"
+                    echo ""
+                  fi
+                  echo "<!-- upstream-sync: tag=${RELEASE_TAG} build=${UPSTREAM_MAX_BUILD} sha=${TARGET_UPSTREAM_SHA} -->"
+                } >"$NOTES_FILE"
+
+                if [ "$IS_RELEASE_UPDATE" = "true" ]; then
+                  # Move the fork's release tag to the newly merged commit so build.yml builds the updated code
+                  git tag -f "$RELEASE_TAG" "$RELEASE_SHA"
+                  git push --force origin "refs/tags/${RELEASE_TAG}"
+                  GH_TOKEN="$GITHUB_TOKEN" gh release edit "$RELEASE_TAG" \
+                    --repo "$GITHUB_REPOSITORY" \
+                    --title "${UPSTREAM_RELEASE_NAME:-$RELEASE_TAG}" \
+                    --notes-file "$NOTES_FILE"
+                  SUMMARY_LINES+=("- 检测到上游沿用 tag \`${RELEASE_TAG}\` 发布了新构建 \`${UPSTREAM_LABEL}\`，已更新本仓库 tag 与 Release（提交 \`${RELEASE_SHA:0:9}\`）并启动构建 Win x64 / iOS IPA")
+                else
+                  GH_TOKEN="$GITHUB_TOKEN" gh release create "$RELEASE_TAG" \
+                    --repo "$GITHUB_REPOSITORY" \
+                    --target "$RELEASE_SHA" \
+                    --title "${UPSTREAM_RELEASE_NAME:-$RELEASE_TAG}" \
+                    --notes-file "$NOTES_FILE"
+                  SUMMARY_LINES+=("- 检测到上游新版本 \`${UPSTREAM_LABEL}\`，已在提交 \`${RELEASE_SHA:0:9}\` 创建本仓库 Release 并启动构建 Win x64 / iOS IPA")
+                fi
+                rm -f "$NOTES_FILE"
+              else
+                HAD_SYNC_ISSUE="true"
+                exit 1
+              fi
+            fi
+          fi
+
+          # Phase 2: Keep fork main synced with upstream main commits
+          if [ "$SYNC_MAIN" = "true" ]; then
+            fetch_upstream_main
+            if ! merge_ref "upstream/${UPSTREAM_BRANCH}" "upstream/${UPSTREAM_BRANCH}"; then
+              HAD_SYNC_ISSUE="true"
+              if [ "$SHOULD_BUILD" != "true" ]; then
+                exit 1
+              fi
+              echo "::warning::Release ${RELEASE_TAG} merged cleanly, but syncing extra post-release commits from upstream/${UPSTREAM_BRANCH} failed (see Issue)."
+            fi
+          fi
+
+          # Phase 3: Manual forced build for a specific tag from current main
+          if [ -n "$FORCE_BUILD_TAG" ]; then
+            TARGET_TAG="$FORCE_BUILD_TAG"
+            if [ "$TARGET_TAG" = "latest" ]; then
+              if [ -z "$UPSTREAM_TAG" ]; then
+                echo "::error::force_build_tag=latest requested, but upstream has no latest release."
+                exit 1
+              fi
+              TARGET_TAG="$UPSTREAM_TAG"
+            fi
+
+            RELEASE_TAG="$TARGET_TAG"
+            RELEASE_SHA=$(git rev-parse HEAD)
+            DISPATCH_REF="$FORK_BRANCH"
+            SHOULD_BUILD="true"
+
+            if ! GH_TOKEN="$GITHUB_TOKEN" gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              NOTES_FILE=$(mktemp)
+              {
+                echo "> 手动触发构建版本 \`${RELEASE_TAG}\`（提交 \`${RELEASE_SHA:0:9}\`），包含本仓库自定义功能修改。"
+                if [ "$RELEASE_TAG" = "$UPSTREAM_TAG" ] && [ "$UPSTREAM_MAX_BUILD" -gt 0 ]; then
+                  echo ""
+                  echo "<!-- upstream-sync: tag=${RELEASE_TAG} build=${UPSTREAM_MAX_BUILD} sha=${RELEASE_SHA} -->"
+                fi
+              } >"$NOTES_FILE"
+              GH_TOKEN="$GITHUB_TOKEN" gh release create "$RELEASE_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$RELEASE_SHA" \
+                --title "$RELEASE_TAG" \
+                --notes-file "$NOTES_FILE"
+              rm -f "$NOTES_FILE"
+            fi
+            SUMMARY_LINES+=("- 手动触发版本 \`${RELEASE_TAG}\` 构建（基于当前 \`${FORK_BRANCH}\` 提交 \`${RELEASE_SHA:0:9}\`）")
+          fi
+
+          # Phase 4: Close any previously opened sync issue when everything succeeded cleanly
+          if [ "$HAD_SYNC_ISSUE" = "false" ]; then
+            close_sync_issues "$(git rev-parse --short HEAD)"
+          fi
+
+          # Phase 5: Trigger Windows x64 and iOS IPA builds when needed
+          if [ "$SHOULD_BUILD" = "true" ] && { [ "$BUILD_WIN_X64" = "true" ] || [ "$BUILD_IOS" = "true" ]; }; then
+            if [ -n "$SYNC_PAT" ]; then
+              sleep 2
+              if GH_TOKEN="$SYNC_PAT" gh workflow run build.yml \
+                --repo "$GITHUB_REPOSITORY" \
+                --ref "$DISPATCH_REF" \
+                -f build_android=false \
+                -f build_ios="$BUILD_IOS" \
+                -f build_mac=false \
+                -f build_win_x64="$BUILD_WIN_X64" \
+                -f build_linux_x64=false \
+                -f tag="$RELEASE_TAG"; then
+                echo "Dispatched build.yml on ref ${DISPATCH_REF} for tag ${RELEASE_TAG}"
+                TRIGGER_FALLBACK="false"
+                SUMMARY_LINES+=("- 已通过 \`build.yml\`（ref: \`${DISPATCH_REF}\`）启动构建（Win x64: \`${BUILD_WIN_X64}\`, iOS: \`${BUILD_IOS}\`）")
+              else
+                echo "::warning::Failed to dispatch build.yml with SYNC_PAT; falling back to reusable workflow calls."
+                TRIGGER_FALLBACK="true"
+                SUMMARY_LINES+=("- 回退至当前工作流直接调用 \`win_x64.yml\` / \`ios.yml\` 构建（Win x64: \`${BUILD_WIN_X64}\`, iOS: \`${BUILD_IOS}\`）")
+              fi
+            else
+              echo "SYNC_PAT is not configured; using inline reusable workflow calls for Win x64 / iOS builds."
+              TRIGGER_FALLBACK="true"
+              SUMMARY_LINES+=("- 未配置 \`SYNC_PAT\`，已直接在当前工作流调用 \`win_x64.yml\` / \`ios.yml\` 构建（Win x64: \`${BUILD_WIN_X64}\`, iOS: \`${BUILD_IOS}\`）")
+            fi
+          fi
+
+          {
+            echo "should_build=${SHOULD_BUILD}"
+            echo "trigger_fallback=${TRIGGER_FALLBACK}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "release_sha=${RELEASE_SHA}"
+            echo "build_win_x64=${BUILD_WIN_X64}"
+            echo "build_ios=${BUILD_IOS}"
+          } >>"$GITHUB_OUTPUT"
+
+          {
+            echo "## Upstream Auto-Sync Summary"
+            if [ ${#SUMMARY_LINES[@]} -eq 0 ]; then
+              echo "- 本仓库与上游保持同步，无新提交或新版本。"
+            else
+              for line in "${SUMMARY_LINES[@]}"; do
+                echo "$line"
+              done
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  win_x64:
+    needs: sync
+    if: ${{ needs.sync.outputs.trigger_fallback == 'true' && needs.sync.outputs.build_win_x64 == 'true' }}
+    uses: ./.github/workflows/win_x64.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.sync.outputs.release_tag }}
+      ref: ${{ needs.sync.outputs.release_sha }}
+
+  ios:
+    needs: sync
+    if: ${{ needs.sync.outputs.trigger_fallback == 'true' && needs.sync.outputs.build_ios == 'true' }}
+    uses: ./.github/workflows/ios.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.sync.outputs.release_tag }}
+      ref: ${{ needs.sync.outputs.release_sha }}

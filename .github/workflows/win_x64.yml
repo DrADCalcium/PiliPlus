@@ -8,6 +8,11 @@ on:
         required: false
         default: ""
         type: string
+      ref:
+        description: "git ref to checkout"
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
 
 jobs:
@@ -19,6 +24,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref || '' }}
 
       - name: Setup flutter
         uses: spydon/flutter-action@3b99d4ec58c28cd8d3b9fd443e20283a35434e81 # subosito/flutter-action#409
@@ -61,11 +67,11 @@ jobs:
         shell: pwsh
 
       - name: Release
-        if: ${{ github.event.inputs.tag != '' }}
+        if: ${{ (inputs.tag || github.event.inputs.tag || '') != '' }}
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event.inputs.tag }}
-          name: ${{ github.event.inputs.tag }}
+          tag_name: ${{ inputs.tag || github.event.inputs.tag }}
+          name: ${{ inputs.tag || github.event.inputs.tag }}
           files: |
             PiliPlus_windows_*.zip
             PiliPlus-Win-Setup/PiliPlus_windows_*.exe
