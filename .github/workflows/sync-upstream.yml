@@ -48,7 +48,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      issues: write
       actions: write
     outputs:
       should_build: ${{ steps.sync.outputs.should_build }}
@@ -91,78 +90,42 @@ jobs:
           RELEASE_TAG=""
           RELEASE_SHA=""
           DISPATCH_REF=""
-          HAD_SYNC_ISSUE="false"
+          SYNC_FAILED="false"
           UPSTREAM_MAIN_FETCHED="false"
           SUMMARY_LINES=()
+          ERROR_DETAIL_FILE=$(mktemp)
+
+          write_outputs_and_summary() {
+            {
+              echo "should_build=${SHOULD_BUILD}"
+              echo "trigger_fallback=${TRIGGER_FALLBACK}"
+              echo "release_tag=${RELEASE_TAG}"
+              echo "release_sha=${RELEASE_SHA}"
+              echo "build_win_x64=${BUILD_WIN_X64}"
+              echo "build_ios=${BUILD_IOS}"
+            } >>"$GITHUB_OUTPUT"
+
+            {
+              echo "## Upstream Auto-Sync Summary"
+              if [ ${#SUMMARY_LINES[@]} -eq 0 ]; then
+                echo "- 本仓库与上游保持同步，无新提交或新版本。"
+              else
+                for line in "${SUMMARY_LINES[@]}"; do
+                  echo "$line"
+                done
+              fi
+              if [ -s "$ERROR_DETAIL_FILE" ]; then
+                echo ""
+                cat "$ERROR_DETAIL_FILE"
+              fi
+            } >>"$GITHUB_STEP_SUMMARY"
+            rm -f "$ERROR_DETAIL_FILE"
+          }
 
           fetch_upstream_main() {
             if [ "$UPSTREAM_MAIN_FETCHED" != "true" ]; then
               git fetch --no-tags upstream "${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}"
               UPSTREAM_MAIN_FETCHED="true"
-            fi
-          }
-
-          upsert_sync_issue() {
-            local title="$1"
-            local body_file="$2"
-            GH_TOKEN="$GITHUB_TOKEN" gh label create "auto-sync" \
-              --repo "$GITHUB_REPOSITORY" \
-              --color "d93f0b" \
-              --description "Upstream auto-sync notifications" \
-              --force >/dev/null 2>&1 || true
-
-            local existing
-            existing=$(GH_TOKEN="$GITHUB_TOKEN" gh issue list \
-              --repo "$GITHUB_REPOSITORY" \
-              --label "auto-sync" \
-              --state open \
-              --json number \
-              --jq '.[0].number // empty' 2>/dev/null || true)
-
-            if [ -n "$existing" ]; then
-              GH_TOKEN="$GITHUB_TOKEN" gh issue edit "$existing" \
-                --repo "$GITHUB_REPOSITORY" \
-                --title "$title" \
-                --body-file "$body_file" >/dev/null 2>&1 || echo "::warning::Failed to update sync issue #${existing}."
-              echo "Updated existing sync issue #${existing}"
-            else
-              if GH_TOKEN="$GITHUB_TOKEN" gh issue create \
-                --repo "$GITHUB_REPOSITORY" \
-                --label "auto-sync" \
-                --assignee "$GITHUB_REPOSITORY_OWNER" \
-                --title "$title" \
-                --body-file "$body_file" >/dev/null 2>&1; then
-                echo "Created new sync issue: ${title}"
-              elif GH_TOKEN="$GITHUB_TOKEN" gh issue create \
-                --repo "$GITHUB_REPOSITORY" \
-                --label "auto-sync" \
-                --title "$title" \
-                --body-file "$body_file" >/dev/null 2>&1; then
-                echo "Created new sync issue: ${title}"
-              else
-                echo "::warning::Could not create sync issue (Issues may be disabled on ${GITHUB_REPOSITORY})."
-              fi
-            fi
-          }
-
-          close_sync_issues() {
-            local head_sha="$1"
-            local numbers
-            numbers=$(GH_TOKEN="$GITHUB_TOKEN" gh issue list \
-              --repo "$GITHUB_REPOSITORY" \
-              --label "auto-sync" \
-              --state open \
-              --json number \
-              --jq '.[].number' 2>/dev/null || true)
-
-            if [ -n "$numbers" ]; then
-              for num in $numbers; do
-                GH_TOKEN="$GITHUB_TOKEN" gh issue comment "$num" \
-                  --repo "$GITHUB_REPOSITORY" \
-                  --body "上游自动同步已恢复成功（当前提交：\`${head_sha}\`），自动关闭此 Issue。" >/dev/null || true
-                GH_TOKEN="$GITHUB_TOKEN" gh issue close "$num" \
-                  --repo "$GITHUB_REPOSITORY" >/dev/null || true
-              done
             fi
           }
 
@@ -178,53 +141,19 @@ jobs:
             local err_msg
             err_msg=$(cat "$err_file")
             rm -f "$err_file"
-            echo "::error::git push failed while syncing ${label}: ${err_msg}"
+            echo "::error title=Push failed (${label})::git push failed while syncing ${label}. See job summary for details."
+            echo "$err_msg"
+            SUMMARY_LINES+=("- ❌ 推送 \`${label}\` 到 \`origin/${FORK_BRANCH}\` 失败")
 
-            local issue_body
-            issue_body=$(mktemp)
-            if echo "$err_msg" | grep -qiE "workflow|without.*workflows.*permission|refusing to allow"; then
-              cat >"$issue_body" <<EOF
-          自动合并 \`${label}\` 成功（无代码冲突），但推送到 \`${FORK_BRANCH}\` 时被 GitHub 拒绝，因为上游本次更新修改了 \`.github/workflows/\` 下的工作流文件，而默认的 \`GITHUB_TOKEN\` 没有修改工作流的权限。
-
-          cc @${GITHUB_REPOSITORY_OWNER}
-
-          ### 推荐解决方法（配置一次，以后全自动）
-          1. 在 GitHub 生成一个 Personal Access Token：
-             - **Classic PAT**：勾选 \`repo\` 和 \`workflow\` 权限；或
-             - **Fine-grained PAT**：仅授权本仓库，开启 **Contents (Read and write)**、**Workflows (Read and write)**、**Actions (Read and write)**。
-          2. 进入本仓库 **Settings → Secrets and variables → Actions → New repository secret**，添加名为 \`SYNC_PAT\` 的 Secret。
-          3. 手动重新运行 **Sync Upstream & Auto Release** 工作流即可完成同步与构建。
-
-          ### 临时本地同步命令
-          \`\`\`bash
-          git remote add upstream https://github.com/${UPSTREAM_REPO}.git 2>/dev/null || true
-          git fetch upstream
-          git checkout ${FORK_BRANCH}
-          git pull origin ${FORK_BRANCH}
-          git merge upstream/${UPSTREAM_BRANCH}
-          git push origin ${FORK_BRANCH}
-          \`\`\`
-
-          <details>
-          <summary>原始错误日志</summary>
-
-          \`\`\`
-          ${err_msg}
-          \`\`\`
-          </details>
-          EOF
-              upsert_sync_issue "[Auto Sync] 需要 SYNC_PAT 权限以同步上游工作流变更 (${label})" "$issue_body"
-            else
-              cat >"$issue_body" <<EOF
-          自动合并 \`${label}\` 成功，但推送到 \`origin/${FORK_BRANCH}\` 失败。
-
-          \`\`\`
-          ${err_msg}
-          \`\`\`
-          EOF
-              upsert_sync_issue "[Auto Sync] 推送上游同步提交失败 (${label})" "$issue_body"
-            fi
-            rm -f "$issue_body"
+            {
+              echo "### 推送失败详情 (${label})"
+              if echo "$err_msg" | grep -qiE "workflow|without.*workflows.*permission|refusing to allow"; then
+                echo "上游本次更新修改了 \`.github/workflows/\`，请确认 \`SYNC_PAT\` Secret 具有 \`Workflows (Read and write)\` 权限。"
+              fi
+              echo '```'
+              echo "$err_msg"
+              echo '```'
+            } >>"$ERROR_DETAIL_FILE"
             return 1
           }
 
@@ -249,39 +178,28 @@ jobs:
               local conflicts
               conflicts=$(git diff --name-only --diff-filter=U || true)
               git merge --abort || true
-              echo "::error::Merge conflict while syncing ${label}."
+              echo "::error title=Git merge conflict (${label})::Merge conflict while syncing ${label}; merge aborted to preserve custom modifications."
               echo "Conflicting files:"
               echo "$conflicts"
+              SUMMARY_LINES+=("- ❌ 合并 \`${label}\` 时发生代码冲突，已安全中止（未覆盖任何自定义修改）")
 
-              local issue_body
-              issue_body=$(mktemp)
-              cat >"$issue_body" <<EOF
-          自动同步 \`${label}\` 时检测到代码冲突。为了保护你的自定义功能修改不被覆盖，本次同步已安全中止，未向 \`${FORK_BRANCH}\` 推送任何改动。
-
-          cc @${GITHUB_REPOSITORY_OWNER}
-
-          ### 冲突文件
-          \`\`\`
-          ${conflicts:-"(未能识别具体冲突文件，请查看 Actions 日志)"}
-          \`\`\`
-
-          ### 本地解决步骤（保留你的功能修改）
-          \`\`\`bash
-          git remote add upstream https://github.com/${UPSTREAM_REPO}.git 2>/dev/null || true
-          git fetch upstream --tags
-          git checkout ${FORK_BRANCH}
-          git pull origin ${FORK_BRANCH}
-          git merge ${target_ref}
-          # 手动解决上述冲突，保留你的自定义功能后：
-          git add .
-          git commit
-          git push origin ${FORK_BRANCH}
-          \`\`\`
-
-          解决并推送后，重新运行 **Sync Upstream & Auto Release** 工作流（或等待下次定时触发），即可自动触发对应版本的 Windows x64 和 iOS IPA 构建并关闭本 Issue。
-          EOF
-              upsert_sync_issue "[Auto Sync] 合并上游冲突，需手动处理 (${label})" "$issue_body"
-              rm -f "$issue_body"
+              {
+                echo "### 合并冲突详情 (${label})"
+                echo "冲突文件："
+                echo '```'
+                echo "${conflicts:-"(未能识别具体冲突文件，请查看 Actions 日志)"}"
+                echo '```'
+                echo "本地解决步骤："
+                echo '```bash'
+                echo "git remote add upstream https://github.com/${UPSTREAM_REPO}.git 2>/dev/null || true"
+                echo "git fetch upstream --tags"
+                echo "git checkout ${FORK_BRANCH}"
+                echo "git pull origin ${FORK_BRANCH}"
+                echo "git merge ${target_ref}"
+                echo "# 手动解决冲突并保留自定义功能后："
+                echo "git add . && git commit && git push origin ${FORK_BRANCH}"
+                echo '```'
+              } >>"$ERROR_DETAIL_FILE"
               return 2
             fi
           }
@@ -425,7 +343,8 @@ jobs:
                 fi
                 rm -f "$NOTES_FILE"
               else
-                HAD_SYNC_ISSUE="true"
+                SYNC_FAILED="true"
+                write_outputs_and_summary
                 exit 1
               fi
             fi
@@ -435,11 +354,12 @@ jobs:
           if [ "$SYNC_MAIN" = "true" ]; then
             fetch_upstream_main
             if ! merge_ref "upstream/${UPSTREAM_BRANCH}" "upstream/${UPSTREAM_BRANCH}"; then
-              HAD_SYNC_ISSUE="true"
+              SYNC_FAILED="true"
               if [ "$SHOULD_BUILD" != "true" ]; then
+                write_outputs_and_summary
                 exit 1
               fi
-              echo "::warning::Release ${RELEASE_TAG} merged cleanly, but syncing extra post-release commits from upstream/${UPSTREAM_BRANCH} failed (see Issue)."
+              echo "::warning::Release ${RELEASE_TAG} merged cleanly, but syncing extra post-release commits from upstream/${UPSTREAM_BRANCH} failed."
             fi
           fi
 
@@ -449,6 +369,7 @@ jobs:
             if [ "$TARGET_TAG" = "latest" ]; then
               if [ -z "$UPSTREAM_TAG" ]; then
                 echo "::error::force_build_tag=latest requested, but upstream has no latest release."
+                write_outputs_and_summary
                 exit 1
               fi
               TARGET_TAG="$UPSTREAM_TAG"
@@ -478,12 +399,7 @@ jobs:
             SUMMARY_LINES+=("- 手动触发版本 \`${RELEASE_TAG}\` 构建（基于当前 \`${FORK_BRANCH}\` 提交 \`${RELEASE_SHA:0:9}\`）")
           fi
 
-          # Phase 4: Close any previously opened sync issue when everything succeeded cleanly
-          if [ "$HAD_SYNC_ISSUE" = "false" ]; then
-            close_sync_issues "$(git rev-parse --short HEAD)"
-          fi
-
-          # Phase 5: Trigger Windows x64 and iOS IPA builds when needed
+          # Phase 4: Trigger Windows x64 and iOS IPA builds when needed
           if [ "$SHOULD_BUILD" = "true" ] && { [ "$BUILD_WIN_X64" = "true" ] || [ "$BUILD_IOS" = "true" ]; }; then
             if [ -n "$SYNC_PAT" ]; then
               sleep 2
@@ -511,29 +427,15 @@ jobs:
             fi
           fi
 
-          {
-            echo "should_build=${SHOULD_BUILD}"
-            echo "trigger_fallback=${TRIGGER_FALLBACK}"
-            echo "release_tag=${RELEASE_TAG}"
-            echo "release_sha=${RELEASE_SHA}"
-            echo "build_win_x64=${BUILD_WIN_X64}"
-            echo "build_ios=${BUILD_IOS}"
-          } >>"$GITHUB_OUTPUT"
+          write_outputs_and_summary
 
-          {
-            echo "## Upstream Auto-Sync Summary"
-            if [ ${#SUMMARY_LINES[@]} -eq 0 ]; then
-              echo "- 本仓库与上游保持同步，无新提交或新版本。"
-            else
-              for line in "${SUMMARY_LINES[@]}"; do
-                echo "$line"
-              done
-            fi
-          } >>"$GITHUB_STEP_SUMMARY"
+          if [ "$SYNC_FAILED" = "true" ]; then
+            exit 1
+          fi
 
   win_x64:
     needs: sync
-    if: ${{ needs.sync.outputs.trigger_fallback == 'true' && needs.sync.outputs.build_win_x64 == 'true' }}
+    if: ${{ always() && needs.sync.outputs.trigger_fallback == 'true' && needs.sync.outputs.build_win_x64 == 'true' }}
     uses: ./.github/workflows/win_x64.yml
     permissions:
       contents: write
@@ -543,7 +445,7 @@ jobs:
 
   ios:
     needs: sync
-    if: ${{ needs.sync.outputs.trigger_fallback == 'true' && needs.sync.outputs.build_ios == 'true' }}
+    if: ${{ always() && needs.sync.outputs.trigger_fallback == 'true' && needs.sync.outputs.build_ios == 'true' }}
     uses: ./.github/workflows/ios.yml
     permissions:
       contents: write

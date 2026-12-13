@@ -175,6 +175,12 @@ Commit Hash: ${BuildConfig.commitHash}''',
             title: const Text('Source Code'),
             subtitle: Text(Constants.sourceCodeUrl, style: subTitleStyle),
           ),
+          ListTile(
+            onTap: () => PageUtils.launchURL(Constants.upstreamSourceCodeUrl),
+            leading: const Icon(MdiIcons.sourceFork),
+            title: const Text('上游仓库'),
+            subtitle: Text(Constants.upstreamSourceCodeUrl, style: subTitleStyle),
+          ),
           if (Platform.isAndroid)
             ListTile(
               onTap: AndroidHelper.openLinkVerifySettings,

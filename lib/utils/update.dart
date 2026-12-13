@@ -37,11 +37,16 @@ abstract final class Update {
       final data = res.data[0];
       final int latest =
           DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
-      if (BuildConfig.buildTime >= latest) {
+      final int latestBuildCode = _extractMaxBuildCode(data['assets']);
+      final bool hasNewerBuild = latestBuildCode > BuildConfig.versionCode;
+      if (BuildConfig.buildTime >= latest && !hasNewerBuild) {
         if (!isAuto) {
           SmartDialog.showToast('已是最新版本');
         }
       } else {
+        final String releaseBody = ('${data['body'] ?? ''}')
+            .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '')
+            .trim();
         SmartDialog.show(
           animationType: SmartAnimationType.centerFade_otherSlide,
           builder: (context) {
@@ -63,7 +68,7 @@ abstract final class Update {
                         style: const TextStyle(fontSize: 20),
                       ),
                       const SizedBox(height: 8),
-                      Text('${data['body']}'),
+                      Text(releaseBody),
                       TextButton(
                         onPressed: () => PageUtils.launchURL(
                           '${Constants.sourceCodeUrl}/commits/main',
@@ -115,19 +120,58 @@ abstract final class Update {
     }
   }
 
+  static final _buildCodeRegex = RegExp(r'\+(\d+)');
+
+  static int _extractBuildCode(String name) {
+    final match = _buildCodeRegex.firstMatch(name);
+    return match != null ? int.tryParse(match.group(1)!) ?? 0 : 0;
+  }
+
+  static int _extractMaxBuildCode(dynamic assets) {
+    if (assets is! List) return 0;
+    int maxCode = 0;
+    for (final item in assets) {
+      if (item is Map) {
+        final name = item['name'];
+        if (name is String) {
+          final code = _extractBuildCode(name);
+          if (code > maxCode) maxCode = code;
+        }
+      }
+    }
+    return maxCode;
+  }
+
   // 下载适用于当前系统的安装包
   static Future<void> onDownload(Map data, {String? ext}) async {
     SmartDialog.dismiss();
     try {
       void download(String plat) {
-        if (data['assets'].isNotEmpty) {
-          for (Map<String, dynamic> i in data['assets']) {
-            final String name = i['name'];
+        final assets = data['assets'];
+        if (assets is List && assets.isNotEmpty) {
+          Map<String, dynamic>? best;
+          int bestBuildCode = -1;
+          String bestUpdatedAt = '';
+          for (final item in assets) {
+            if (item is! Map<String, dynamic>) continue;
+            final String name = item['name'] ?? '';
             if (name.contains(plat) &&
                 (ext == null || ext.isEmpty ? true : name.endsWith(ext))) {
-              PageUtils.launchURL(i['browser_download_url']);
-              return;
+              final int code = _extractBuildCode(name);
+              final String updatedAt = item['updated_at']?.toString() ?? '';
+              if (best == null ||
+                  code > bestBuildCode ||
+                  (code == bestBuildCode &&
+                      updatedAt.compareTo(bestUpdatedAt) > 0)) {
+                best = item;
+                bestBuildCode = code;
+                bestUpdatedAt = updatedAt;
+              }
             }
+          }
+          if (best != null) {
+            PageUtils.launchURL(best['browser_download_url']);
+            return;
           }
           throw UnsupportedError('platform not found: $plat');
         }
