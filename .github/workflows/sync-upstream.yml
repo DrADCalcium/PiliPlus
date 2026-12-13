@@ -117,28 +117,31 @@ jobs:
               --label "auto-sync" \
               --state open \
               --json number \
-              --jq '.[0].number // empty')
+              --jq '.[0].number // empty' 2>/dev/null || true)
 
             if [ -n "$existing" ]; then
               GH_TOKEN="$GITHUB_TOKEN" gh issue edit "$existing" \
                 --repo "$GITHUB_REPOSITORY" \
                 --title "$title" \
-                --body-file "$body_file" >/dev/null
+                --body-file "$body_file" >/dev/null 2>&1 || echo "::warning::Failed to update sync issue #${existing}."
               echo "Updated existing sync issue #${existing}"
             else
-              if ! GH_TOKEN="$GITHUB_TOKEN" gh issue create \
+              if GH_TOKEN="$GITHUB_TOKEN" gh issue create \
                 --repo "$GITHUB_REPOSITORY" \
                 --label "auto-sync" \
                 --assignee "$GITHUB_REPOSITORY_OWNER" \
                 --title "$title" \
                 --body-file "$body_file" >/dev/null 2>&1; then
-                GH_TOKEN="$GITHUB_TOKEN" gh issue create \
-                  --repo "$GITHUB_REPOSITORY" \
-                  --label "auto-sync" \
-                  --title "$title" \
-                  --body-file "$body_file" >/dev/null
+                echo "Created new sync issue: ${title}"
+              elif GH_TOKEN="$GITHUB_TOKEN" gh issue create \
+                --repo "$GITHUB_REPOSITORY" \
+                --label "auto-sync" \
+                --title "$title" \
+                --body-file "$body_file" >/dev/null 2>&1; then
+                echo "Created new sync issue: ${title}"
+              else
+                echo "::warning::Could not create sync issue (Issues may be disabled on ${GITHUB_REPOSITORY})."
               fi
-              echo "Created new sync issue: ${title}"
             fi
           }
 
@@ -150,7 +153,7 @@ jobs:
               --label "auto-sync" \
               --state open \
               --json number \
-              --jq '.[].number')
+              --jq '.[].number' 2>/dev/null || true)
 
             if [ -n "$numbers" ]; then
               for num in $numbers; do
