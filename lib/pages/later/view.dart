@@ -155,7 +155,6 @@ class _LaterPageState extends State<LaterPage>
 
   PreferredSizeWidget _buildAppbar(bool enableMultiSelect) {
     final theme = Theme.of(context);
-    Color color = theme.colorScheme.secondary;
     final btnStyle = TextButton.styleFrom(visualDensity: .compact);
     final textStyle = TextStyle(color: theme.colorScheme.onSurfaceVariant);
     return MultiSelectAppBarWidget(
@@ -211,42 +210,18 @@ class _LaterPageState extends State<LaterPage>
             },
             icon: const Icon(Icons.search),
           ),
-          Builder(
-            key: _sortKey,
-            builder: (context) {
-              final value = currCtr().asc.value;
-              return PopupMenuButton(
-                initialValue: value,
-                tooltip: '排序',
+          Obx(
+            () {
+              final asc = currCtr().asc.value;
+              return PopupMenuButton<bool>(
+                initialValue: asc,
+                tooltip: asc ? '排序（最早添加）' : '排序（最近添加）',
+                icon: asc
+                    ? const Icon(MdiIcons.sortAscending)
+                    : const Icon(MdiIcons.sortDescending),
                 onSelected: (value) => currCtr()
                   ..asc.value = value
                   ..onReload(),
-                borderRadius: const .all(.circular(20)),
-                child: Padding(
-                  padding: const .symmetric(horizontal: 12, vertical: 6),
-                  child: Text.rich(
-                    style: TextStyle(fontSize: 14, height: 1, color: color),
-                    strutStyle: const StrutStyle(
-                      leading: 0,
-                      height: 1,
-                      fontSize: 14,
-                    ),
-                    TextSpan(
-                      children: [
-                        TextSpan(text: value ? '最早添加' : '最近添加'),
-                        WidgetSpan(
-                          alignment: .middle,
-                          child: Icon(
-                            size: 14,
-                            MdiIcons.unfoldMoreHorizontal,
-                            color: color,
-                          ),
-                        ),
-                      ],
-                      style: TextStyle(color: color),
-                    ),
-                  ),
-                ),
                 itemBuilder: (_) => [
                   const PopupMenuItem(
                     value: false,
@@ -259,35 +234,11 @@ class _LaterPageState extends State<LaterPage>
                 ],
               );
             },
+            key: _sortKey,
           ),
           PopupMenuButton(
             tooltip: '清空',
-            borderRadius: const .all(.circular(20)),
-            child: Padding(
-              padding: const .symmetric(horizontal: 12, vertical: 6),
-              child: Text.rich(
-                style: TextStyle(fontSize: 14, height: 1, color: color),
-                strutStyle: const StrutStyle(
-                  leading: 0,
-                  height: 1,
-                  fontSize: 14,
-                ),
-                TextSpan(
-                  children: [
-                    const TextSpan(text: '清空'),
-                    WidgetSpan(
-                      alignment: .middle,
-                      child: Icon(
-                        size: 14,
-                        MdiIcons.unfoldMoreHorizontal,
-                        color: color,
-                      ),
-                    ),
-                  ],
-                  style: TextStyle(color: color),
-                ),
-              ),
-            ),
+            icon: const Icon(Icons.delete_outline),
             itemBuilder: (_) => [
               PopupMenuItem(
                 onTap: () => currCtr().toViewClear(context, 1),
