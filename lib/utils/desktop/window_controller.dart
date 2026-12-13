@@ -22,9 +22,10 @@ class WindowController {
   double? _opacity;
 
   final _setting = GStorage.setting;
-  bool _isMaximized = false;
   set windowMaximizedPref(bool value) {
-    _setting.put(SettingBoxKey.isWindowMaximized, value);
+    if (Pref.isWindowMaximized != value) {
+      _setting.put(SettingBoxKey.isWindowMaximized, value);
+    }
   }
 
   Timer? _moveTimer;
@@ -42,7 +43,6 @@ class WindowController {
     if (window == null) return;
     _window = window;
     _windowId = window.addListener(_windowListener);
-    _isMaximized = window.isMaximized;
   }
 
   void _windowListener(WindowEvent event) {
@@ -56,11 +56,11 @@ class WindowController {
       case WindowMinimizedEvent():
         break;
       case WindowMaximizedEvent():
-        windowMaximizedPref = _isMaximized = true;
+        windowMaximizedPref = true;
         break;
       case WindowRestoredEvent():
-        if (_isMaximized) {
-          windowMaximizedPref = _isMaximized = false;
+        if (_window case final window? when !window.isMaximized) {
+          windowMaximizedPref = false;
         }
         break;
       case WindowMovedEvent():

@@ -174,6 +174,27 @@ void main() async {
     await MyApp.initPlatformState();
   }
 
+  Window? desktopWindow;
+  if (PlatformUtils.isDesktop) {
+    desktopWindow = WindowManager.instance.getCurrent();
+    if (desktopWindow != null) {
+      final showTitleBar = Pref.showWindowTitleBar;
+      // macOS 隐藏标题栏时改用 contentUnderTitleBar，保持窗口可拖动
+      final useContentUnderTitleBar = Platform.isMacOS && !showTitleBar;
+      desktopWindow
+        ..titleBarStyle = useContentUnderTitleBar || showTitleBar
+            ? .normal
+            : .hidden
+        ..isWindowControlButtonsVisible = true
+        ..bounds = calcWindowBounds()
+        ..minimumSize = DeviceUtils.desktopMinSize
+        ..isVisibleInTaskbar = true
+        ..title = Constants.appName;
+      if (useContentUnderTitleBar) desktopWindow.setContentUnderTitleBar(true);
+      if (Pref.isWindowMaximized) desktopWindow.maximize();
+    }
+  }
+
   if (Pref.enableLog) {
     // 异常捕获 logo记录
     final customParameters = {
@@ -197,32 +218,15 @@ void main() async {
     runApp(const MyApp());
   }
 
-  if (PlatformUtils.isDesktop) {
-    final window = WindowManager.instance.getCurrent();
-    if (window != null) {
-      final showTitleBar = Pref.showWindowTitleBar;
-      // macOS 隐藏标题栏时改用 contentUnderTitleBar，保持窗口可拖动
-      final useContentUnderTitleBar = Platform.isMacOS && !showTitleBar;
-      window
-        ..titleBarStyle = useContentUnderTitleBar || showTitleBar
-            ? .normal
-            : .hidden
-        ..isWindowControlButtonsVisible = true
-        ..bounds = calcWindowBounds()
-        ..minimumSize = DeviceUtils.desktopMinSize
-        ..isVisibleInTaskbar = true
-        ..title = Constants.appName;
-      if (useContentUnderTitleBar) window.setContentUnderTitleBar(true);
-      if (Pref.isWindowMaximized) window.maximize();
-      void show([_]) => window
-        ..focus()
-        ..show();
-      switch (WidgetsBinding.instance.schedulerPhase) {
-        case .idle || .postFrameCallbacks:
-          WidgetsBinding.instance.scheduleFrameCallback(show);
-        case .transientCallbacks || .midFrameMicrotasks || .persistentCallbacks:
-          WidgetsBinding.instance.addPostFrameCallback(show);
-      }
+  if (desktopWindow case final window?) {
+    void show([_]) => window
+      ..focus()
+      ..show();
+    switch (WidgetsBinding.instance.schedulerPhase) {
+      case .idle || .postFrameCallbacks:
+        WidgetsBinding.instance.scheduleFrameCallback(show);
+      case .transientCallbacks || .midFrameMicrotasks || .persistentCallbacks:
+        WidgetsBinding.instance.addPostFrameCallback(show);
     }
   }
 }
