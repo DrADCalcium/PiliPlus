@@ -4,7 +4,6 @@ import 'package:PiliPlus/models/common/dynamic/up_panel_position.dart';
 import 'package:PiliPlus/models/dynamics/up.dart';
 import 'package:PiliPlus/pages/dynamics/controller.dart';
 import 'package:PiliPlus/pages/live_follow/view.dart';
-import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -111,7 +110,7 @@ class _UpPanelState extends State<UpPanel> {
               UpItem(
                 uname: '我',
                 face: controller.accountService.face.value,
-                mid: Accounts.main.mid,
+                mid: controller.accountMid,
               ),
             ),
           ),
@@ -119,19 +118,22 @@ class _UpPanelState extends State<UpPanel> {
         if (upList != null && upList.isNotEmpty)
           SliverList.builder(
             itemCount: upList.length,
+            findChildIndexCallback: (key) {
+              if (key is! ValueKey<int>) return null;
+              final index = upList.indexWhere((up) => up.mid == key.value);
+              return index < 0 ? null : index;
+            },
             itemBuilder: (context, index) {
-              return upItemBuild(theme, upList[index]);
+              final item = upList[index];
+              return KeyedSubtree(
+                key: ValueKey(item.mid),
+                child: upItemBuild(theme, item),
+              );
             },
           ),
         if (!isTop) const SliverToBoxAdapter(child: SizedBox(height: 200)),
       ],
     );
-  }
-
-  void _onSelect(UpItem item) {
-    item.hasUpdate = false;
-    controller.onSelectUp(item.mid);
-    setState(() {});
   }
 
   Widget upItemBuild(ThemeData theme, UpItem item) {
@@ -211,10 +213,9 @@ class _UpPanelState extends State<UpPanel> {
           if (isLive) {
             PageUtils.toLiveRoom(item.roomId);
           } else {
-            _onSelect(item);
+            controller.onSelectUp(item.mid);
           }
         },
-        // onDoubleTap: isLive ? () => _onSelect(data) : null,
         onLongPress: !isAll ? toMemberPage : null,
         onSecondaryTap: !isAll && !PlatformUtils.isMobile ? toMemberPage : null,
         child: Opacity(
@@ -228,7 +229,7 @@ class _UpPanelState extends State<UpPanel> {
               Padding(
                 padding: const .symmetric(horizontal: 4),
                 child: Text(
-                  isTop ? '${item.uname}\n' : item.uname!,
+                  isTop ? '${item.uname ?? ''}\n' : item.uname ?? '',
                   maxLines: 2,
                   textAlign: .center,
                   overflow: .ellipsis,

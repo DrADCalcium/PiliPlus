@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:PiliPlus/common/widgets/flutter/refresh_indicator.dart';
 import 'package:PiliPlus/common/widgets/loading_widget/http_error.dart';
 import 'package:PiliPlus/http/loading_state.dart';
@@ -41,17 +39,12 @@ class _DynamicsTabPageState extends State<DynamicsTabPage>
     super.initState();
   }
 
-  Future<void> onRefresh() {
-    dynamicsController.singleRefresh();
-    return controller.onRefresh();
-  }
-
   @override
   Widget build(BuildContext context) {
     super.build(context);
     return refreshIndicator(
       key: controller.refreshKey,
-      onRefresh: onRefresh,
+      onRefresh: () => dynamicsController.refreshDynamics(controller),
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         controller: controller.scrollController,
@@ -62,6 +55,21 @@ class _DynamicsTabPageState extends State<DynamicsTabPage>
               Obx(() => _buildBody(controller.loadingState.value)),
             ),
           ),
+          Obx(() {
+            final show =
+                controller.needsContinuation.value &&
+                controller.loadingState.value.dataOrNull?.isNotEmpty == true;
+            return SliverToBoxAdapter(
+              child: show
+                  ? Center(
+                      child: TextButton(
+                        onPressed: controller.onLoadMore,
+                        child: const Text('继续加载'),
+                      ),
+                    )
+                  : null,
+            );
+          }),
         ],
       ),
     );
@@ -86,7 +94,15 @@ class _DynamicsTabPageState extends State<DynamicsTabPage>
                           _itemBuilder(response, index),
                       itemCount: response.length,
                     )
-            : HttpError(onReload: controller.onReload),
+            : widget.dynamicsType == .up && dynamicsController.hostMid <= 0
+            ? const HttpError(errMsg: '请选择一位 UP 主')
+            : controller.isEnd
+            ? HttpError(onReload: controller.onReload)
+            : HttpError(
+                errMsg: '本页动态已被过滤',
+                btnText: '继续加载',
+                onReload: controller.onLoadMore,
+              ),
       Error(:final errMsg) => HttpError(
         errMsg: errMsg,
         onReload: controller.onReload,
@@ -95,7 +111,7 @@ class _DynamicsTabPageState extends State<DynamicsTabPage>
   }
 
   Widget _itemBuilder(List<DynamicItemModel> list, int index) {
-    if (index == list.length - 1) {
+    if (index == list.length - 1 && !controller.needsContinuation.value) {
       controller.onLoadMore();
     }
     final item = list[index];

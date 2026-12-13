@@ -4,46 +4,52 @@ import 'package:PiliPlus/http/dynamics.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/common/dynamic/dynamics_type.dart';
 import 'package:PiliPlus/models/dynamics/up.dart';
-import 'package:PiliPlus/pages/common/common_data_controller.dart';
+import 'package:PiliPlus/pages/common/common_controller.dart';
+import 'package:PiliPlus/pages/dynamics/up_pager.dart';
 import 'package:PiliPlus/pages/dynamics_tab/controller.dart';
+import 'package:PiliPlus/pages/main/controller.dart';
 import 'package:PiliPlus/services/account_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
-import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:easy_debounce/easy_throttle.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart' show TabController;
 
-class DynamicsController
-    extends CommonDataController<FollowUpModel, FollowUpModel>
-    with GetSingleTickerProviderStateMixin, AccountMixin {
+class DynamicsController extends GetxController
+    with ScrollOrRefreshMixin, GetSingleTickerProviderStateMixin, AccountMixin {
   late final TabController tabController;
-
+  @override
+  final scrollController = ScrollController();
+  @override
+  late final AccountService accountService = Get.find<AccountService>();
+  final loadingState = LoadingState<FollowUpModel>.loading().obs;
   final Set<int> tempBannedList = <int>{};
-
-  String? _offset;
-  late int _page = 1;
-  late bool _isEnd = false;
-  Set<UpItem>? _cacheUpList;
-  late int hostMid = -1, currentMid = -1;
+  late final upPanelPosition = Pref.upPanelPosition;
   late bool showLiveUp = Pref.expandDynLivePanel;
   late final _showAllUp = Pref.dynamicsShowAllFollowedUp;
 
-  final upPanelPosition = Pref.upPanelPosition;
+  int hostMid = -1;
+  int currentMid = -1;
+  int _selectionVersion = 0;
+  int get selectionVersion => _selectionVersion;
+  int get accountMid => Accounts.main.mid;
 
-  @override
-  final AccountService accountService = Get.find<AccountService>();
+  UpPager? _pager;
+  UpPager? _pendingPager;
+  Future<void>? _refresh;
+  Future<void>? _more;
+  DateTime? _lastSuccess;
+  int _generation = 0;
 
-  DynamicsTabController? get controller {
-    try {
-      return Get.find<DynamicsTabController>(
-        tag: DynamicsTabType.values[tabController.index].name,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
+  DynamicsTabController? _tab(DynamicsTabType type) =>
+      Get.isRegistered<DynamicsTabController>(tag: type.name)
+      ? Get.find<DynamicsTabController>(tag: type.name)
+      : null;
+
+  DynamicsTabController? get controller =>
+      _tab(DynamicsTabType.values[tabController.index]);
 
   @override
   void onInit() {
@@ -52,66 +58,142 @@ class DynamicsController
       vsync: this,
       length: DynamicsTabType.values.length,
       initialIndex: Pref.defaultDynamicTypeIndex,
-    );
-    queryData();
+    )..addListener(_syncSelection);
+    refreshUpPanel();
   }
 
-  void _jumpToTab(int mid) {
-    tabController.index = mid == -1 ? 0 : 4;
+  void _syncSelection() {
+    final mid = tabController.index == DynamicsTabType.up.index ? hostMid : -1;
+    if (currentMid == mid) return;
+    currentMid = mid;
+    loadingState.refresh();
   }
 
   void onSelectUp(int mid) {
-    if (currentMid == mid) {
-      _jumpToTab(mid);
-      if (mid == -1) {
-        singleRefresh();
+    if (mid == -1) {
+      final alreadyAll = tabController.index == DynamicsTabType.all.index;
+      tabController.index = DynamicsTabType.all.index;
+      if (alreadyAll) {
+        controller?.scrollController.jumpToTop();
+        onRefresh();
       }
-      controller?.onReload();
       return;
     }
-
-    if (mid != -1) {
+    if (mid <= 0) return;
+    // A lazy UP tab starts its own first request in onInit.
+    final up = _tab(DynamicsTabType.up);
+    if (hostMid != mid) {
       hostMid = mid;
-      try {
-        Get.find<DynamicsTabController>(
-          tag: DynamicsTabType.up.name,
-        ).onReload();
-      } catch (_) {}
+      _selectionVersion++;
     }
-
-    currentMid = mid;
-    _jumpToTab(mid);
+    tabController.index = DynamicsTabType.up.index;
+    _syncSelection();
+    up?.onReload();
   }
 
-  Future<void> singleRefresh() {
-    if (_showAllUp) {
-      _page = 1;
-      _cacheUpList = null;
+  void confirmUpRead(int mid, int accountMid, int version) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (isClosed ||
+          version != _selectionVersion ||
+          accountMid != this.accountMid ||
+          mid != currentMid ||
+          tabController.index != DynamicsTabType.up.index ||
+          !isUpPageVisible) {
+        return;
+      }
+      _pager?.markRead(mid);
+      _pendingPager?.markRead(mid);
+      loadingState.refresh();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  bool get isUpPageVisible {
+    final main = Get.find<MainController>();
+    final context = controller?.refreshKey.currentContext;
+    return main.navigationBars[main.selectedIndex.value] == .dynamics &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+        context != null &&
+        ModalRoute.of(context)?.isCurrent == true;
+  }
+
+  UpPager createPager(int mid) => UpPager(
+    showAll: _showAllUp,
+    portal: DynamicsHttp.followUp,
+    uplist: DynamicsHttp.dynUpList,
+    followings: (page) => DynamicsHttp.followings(
+      vmid: mid,
+      pn: page,
+      orderType: 'attention',
+      ps: 50,
+    ),
+  );
+
+  void refreshIfStale({required bool hasUnread}) {
+    final last = _lastSuccess;
+    if (hasUnread ||
+        last == null ||
+        DateTime.now().difference(last) >= const Duration(minutes: 5)) {
+      refreshUpPanel();
     }
-    _offset = null;
-    _isEnd = false;
-    return super.onRefresh();
+  }
+
+  Future<void> refreshUpPanel() => _refresh ??= _loadPanel(true);
+
+  Future<void> onLoadMore() {
+    if (_refresh != null || _pager?.isEnd != false) return Future.value();
+    return _more ??= _loadPanel(false);
+  }
+
+  Future<void> _loadPanel(bool refresh) async {
+    final account = accountMid;
+    final generation = refresh ? ++_generation : _generation;
+    final pager = refresh ? createPager(account) : _pager!;
+    if (refresh) {
+      _pager?.stopLoading();
+      _pendingPager = pager;
+      _more = null;
+    }
+    bool valid() =>
+        !isClosed && generation == _generation && account == accountMid;
+    try {
+      final result = await (refresh ? pager.refresh() : pager.loadMore());
+      if (!valid()) return;
+      if (result.isSuccess) {
+        if (refresh) {
+          _pager?.dispose();
+          _pager = pager;
+          _lastSuccess = DateTime.now();
+        }
+        loadingState.value = result;
+      } else if (_pager == null) {
+        loadingState.value = result;
+      }
+    } catch (e) {
+      if (valid() && _pager == null) loadingState.value = Error(e.toString());
+    } finally {
+      if (refresh && pager != _pager) pager.dispose();
+      if (generation == _generation) {
+        if (refresh) {
+          _pendingPager = null;
+          _refresh = null;
+        } else {
+          _more = null;
+        }
+      }
+    }
+  }
+
+  Future<void> refreshDynamics(DynamicsTabController? tab) async {
+    await Future.wait([refreshUpPanel(), if (tab != null) tab.onRefresh()]);
   }
 
   @override
-  Future<void> onRefresh() {
-    final controller = this.controller;
-    if (controller != null) {
-      singleRefresh();
-      return controller.onRefresh();
-    }
-    return singleRefresh();
-  }
+  Future<void> onRefresh() => refreshDynamics(controller);
 
   @override
-  Future<void> showRefresh() {
-    final controller = this.controller;
-    if (controller != null) {
-      singleRefresh();
-      return controller.showRefresh();
-    }
-    return singleRefresh();
-  }
+  Future<void> showRefresh() =>
+      controller?.refreshKey.currentState?.show() ?? onRefresh();
 
   @override
   void animateToTop() {
@@ -141,74 +223,33 @@ class DynamicsController
     }
   }
 
+  void _resetPanel() {
+    _generation++;
+    _selectionVersion++;
+    _pendingPager?.dispose();
+    _pager?.dispose();
+    _pendingPager = _pager = null;
+    _refresh = _more = null;
+    _lastSuccess = null;
+  }
+
+  @override
+  void onChangeAccount(bool isLogin) {
+    _resetPanel();
+    hostMid = currentMid = -1;
+    tempBannedList.clear();
+    if (tabController.index == DynamicsTabType.up.index) {
+      tabController.index = DynamicsTabType.all.index;
+    }
+    loadingState.value = LoadingState.loading();
+    refreshUpPanel();
+  }
+
   @override
   void onClose() {
+    _resetPanel();
     tabController.dispose();
+    scrollController.dispose();
     super.onClose();
-  }
-
-  @override
-  void onChangeAccount(bool isLogin) => onReload();
-
-  @override
-  Future<LoadingState<FollowUpModel>> customGetData() {
-    if (_offset == null) {
-      return DynamicsHttp.followUp();
-    }
-    if (_showAllUp) {
-      return DynamicsHttp.followings(
-        vmid: Accounts.main.mid,
-        pn: _page,
-        orderType: 'attention',
-        ps: 50,
-      );
-    } else {
-      return DynamicsHttp.dynUpList(_offset);
-    }
-  }
-
-  @override
-  Future<void> queryData([bool isRefresh = true]) {
-    if (!isRefresh && _isEnd) return Future.value();
-    return super.queryData(isRefresh);
-  }
-
-  @override
-  bool customHandleResponse(bool isRefresh, Success<FollowUpModel> response) {
-    final res = response.response;
-
-    if (_showAllUp) {
-      if (res.upList?.isNotEmpty != true) {
-        _isEnd = true;
-      }
-    } else {
-      _offset = res.offset;
-      if (res.hasMore != true || _offset.isNullOrEmpty) {
-        _isEnd = true;
-      }
-    }
-
-    if (isRefresh) {
-      if (_showAllUp) {
-        _offset = '';
-        _cacheUpList = res.upList?.toSet();
-      }
-      loadingState.value = response;
-    } else {
-      if (_showAllUp) {
-        _page++;
-      }
-
-      if (res.upList case final upList? when upList.isNotEmpty) {
-        if (_showAllUp && _cacheUpList != null) {
-          upList.removeWhere(_cacheUpList!.contains);
-        }
-        loadingState
-          ..value.data.addAllUpList(upList)
-          ..refresh();
-      }
-    }
-
-    return true;
   }
 }

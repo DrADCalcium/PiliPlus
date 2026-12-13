@@ -303,6 +303,9 @@ class MainController extends GetxController
         checkDefaultSearch();
         checkUnread();
       } else if (currentNav == NavigationBarType.dynamics) {
+        if (Get.isRegistered<DynamicsController>()) {
+          dynamicController.refreshIfStale(hasUnread: dynCount.value > 0);
+        }
         setDynCount();
       }
     } else {

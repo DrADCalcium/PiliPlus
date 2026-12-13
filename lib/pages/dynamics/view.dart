@@ -86,7 +86,7 @@ class _DynamicsPageState extends CommonPageState<DynamicsPage>
       Error() => Center(
         child: IconButton(
           icon: const Icon(Icons.refresh),
-          onPressed: _dynamicsController.onReload,
+          onPressed: _dynamicsController.refreshUpPanel,
         ),
       ),
     };
