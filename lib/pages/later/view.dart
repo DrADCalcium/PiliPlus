@@ -294,14 +294,15 @@ class _LaterPageState extends State<LaterPage>
                 child: const Text('清空失效'),
               ),
               PopupMenuItem(
-                onTap: () => currCtr().toViewClear(context, 2),
-                child: const Text('清空看完'),
-              ),
-              PopupMenuItem(
                 onTap: () => currCtr().toViewClear(context),
                 child: const Text('清空全部'),
               ),
             ],
+          ),
+          IconButton(
+            tooltip: '清空看完',
+            onPressed: () => currCtr().toViewClear(context, 2),
+            icon: const Icon(Icons.playlist_add_check),
           ),
           const SizedBox(width: 8),
         ],
