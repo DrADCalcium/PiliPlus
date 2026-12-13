@@ -1,3 +1,4 @@
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:path/path.dart' as path;
 
@@ -12,7 +13,12 @@ sealed class DataSource {
 }
 
 class NetworkSource extends DataSource {
+  final WindowsSelection? selection;
+  final void Function(String reason)? onHdrFailure;
+
   NetworkSource({
+    this.selection,
+    this.onHdrFailure,
     required super.videoSource,
     required super.audioSource,
   });

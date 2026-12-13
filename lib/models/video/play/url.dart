@@ -63,7 +63,7 @@ class PlayUrlModel {
     try {
       final video = dash!.video!;
       final available = video.availableVideoQualities;
-      final highest = video.first.id;
+      final highest = available.reduce(max);
 
       for (final item in supportFormats!) {
         final quality = item.quality;
@@ -242,7 +242,9 @@ class Durl {
 
   Iterable<String> get playUrls sync* {
     if (url?.isNotEmpty == true) yield url!;
-    if (backupUrl?.isNotEmpty == true) yield* backupUrl!;
+    if (backupUrl?.isNotEmpty == true) {
+      yield* backupUrl!.where((e) => e.isNotEmpty);
+    }
   }
 }
 
@@ -283,7 +285,7 @@ abstract class BaseItem {
     backupUrl = ((json['backupUrl'] ?? json['backup_url']) as List?)
         ?.fromCast<String>();
     bandWidth = json['bandWidth'] ?? json['bandwidth'];
-    mimeType = json['mime_type'];
+    mimeType = json['mimeType'] ?? json['mime_type'];
     codecs = json['codecs'];
     width = json['width'];
     height = json['height'];
@@ -296,7 +298,27 @@ abstract class BaseItem {
 
   Iterable<String> get playUrls sync* {
     if (baseUrl?.isNotEmpty == true) yield baseUrl!;
-    if (backupUrl?.isNotEmpty == true) yield* backupUrl!;
+    if (backupUrl?.isNotEmpty == true) {
+      yield* backupUrl!.where((e) => e.isNotEmpty);
+    }
+  }
+
+  /// DASH initialization range from `segment_base`/`segmentBase`.
+  ///
+  /// The raw [segmentBase] map is kept so callers can still inspect the full
+  /// response, including fields that are not surfaced here.
+  String? get initialization => _segmentBaseString('initialization');
+
+  /// DASH index range from `segment_base`/`segmentBase`.
+  String? get indexRange =>
+      _segmentBaseString('indexRange') ?? _segmentBaseString('index_range');
+
+  /// Whether any backup CDN URL was provided.
+  bool get hasBackupUrl => backupUrl?.isNotEmpty ?? false;
+
+  String? _segmentBaseString(String key) {
+    final value = segmentBase?[key];
+    return value is String && value.isNotEmpty ? value : null;
   }
 }
 
@@ -337,9 +359,11 @@ class AudioItem extends BaseItem {
 extension BaseItemExt<T extends BaseItem> on List<T> {
   void merge(List<T>? other) {
     if (other == null) return;
-    final keys = {for (final item in this) (item.id, item.codecid)};
+    final keys = {
+      for (final item in this) (item.id, item.codecid, item.codecs),
+    };
     for (final item in other) {
-      if (keys.add((item.id, item.codecid))) {
+      if (keys.add((item.id, item.codecid, item.codecs))) {
         add(item);
       }
     }

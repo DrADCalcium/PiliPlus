@@ -53,10 +53,10 @@ abstract final class DownloadHttp {
           VideoDecodeFormatType targetDecode,
           VideoItem videoDash,
         ) = VideoUtils.findTargetVideo(
-          dash.video!,
+          dash.video?.where((e) => e.playUrls.isNotEmpty).toList() ?? const [],
           entry.preferedVideoQuality,
           response.acceptQuality,
-          response.supportFormats!,
+          response.supportFormats,
           Pref.preferCodecs,
         );
         final videoUrl = VideoUtils.getCdnUrl(videoDash.playUrls);

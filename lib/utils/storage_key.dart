@@ -20,6 +20,7 @@ abstract final class SettingBoxKey {
       liveBufferSec = 'liveBufferSec',
       hardwareDecoding = 'hardwareDecoding',
       videoSync = 'videoSync',
+      windowsDynamicRange = 'windowsDynamicRange',
       autosync = 'autosync',
       p1080 = 'p1080',
       enableAutoEnter = 'enableAutoEnter',

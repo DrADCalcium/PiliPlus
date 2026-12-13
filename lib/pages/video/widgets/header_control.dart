@@ -553,7 +553,13 @@ class HeaderControlState extends State<HeaderControl>
                         () => ActionRowLineItem(
                           text: " 左右翻转 ",
                           iconData: Icons.flip,
-                          onTap: plPlayerController.flipX.toggle,
+                          onTap: () {
+                            if (plPlayerController.nativeHdr) {
+                              SmartDialog.showToast('HDR 输出暂不支持镜像');
+                              return;
+                            }
+                            plPlayerController.flipX.toggle();
+                          },
                           selectStatus: plPlayerController.flipX.value,
                         ),
                       ),
@@ -561,7 +567,13 @@ class HeaderControlState extends State<HeaderControl>
                         () => ActionRowLineItem(
                           text: " 上下翻转 ",
                           iconData: CustomIcons.flip_rotate_90,
-                          onTap: plPlayerController.flipY.toggle,
+                          onTap: () {
+                            if (plPlayerController.nativeHdr) {
+                              SmartDialog.showToast('HDR 输出暂不支持镜像');
+                              return;
+                            }
+                            plPlayerController.flipY.toggle();
+                          },
                           selectStatus: plPlayerController.flipY.value,
                         ),
                       ),
@@ -581,7 +593,9 @@ class HeaderControlState extends State<HeaderControl>
                                     !onlyPlayAudio;
                                 final player =
                                     plPlayerController.videoPlayerController!;
-                                if (onlyPlayAudio &&
+                                if (plPlayerController.nativeHdr) {
+                                  videoDetailCtr.updatePlayer();
+                                } else if (onlyPlayAudio &&
                                     player.state.tracks.video.length <= 2) {
                                   videoDetailCtr.playerInit();
                                 } else {
@@ -747,7 +761,11 @@ class HeaderControlState extends State<HeaderControl>
                     dense: true,
                     title: const Text('播放信息', style: titleStyle),
                     leading: const Icon(Icons.info_outline, size: 20),
-                    onTap: () => showPlayerInfo(context, player: player),
+                    onTap: () => showPlayerInfo(
+                      context,
+                      player: player,
+                      dynamicRange: plPlayerController.dynamicRangeReport,
+                    ),
                   ),
                 ListTile(
                   dense: true,
@@ -773,6 +791,7 @@ class HeaderControlState extends State<HeaderControl>
   static void showPlayerInfo(
     BuildContext context, {
     required NativePlayer player,
+    String? dynamicRange,
   }) {
     final hwdec = player.getProperty('hwdec-current');
     final volume = player.getProperty('volume');
@@ -791,6 +810,13 @@ class HeaderControlState extends State<HeaderControl>
               child: SingleChildScrollView(
                 child: Column(
                   children: [
+                    if (dynamicRange != null)
+                      ListTile(
+                        dense: true,
+                        title: const Text('视频动态范围'),
+                        subtitle: Text(dynamicRange),
+                        onTap: () => Utils.copyText(dynamicRange),
+                      ),
                     ListTile(
                       dense: true,
                       title: const Text("Resolution"),
@@ -816,8 +842,7 @@ class HeaderControlState extends State<HeaderControl>
                     ListTile(
                       dense: true,
                       title: const Text("Media"),
-                      subtitle: Text(state.playlist.toString()),
-                      onTap: () => Utils.copyText('Media\n${state.playlist}'),
+                      subtitle: Text('媒体数量 ${state.playlist.medias.length}'),
                     ),
                     ListTile(
                       dense: true,
@@ -933,8 +958,6 @@ class HeaderControlState extends State<HeaderControl>
                           ..plPlayerController.cacheVideoQa = newQa.code
                           ..currentVideoQa.value = newQa
                           ..updatePlayer();
-
-                        SmartDialog.showToast("画质已变为：${newQa.desc}");
 
                         // update
                         if (!plPlayerController.tempPlayerConf) {
@@ -1055,16 +1078,23 @@ class HeaderControlState extends State<HeaderControl>
   void showSetDecodeFormats() {
     final firstCode = videoDetailCtr.firstVideo.quality.code;
     // 当前视频可用的解码格式
-    final videoFormat = videoInfo.supportFormats!;
-
-    final list = videoFormat.firstWhere((e) => e.quality == firstCode).codecs;
-    if (list == null) {
+    final list = videoInfo.dash?.video
+        ?.where(
+          (e) =>
+              e.id == firstCode &&
+              e.playUrls.isNotEmpty &&
+              VideoDecodeFormatType.tryParse(e.codecs) != null,
+        )
+        .map((e) => e.codecs!)
+        .toSet()
+        .toList();
+    if (list == null || list.isEmpty) {
       SmartDialog.showToast('当前视频不支持选择解码格式');
       return;
     }
 
     // 当前选中的解码格式
-    final curCodecs = videoDetailCtr.currentDecodeFormats.codes;
+    final current = videoDetailCtr.currentDecodeFormats;
     showBottomSheet(
       (context, setState) {
         final colorScheme = ColorScheme.of(context);
@@ -1090,7 +1120,7 @@ class HeaderControlState extends State<HeaderControl>
                         itemBuilder: (context, index) {
                           final item = list[index];
                           final format = VideoDecodeFormatType.fromString(item);
-                          final isCurr = curCodecs.any(item.startsWith);
+                          final isCurr = current == format;
                           return ListTile(
                             dense: true,
                             onTap: () {

@@ -48,6 +48,10 @@ import 'package:PiliPlus/pages/video/post_panel/view.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/dv_probe.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
@@ -684,63 +688,145 @@ class VideoDetailController extends GetxController
     }
   }
 
-  VideoItem findVideoByQa(int qa, {bool setCodecs = false}) {
-    /// 根据currentVideoQa和currentDecodeFormats 重新设置videoUrl
-    final videoList = data.dash!.video!.where((i) => i.id == qa).toList();
+  WindowsSelection? _selection;
+  int _selectionId = 0;
 
-    final currentCodes = currentDecodeFormats.codes;
-    VideoItem? bestVideo;
-    int bestIndex = preferCodecs.length;
-    for (final video in videoList) {
-      final codecs = video.codecs!;
-      if (currentCodes.any(codecs.startsWith)) {
-        return video;
+  VideoItem findVideoByQa(int qa) => VideoUtils.findTargetVideo(
+    data.dash!.video!,
+    qa,
+    null,
+    data.supportFormats,
+    [currentDecodeFormats, ...preferCodecs],
+  ).$4;
+
+  Future<bool> _selectTrack(
+    int requested, {
+    bool manual = false,
+    String? failure,
+  }) async {
+    final attempt = ++_selectionId;
+    final content = cid.value;
+    final tracks = data.dash!.video!
+        .where(
+          (e) =>
+              e.playUrls.isNotEmpty &&
+              VideoDecodeFormatType.tryParse(e.codecs) != null,
+        )
+        .toList();
+    final codecs = [if (manual) currentDecodeFormats, ...preferCodecs];
+    WindowsSelection? choice;
+    if (Platform.isWindows && tracks.isNotEmpty) {
+      final policy = failure == null ? Pref.windowsRange : WindowsRange.sdr;
+      final active =
+          policy == WindowsRange.sdr ||
+              requested < VideoQuality.hdr.code ||
+              !tracks.any((e) => !WindowsSelection.ordinary(e))
+          ? null
+          : (await queryDisplay())['hdrActive'] as bool?;
+      if (isClosed || attempt != _selectionId || content != cid.value) {
+        return false;
       }
-      for (int i = 0; i < bestIndex; i++) {
-        if (preferCodecs[i].codes.any(codecs.startsWith)) {
-          bestIndex = i;
-          bestVideo = video;
-          break;
+      final verified = <VideoItem, StreamMetadata>{};
+      if (active == true &&
+          !plPlayerController.onlyPlayAudio.value &&
+          (policy == WindowsRange.dolby || policy == WindowsRange.hdr) &&
+          (requested == 126 ||
+              (!manual && policy == WindowsRange.dolby && requested >= 126))) {
+        final dv = tracks
+            .where(
+              (e) =>
+                  e.id <= requested &&
+                  WindowsSelection.dolby(e) &&
+                  !StreamMetadata.fromCodec(e.codecs).isDolbyVisionProfile5,
+            )
+            .firstOrNull;
+        if (dv != null) {
+          final meta = await probeDv(dv);
+          if (meta != null) verified[dv] = meta;
         }
       }
-    }
-
-    if (setCodecs) {
-      if (bestIndex < preferCodecs.length) {
-        currentDecodeFormats = preferCodecs[bestIndex];
-      } else {
-        currentDecodeFormats = VideoDecodeFormatType.fromString(
-          videoList.first.codecs!,
+      if (isClosed || attempt != _selectionId || content != cid.value) {
+        return false;
+      }
+      choice = WindowsSelection.choose(
+        tracks: tracks,
+        requested: requested,
+        codecs: codecs,
+        policy: policy,
+        hdrActive: active,
+        manual: manual,
+        verified: verified,
+      );
+      if (failure != null && choice != null) {
+        choice = WindowsSelection(
+          _selection?.requested ?? requested,
+          choice.video,
+          false,
+          failure,
         );
       }
     }
-
-    return bestVideo ?? videoList.first;
+    if (tracks.isEmpty || (Platform.isWindows && choice == null)) {
+      SmartDialog.showToast('没有可安全播放的视频轨道，请选择其他画质');
+      if (failure != null) await plPlayerController.stopHdrOutput();
+      if (!manual || failure != null) {
+        videoUrl = null;
+        audioUrl = null;
+        _selection = null;
+        videoState.value = false;
+        _autoPlay.value = false;
+      } else {
+        currentVideoQa.value = firstVideo.quality;
+      }
+      return false;
+    }
+    _selection = choice;
+    firstVideo =
+        choice?.video ??
+        VideoUtils.findTargetVideo(
+          tracks,
+          requested,
+          null,
+          data.supportFormats,
+          codecs,
+        ).$4;
+    currentDecodeFormats = VideoDecodeFormatType.fromString(firstVideo.codecs!);
+    currentVideoQa.value = firstVideo.quality;
+    _setVideoHeight();
+    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
+    if (choice?.reason case final reason?) {
+      SmartDialog.showToast('$reason · ${firstVideo.quality.shortDesc}');
+    }
+    return true;
   }
 
-  /// 更新画质、音质
-  void updatePlayer() {
-    final currentVideoQa = this.currentVideoQa.value;
-    if (currentVideoQa == null) return;
+  Future<void> updatePlayer({
+    String? failure,
+    bool? resume,
+    Duration? position,
+  }) async {
+    final requested = currentVideoQa.value?.code;
+    if (requested == null) return;
+    final player = plPlayerController.videoPlayerController;
+    final play = resume ?? player?.state.playing ?? _autoPlay.value;
+    if (!await _selectTrack(requested, manual: true, failure: failure)) return;
+    if (isClosed) return;
     _autoPlay.value = true;
-    playedTime = plPlayerController.videoPlayerController?.state.position;
+    playedTime = position ?? player?.state.position ?? playedTime;
     plPlayerController
       ..isBuffering.value = false
       ..buffered.value = 0;
-
-    firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
-    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
-
-    /// 根据currentAudioQa 重新设置audioUrl
-    if (currentAudioQa != null) {
-      final firstAudio = data.dash!.audio!.firstWhere(
+    final audio = data.dash?.audio
+        ?.where((a) => a.playUrls.isNotEmpty)
+        .toList();
+    if (currentAudioQa != null && audio != null && audio.isNotEmpty) {
+      final firstAudio = audio.firstWhere(
         (i) => i.id == currentAudioQa!.code,
-        orElse: () => data.dash!.audio!.first,
+        orElse: () => audio.first,
       );
       audioUrl = VideoUtils.getCdnUrl(firstAudio.playUrls, isAudio: true);
     }
-
-    playerInit();
+    await playerInit(autoplay: play);
   }
 
   Future<void>? initPlayerIfNeeded(bool autoFullScreenFlag) {
@@ -760,6 +846,16 @@ class VideoDetailController extends GetxController
     bool? autoplay,
     bool autoFullScreenFlag = false,
   }) async {
+    if (Platform.isWindows &&
+        isFileSource &&
+        entry.preferedVideoQuality == 126 &&
+        !plPlayerController.onlyPlayAudio.value) {
+      SmartDialog.showToast('该离线文件需要支持杜比视界转换的播放器');
+      _autoPlay.value = false;
+      return;
+    }
+    final attempt = _selectionId;
+    final content = cid.value;
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
@@ -772,6 +868,20 @@ class VideoDetailController extends GetxController
               hasDashAudio: entry.hasDashAudio,
             )
           : NetworkSource(
+              selection: _selection,
+              onHdrFailure: (reason) {
+                if (isClosed ||
+                    attempt != _selectionId ||
+                    content != cid.value) {
+                  return;
+                }
+                final player = plPlayerController.videoPlayerController;
+                updatePlayer(
+                  failure: reason,
+                  resume: player?.state.playing ?? autoplay ?? _autoPlay.value,
+                  position: player?.state.position ?? seek,
+                );
+              },
               videoSource: videoUrl!,
               audioSource: audioUrl,
             ),
@@ -789,6 +899,7 @@ class VideoDetailController extends GetxController
       pgcType: isUgc ? null : pgcType,
       videoType: videoType,
       onInit: () {
+        if (isClosed || attempt != _selectionId || content != cid.value) return;
         videoState.value = true;
         setSubtitle(vttSubtitlesIndex.value);
       },
@@ -799,7 +910,7 @@ class VideoDetailController extends GetxController
       rotate: _rotate,
     );
 
-    if (isClosed) return;
+    if (isClosed || attempt != _selectionId || content != cid.value) return;
 
     if (plPlayerController.enableBlock) {
       initSkip();
@@ -896,6 +1007,8 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
+    ++_selectionId;
+    _selection = null;
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
 
     if (result case Success(:final response)) {
@@ -931,7 +1044,7 @@ class VideoDetailController extends GetxController
       }
       final dash = data.dash;
       if (dash == null) {
-        if (data.durl case final durl?) {
+        if (data.durl case final durl? when durl.isNotEmpty) {
           // it will cause all files to be opened simultaneously
           if (durl.length > 1) {
             // TODO: refa
@@ -983,27 +1096,21 @@ class VideoDetailController extends GetxController
         );
         return;
       }
-      final cacheVideoQa = plPlayerController.cacheVideoQa!;
-      final (
-        int targetQuality,
-        FormatItem targetFormat,
-        VideoDecodeFormatType targetDecode,
-        VideoItem targetVideo,
-      ) = VideoUtils.findTargetVideo(
-        video,
-        cacheVideoQa,
-        response.acceptQuality,
-        response.supportFormats!,
-        preferCodecs,
-      );
-      firstVideo = targetVideo;
-      currentDecodeFormats = targetDecode;
-      currentVideoQa.value = VideoQuality.fromCode(targetQuality);
-      _setVideoHeight();
-      videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
+      if (!await _selectTrack(plPlayerController.cacheVideoQa!)) return;
+      if (data.supportFormats?.isNotEmpty != true) {
+        data.supportFormats = [
+          for (final quality in video.availableVideoQualities)
+            FormatItem(
+              quality: quality,
+              newDesc: VideoQuality.fromCode(quality).desc,
+            ),
+        ];
+      }
 
       AudioItem? firstAudio;
-      final audioList = dash.audio;
+      final audioList = dash.audio
+          ?.where((a) => a.playUrls.isNotEmpty)
+          .toList();
       if (audioList != null && audioList.isNotEmpty) {
         firstAudio = VideoUtils.findTargetAudio(
           audioList,

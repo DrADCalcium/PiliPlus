@@ -109,88 +109,39 @@ abstract final class VideoUtils {
     return (liveCdnUrl ?? urlInfo.host) + e.baseUrl + urlInfo.extra;
   }
 
-  static VideoDecodeFormatType selectCodec(
-    Iterable<String> codecs,
-    List<VideoDecodeFormatType> preferCodecs,
-  ) {
-    if (preferCodecs.isNotEmpty) {
-      int bestIndex = preferCodecs.length;
-      for (final e in codecs) {
-        for (int i = 0; i < bestIndex; i++) {
-          if (preferCodecs[i].codes.any(e.startsWith)) {
-            bestIndex = i;
-            if (bestIndex == 0) {
-              return preferCodecs[0];
-            }
-            break;
-          }
-        }
-      }
-      if (bestIndex < preferCodecs.length) {
-        return preferCodecs[bestIndex];
-      }
-    }
-    return VideoDecodeFormatType.fromString(codecs.first);
-  }
-
-  static int _findAvailableVideoQuality(
-    List<VideoItem> videoList,
-    List<int>? acceptQuality,
-    int preferQuality,
-  ) {
-    final highestVideoQa = videoList.first.id;
-    if (preferQuality >= highestVideoQa) {
-      return highestVideoQa;
-    }
-
-    if (acceptQuality != null && acceptQuality.isNotEmpty) {
-      return acceptQuality.findTargetMedia((e) => e, preferQuality);
-    }
-
-    return videoList.findTargetMedia((e) => e.id, preferQuality).quality.code;
-  }
-
-  static (
-    int targetQuality,
-    FormatItem targetFormat,
-    VideoDecodeFormatType targetDecode,
-    VideoItem targetVideo,
-  )
-  findTargetVideo(
+  /// Menus can include locked or missing qualities. Only rank returned tracks.
+  static (int, FormatItem, VideoDecodeFormatType, VideoItem) findTargetVideo(
     List<VideoItem> videoList,
     int preferQuality,
     List<int>? acceptQuality,
-    List<FormatItem> supportFormats,
+    List<FormatItem>? supportFormats,
     List<VideoDecodeFormatType> preferCodecs,
   ) {
-    assert(videoList.isNotEmpty);
-
-    final targetQuality = _findAvailableVideoQuality(
-      videoList,
-      acceptQuality,
-      preferQuality,
-    );
-
-    final targetFormat = supportFormats.firstWhere(
-      (e) => e.quality == targetQuality,
-      orElse: () => supportFormats.first,
-    );
-
-    final targetDecode = VideoUtils.selectCodec(
-      targetFormat.codecs!,
-      preferCodecs,
-    );
-
-    final targetQaVideoList = videoList
-        .where((e) => e.id == targetQuality)
-        .toList();
-
-    final targetVideo = targetQaVideoList.firstWhere(
-      (e) => targetDecode.codes.any(e.codecs!.startsWith),
-      orElse: () => targetQaVideoList.first,
-    );
-
-    return (targetVideo.id, targetFormat, targetDecode, targetVideo);
+    final available = <VideoItem, VideoDecodeFormatType>{
+      for (final video in videoList)
+        video: ?VideoDecodeFormatType.tryParse(video.codecs),
+    };
+    if (available.isEmpty) throw const FormatException('没有可识别的视频轨道');
+    final quality = available.keys
+        .toList()
+        .findTargetMedia((e) => e.id, preferQuality)
+        .id;
+    final tracks = available.keys.where((e) => e.id == quality);
+    var best = tracks.first;
+    for (final preferred in preferCodecs) {
+      final match = tracks.where((e) => available[e] == preferred).firstOrNull;
+      if (match != null) {
+        best = match;
+        break;
+      }
+    }
+    final format =
+        supportFormats?.where((e) => e.quality == quality).firstOrNull ??
+        FormatItem(
+          quality: quality,
+          codecs: [for (final e in tracks) e.codecs!],
+        );
+    return (quality, format, available[best]!, best);
   }
 
   static AudioItem findTargetAudio(
