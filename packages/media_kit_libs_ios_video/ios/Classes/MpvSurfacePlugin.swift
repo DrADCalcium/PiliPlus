@@ -340,7 +340,16 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
         result(FlutterError(code: "bad-args", message: "setOption: name and value", details: nil))
         return
       }
-      onQueue(reply: { result(nil) }) { _ = self.set(handle, name, value) }
+      queue.async {
+        let ok = self.set(handle, name, value)
+        DispatchQueue.main.async {
+          if ok {
+            result(nil)
+          } else {
+            result(FlutterError(code: "option-failed", message: "mpv refused \(name)", details: nil))
+          }
+        }
+      }
 
     case "awaitVideoOutput":
       if isSuspended(handleValue) || isInBackgroundNow() {
@@ -477,13 +486,6 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
         self.log("keeping \(hosts.count) host view(s) alive: the output may still use them")
       }
       reply()
-    }
-  }
-
-  private func onQueue(reply: @escaping () -> Void, _ work: @escaping () -> Void) {
-    queue.async {
-      work()
-      DispatchQueue.main.async(execute: reply)
     }
   }
 

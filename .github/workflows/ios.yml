@@ -14,11 +14,16 @@ on:
         default: ""
         type: string
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Use the Intel macOS 26 runner when Apple Silicon is busy
+        type: boolean
+        default: false
 
 jobs:
   build-macos-app:
     name: Release IOS
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -39,6 +44,9 @@ jobs:
       - name: Apply Patch
         shell: pwsh
         run: lib/scripts/patch.ps1 iOS
+
+      - name: Test iOS player adapter
+        run: flutter test --no-pub test/plugin/pl_player/ios_surface_test.dart
 
       - name: Build iOS
         run: |
