@@ -77,7 +77,16 @@ jobs:
           name: iOS-release
           path: PiliPlus_ios_*.ipa
 
-      - name: Smoke-test player on iOS Simulator
-        if: inputs.simulator
-        timeout-minutes: 25
-        run: bash tool/ios_player_smoke.sh
+  simulator:
+    if: inputs.simulator
+    name: iOS player smoke test
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+      - run: flutter pub get --enforce-lockfile
+      - run: bash tool/ios_player_smoke.sh
