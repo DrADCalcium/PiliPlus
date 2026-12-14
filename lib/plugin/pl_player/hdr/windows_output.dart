@@ -66,11 +66,23 @@ class WindowsOutput extends PlatformVideoController {
       if (player.getProperty('track-list/count').isNotEmpty &&
           player.getProperty('track-list/count') != '0') {
         if (!output.isRunning) output.start();
-        final input = player.getProperty('video-params/gamma');
+        // mpv reports PQ for a DV frame before format=dolbyvision=no.
+        // The base layer reaching the renderer may instead be HLG (8.4).
+        final input = player.getProperty(
+          expectedTransfer == null
+              ? 'video-params/gamma'
+              : 'video-out-params/gamma',
+        );
+        final baseMatches =
+            expectedTransfer == null ||
+            (expectedTransfer == input &&
+                player.getProperty('video-out-params/primaries') == 'bt.2020' &&
+                player.getProperty('video-out-params/colormatrix') ==
+                    'bt.2020-ncl');
         final target = player.getProperty('video-target-params/gamma');
         if (player.getProperty('current-vo') == 'gpu-next' &&
             (input == 'pq' || input == 'hlg') &&
-            (expectedTransfer == null || expectedTransfer == input) &&
+            baseMatches &&
             target == 'pq' &&
             player.getProperty('video-target-params/primaries') == 'bt.2020' &&
             player.getProperty('vo-configured') == 'yes' &&
@@ -83,7 +95,11 @@ class WindowsOutput extends PlatformVideoController {
           ready.value = true;
           return null;
         }
-        if (output.elapsed > const Duration(seconds: 4)) return '输出或帧信息未确认';
+        if (output.elapsed > const Duration(seconds: 4)) {
+          if (!baseMatches) return '滤镜后兼容层色彩与预期不符';
+          if (target != 'pq') return '未确认 PQ 渲染目标';
+          return '输出或帧信息未确认';
+        }
       }
       if (loading.elapsed > const Duration(seconds: 15)) return '视频加载超时';
       await Future<void>.delayed(const Duration(milliseconds: 80));

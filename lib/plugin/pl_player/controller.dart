@@ -708,7 +708,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final player = _videoPlayerController;
     if (player == null || !Platform.isWindows) return null;
     final source = dataSource;
-    if (source is! NetworkSource || source.selection == null) return null;
+    if (source.selection == null) return null;
     final selected = source.selection!;
     String property(String key) {
       final value = player.getProperty(key);
@@ -717,14 +717,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     return [
       '会话 $_session · 请求 ${selected.requested} → 实际 ${selected.video.id}',
+      ...selected.diagnostics,
       '输入 ${property('video-params/primaries')} / ${property('video-params/gamma')}',
+      if (selected.baseTransfer != null)
+        '兼容层 ${property('video-out-params/primaries')} / ${property('video-out-params/gamma')} / ${property('video-out-params/colormatrix')}',
       '渲染 ${property('current-vo')} · ${property('hwdec-current')}',
       if (nativeHdr)
         'D3D11 目标 ${property('video-target-params/primaries')} / ${property('video-target-params/gamma')} · 屏幕呈现未确认'
       else
         'Flutter 纹理 · SDR 输出',
       ?selected.reason,
-      if (nativeHdr) '实验模式使用原始比例，暂不支持镜像、缩放、Anime4K 和截图',
+      if (nativeHdr) 'HDR 输出使用原始比例，暂不支持镜像、缩放、Anime4K 和截图',
     ].join('\n');
   }
 
@@ -785,7 +788,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final done = Completer<void>();
     _pendingOpen = done.future;
     final native =
-        dataSource is NetworkSource &&
         dataSource.selection?.native == true &&
         !onlyPlayAudio.value &&
         !isLive &&
@@ -830,23 +832,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       await _createVideoController(dataSource, seekTo, volume, rotate, native);
       if (!current()) return;
       if (_videoController case final WindowsOutput output) {
-        final source = dataSource as NetworkSource;
         final failure = await output.checkOutput(
           current,
-          expectedTransfer: source.selection?.baseTransfer,
+          expectedTransfer: dataSource.selection?.baseTransfer,
         );
         if (!current()) return;
         if (failure != null) {
           await _releaseOutput();
           if (current()) {
             dataStatus.value = DataStatus.error;
-            source.onHdrFailure?.call(failure);
+            dataSource.onHdrFailure?.call(failure);
           }
           return;
         }
         output.watchDisplay((reason) {
           if (current()) {
-            source.onHdrFailure?.call(reason);
+            dataSource.onHdrFailure?.call(reason);
           }
         });
       }
@@ -946,8 +947,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         'hwdec': hwdec ?? 'no',
         'target-colorspace-hint': 'yes',
         'vid': 'auto',
-        // The preview only accepts a verified compatible base layer.
-        if ((dataSource as NetworkSource).selection?.baseTransfer != null)
+        // Only render the verified base layer, without RPU mapping.
+        if (dataSource.selection?.baseTransfer != null)
           'vf': 'format=dolbyvision=no',
       },
       if (Platform.isAndroid) 'ao': Pref.audioOutput,

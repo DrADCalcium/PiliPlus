@@ -292,7 +292,8 @@ abstract class BaseItem {
     frameRate = json['frameRate'] ?? json['frame_rate'];
     sar = json['sar'];
     startWithSap = json['startWithSap'] ?? json['start_with_sap'];
-    segmentBase = json['segmentBase'] ?? json['segment_base'];
+    segmentBase =
+        json['segmentBase'] ?? json['segment_base'] ?? json['SegmentBase'];
     codecid = json['codecid'];
   }
 
@@ -307,11 +308,15 @@ abstract class BaseItem {
   ///
   /// The raw [segmentBase] map is kept so callers can still inspect the full
   /// response, including fields that are not surfaced here.
-  String? get initialization => _segmentBaseString('initialization');
+  String? get initialization =>
+      _segmentBaseString('initialization') ??
+      _segmentBaseString('Initialization');
 
   /// DASH index range from `segment_base`/`segmentBase`.
   String? get indexRange =>
-      _segmentBaseString('indexRange') ?? _segmentBaseString('index_range');
+      _segmentBaseString('indexRange') ??
+      _segmentBaseString('index_range') ??
+      _segmentBaseString('IndexRange');
 
   /// Whether any backup CDN URL was provided.
   bool get hasBackupUrl => backupUrl?.isNotEmpty ?? false;

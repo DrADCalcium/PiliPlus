@@ -706,6 +706,8 @@ class VideoDetailController extends GetxController
   }) async {
     final attempt = ++_selectionId;
     final content = cid.value;
+    bool current() =>
+        !isClosed && attempt == _selectionId && content == cid.value;
     final tracks = data.dash!.video!
         .where(
           (e) =>
@@ -715,38 +717,100 @@ class VideoDetailController extends GetxController
         .toList();
     final codecs = [if (manual) currentDecodeFormats, ...preferCodecs];
     WindowsSelection? choice;
+    Uri? verifiedVideoUri;
     if (Platform.isWindows && tracks.isNotEmpty) {
-      final policy = failure == null ? Pref.windowsRange : WindowsRange.sdr;
-      final active =
-          policy == WindowsRange.sdr ||
-              requested < VideoQuality.hdr.code ||
-              !tracks.any((e) => !WindowsSelection.ordinary(e))
-          ? null
-          : (await queryDisplay())['hdrActive'] as bool?;
-      if (isClosed || attempt != _selectionId || content != cid.value) {
-        return false;
-      }
+      final failed = failure == null ? null : _selection;
+      final policy = Pref.windowsRange;
+      final display =
+          policy != WindowsRange.sdr &&
+              requested >= VideoQuality.hdr.code &&
+              tracks.any((e) => !WindowsSelection.ordinary(e))
+          ? await queryDisplay()
+          : null;
+      if (!current()) return false;
+      final active = display?['hdrActive'] as bool?;
       final verified = <VideoItem, StreamMetadata>{};
-      if (active == true &&
-          !plPlayerController.onlyPlayAudio.value &&
-          (policy == WindowsRange.dolby || policy == WindowsRange.hdr) &&
-          (requested == 126 ||
-              (!manual && policy == WindowsRange.dolby && requested >= 126))) {
-        final dv = tracks
-            .where(
-              (e) =>
-                  e.id <= requested &&
-                  WindowsSelection.dolby(e) &&
-                  !StreamMetadata.fromCodec(e.codecs).isDolbyVisionProfile5,
-            )
-            .firstOrNull;
-        if (dv != null) {
-          final meta = await probeDv(dv);
-          if (meta != null) verified[dv] = meta;
+      final diagnostics = <String>[
+        if (failed == null)
+          '策略 ${policy.label} · 初始档位 ${tracks.availableVideoQualities.join("/")}',
+        if (display != null)
+          'DXGI HDR ${active ?? "未知"} · ${display["colorSpace"] ?? "未知"} · ${display["bitsPerColor"] ?? "?"} bpc',
+      ];
+      String? dvRejection;
+      final wantDv = WindowsSelection.tryDolby(
+        policy,
+        requested,
+        manual: manual,
+      );
+      if (failed == null && wantDv) {
+        final dvTracks = tracks.where(
+          (e) => e.id <= requested && WindowsSelection.dolby(e),
+        );
+        if (dvTracks.isEmpty) {
+          dvRejection = '接口未返回可用的杜比视界轨道';
+          diagnostics.add(dvRejection);
+        } else if (active == true && !plPlayerController.onlyPlayAudio.value) {
+          for (final dv in dvTracks.take(2)) {
+            final probe = await probeDv(
+              dv,
+              preferredUrl: VideoUtils.getCdnUrl(dv.playUrls),
+            );
+            if (!current()) return false;
+            diagnostics.add(probe.report);
+            final meta = probe.metadata;
+            if (meta != null && baseLayerTransfer(meta) != null) {
+              dvRejection = null;
+              verified[dv] = meta;
+              verifiedVideoUri = probe.playbackUri;
+              break;
+            }
+            dvRejection = meta?.isDolbyVisionProfile5 == true
+                ? 'Profile 5 需要动态映射'
+                : '杜比视界${probe.status}';
+          }
         }
       }
-      if (isClosed || attempt != _selectionId || content != cid.value) {
-        return false;
+      final needsHdr = failed != null
+          ? failed.baseTransfer != null
+          : verified.isEmpty &&
+                tracks.any(WindowsSelection.dolby) &&
+                (wantDv ||
+                    policy == WindowsRange.hdr ||
+                    policy == WindowsRange.auto);
+      if (needsHdr &&
+          active == true &&
+          !plPlayerController.onlyPlayAudio.value &&
+          !tracks.any(
+            (e) => e.id == VideoQuality.hdr.code && !WindowsSelection.dolby(e),
+          )) {
+        // A DV manifest can omit the independent 125 representation.
+        // Ask the regular authenticated endpoint once, without changing audio.
+        try {
+          final result = await _getVideoUrl(VideoQuality.hdr.code)
+              .timeout(const Duration(seconds: 4));
+          if (!current()) return false;
+          if (result case Success(:final response)) {
+            final extra = response.dash?.video
+                ?.where(
+                  (e) =>
+                      e.id == VideoQuality.hdr.code &&
+                      !WindowsSelection.dolby(e) &&
+                      e.playUrls.isNotEmpty &&
+                      VideoDecodeFormatType.tryParse(e.codecs) != null,
+                )
+                .toList();
+            tracks.merge(extra);
+            data.dash!.video!.merge(extra);
+            diagnostics.add(
+              extra?.isNotEmpty == true ? '已补取独立 HDR 轨道' : '接口未返回独立 HDR 轨道',
+            );
+          } else {
+            diagnostics.add('独立 HDR 请求失败');
+          }
+        } catch (_) {
+          if (!current()) return false;
+          diagnostics.add('独立 HDR 请求超时或失败');
+        }
       }
       choice = WindowsSelection.choose(
         tracks: tracks,
@@ -756,15 +820,11 @@ class VideoDetailController extends GetxController
         hdrActive: active,
         manual: manual,
         verified: verified,
+        failed: failed,
+        failure: failure,
+        diagnostics: diagnostics,
+        dvRejection: dvRejection,
       );
-      if (failure != null && choice != null) {
-        choice = WindowsSelection(
-          _selection?.requested ?? requested,
-          choice.video,
-          false,
-          failure,
-        );
-      }
     }
     if (tracks.isEmpty || (Platform.isWindows && choice == null)) {
       SmartDialog.showToast('没有可安全播放的视频轨道，请选择其他画质');
@@ -793,7 +853,9 @@ class VideoDetailController extends GetxController
     currentDecodeFormats = VideoDecodeFormatType.fromString(firstVideo.codecs!);
     currentVideoQa.value = firstVideo.quality;
     _setVideoHeight();
-    videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
+    videoUrl = choice?.baseTransfer != null && verifiedVideoUri != null
+        ? verifiedVideoUri.toString()
+        : VideoUtils.getCdnUrl(firstVideo.playUrls);
     if (choice?.reason case final reason?) {
       SmartDialog.showToast('$reason · ${firstVideo.quality.shortDesc}');
     }
@@ -846,22 +908,68 @@ class VideoDetailController extends GetxController
     bool? autoplay,
     bool autoFullScreenFlag = false,
   }) async {
-    if (Platform.isWindows &&
-        isFileSource &&
-        entry.preferedVideoQuality == 126 &&
-        !plPlayerController.onlyPlayAudio.value) {
-      SmartDialog.showToast('该离线文件需要支持杜比视界转换的播放器');
-      _autoPlay.value = false;
-      return;
-    }
     final attempt = _selectionId;
     final content = cid.value;
+    WindowsSelection? local;
+    if (Platform.isWindows &&
+        isFileSource &&
+        entry.preferedVideoQuality == VideoQuality.dolbyVision.code &&
+        !(plPlayerController.onlyPlayAudio.value &&
+            entry.hasDashAudio &&
+            entry.mediaType != 1)) {
+      final file = File(
+        FileSource.videoPath(
+          args['dirPath'],
+          entry.typeTag!,
+          entry.mediaType == 1,
+        ),
+      );
+      final meta = await readLocalDv(file);
+      final display = await queryDisplay();
+      if (isClosed || attempt != _selectionId || content != cid.value) return;
+      final transfer = meta == null ? null : baseLayerTransfer(meta);
+      if (transfer == null ||
+          Pref.windowsRange == WindowsRange.sdr ||
+          display['hdrActive'] != true) {
+        SmartDialog.showToast(
+          meta?.isDolbyVisionProfile5 == true
+              ? '离线杜比视界 Profile 5 需要动态映射，请切换在线普通画质'
+              : transfer == null
+              ? '未确认离线杜比视界兼容层'
+              : '请开启 Windows HDR 并关闭强制 SDR，或切换在线普通画质',
+        );
+        _autoPlay.value = false;
+        return;
+      }
+      local = WindowsSelection(
+        firstVideo.id,
+        firstVideo,
+        true,
+        '离线杜比视界 ${meta!.dolbyVisionProfileLabel} · ${transfer.toUpperCase()} 兼容层，未应用动态元数据',
+        baseTransfer: transfer,
+        diagnostics: [
+          DvProbe('本地初始化段', metadata: meta).report,
+          'DXGI HDR · ${display["colorSpace"]} · ${display["bitsPerColor"]} bpc',
+        ],
+      );
+    }
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
     await plPlayerController.setDataSource(
       isFileSource
           ? FileSource(
+              selection: local,
+              onHdrFailure: (reason) {
+                if (isClosed ||
+                    attempt != _selectionId ||
+                    content != cid.value) {
+                  return;
+                }
+                _autoPlay.value = false;
+                plPlayerController.stopHdrOutput();
+                SmartDialog.showToast('$reason，离线文件没有备用视频轨道');
+              },
               dir: args['dirPath'],
               typeTag: entry.typeTag!,
               isMp4: entry.mediaType == 1,

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:PiliPlus/models/common/video/base_quality.dart';
@@ -20,7 +21,12 @@ VideoItem track(
   baseUrl: url,
 );
 
-Uint8List initSegment(int profile, int compatibility, int transfer) {
+Uint8List initSegment(
+  int profile,
+  int compatibility,
+  int? transfer, {
+  List<int>? sps,
+}) {
   List<int> box(String type, List<int> body) => [
     0,
     0,
@@ -32,7 +38,20 @@ Uint8List initSegment(int profile, int compatibility, int transfer) {
   var bytes = box('dvhe', [
     ...List.filled(78, 0),
     ...box('dvvC', [1, 0, profile << 1, 7 << 3 | 5, compatibility << 4]),
-    ...box('colr', [...'nclx'.codeUnits, 0, 9, 0, transfer, 0, 9, 0]),
+    if (sps != null)
+      ...box('hvcC', [
+        1,
+        ...List.filled(21, 0),
+        1,
+        33,
+        0,
+        1,
+        0,
+        sps.length,
+        ...sps,
+      ]),
+    if (transfer != null)
+      ...box('colr', [...'nclx'.codeUnits, 0, 9, 0, transfer, 0, 9, 0]),
   ]);
   bytes = box('stsd', [0, 0, 0, 0, 0, 0, 0, 1, ...bytes]);
   for (final name in ['stbl', 'minf', 'mdia', 'trak', 'moov']) {
@@ -53,6 +72,7 @@ void main() {
     WindowsRange policy = WindowsRange.dolby,
     bool manual = false,
     Map<VideoItem, StreamMetadata> evidence = const {},
+    WindowsSelection? failed,
   }) => WindowsSelection.choose(
     tracks: tracks,
     requested: q,
@@ -61,6 +81,8 @@ void main() {
     policy: policy,
     manual: manual,
     verified: evidence,
+    failed: failed,
+    failure: failed == null ? null : '测试失败',
   );
 
   test('menu-only quality and unsupported codecs cannot win', () {
@@ -96,7 +118,127 @@ void main() {
     expect(choose([p5, hdr, sdr], active: null)?.video, sdr);
     expect(choose([p5, hdr, sdr], active: false)?.video, sdr);
     expect(choose([p5, hdr, sdr], policy: WindowsRange.sdr)?.video, sdr);
-    expect(choose([hdr, sdr], policy: WindowsRange.auto)?.native, isFalse);
+    expect(choose([hdr, sdr], policy: WindowsRange.auto)?.native, isTrue);
+  });
+
+  test('DV output failures only advance to independent HDR then SDR', () {
+    final tracks = [p8, hdr, sdr];
+    final evidence = {p8: readDvEntry(initSegment(8, 4, 18))!};
+    final dv = choose(tracks, q: 127, evidence: evidence)!;
+    expect(dv.baseTransfer, 'hlg');
+    expect(
+      choose(tracks, policy: WindowsRange.hdr, evidence: evidence)?.video,
+      hdr,
+    );
+    expect(
+      choose(
+        tracks,
+        policy: WindowsRange.hdr,
+        manual: true,
+        evidence: evidence,
+      )?.video,
+      p8,
+    );
+    final retry = choose(tracks, failed: dv, evidence: evidence)!;
+    expect(retry.video, hdr);
+    expect(retry.native, isTrue);
+    final last = choose(tracks, q: 125, failed: retry)!;
+    expect(last.requested, 127);
+    expect(last.video, sdr);
+    expect(last.diagnostics, hasLength(2));
+    expect(choose(tracks, failed: last), isNull);
+    expect(choose(tracks, failed: dv, active: false)?.video, sdr);
+    expect(choose([p8, sdr], failed: dv)?.video, sdr);
+    expect(choose([p8, hdr], failed: retry), isNull);
+    expect(
+      choose(
+        tracks,
+        manual: true,
+        policy: WindowsRange.auto,
+        evidence: evidence,
+      )?.video,
+      p8,
+    );
+  });
+
+  test('HLG SPS without colr, and conflicting or absent signals', () {
+    // x265 640x360 test pattern with BT.2020 / ARIB STD-B67.
+    const hex =
+        '42010102200000030090000003000003003fa005020171f2b6595952930bc05a848904820000030002000003003010';
+    final sps = [
+      for (var i = 0; i < hex.length; i += 2)
+        int.parse(hex.substring(i, i + 2), radix: 16),
+    ];
+    final meta = readDvEntry(initSegment(8, 4, null, sps: sps))!;
+    expect(meta.isHlgCompatible, isTrue);
+    expect(readDvEntry(initSegment(8, 4, 16, sps: sps)), isNull);
+    final pending = readDvEntry(initSegment(8, 4, null))!;
+    expect(pending.hasVerifiedBaseLayer, isFalse);
+    expect(baseLayerTransfer(pending), 'hlg');
+    expect(baseLayerTransfer(readDvEntry(initSegment(8, 4, 16))!), isNull);
+    expect(baseLayerTransfer(readDvEntry(initSegment(5, 4, null))!), isNull);
+    expect(baseLayerTransfer(StreamMetadata.fromCodec('dvhe.08.07')), isNull);
+  });
+
+  test(
+    'bounded prefix reads, PascalCase DASH ranges, redirect restrictions',
+    () async {
+      final video = VideoItem.fromJson({
+        'id': 126,
+        'SegmentBase': {'Initialization': '0-818', 'IndexRange': '819-980'},
+      }, null);
+      expect(dvPrefixLength(video), 819);
+      video.segmentBase = {'index_range': '819-980'};
+      expect(dvPrefixLength(video), 819);
+      video.segmentBase = null;
+      expect(dvPrefixLength(video), 256 * 1024);
+      expect(
+        await readDvPrefix(
+          Stream.fromIterable([
+            [1, 2],
+            [3, 4],
+            [5],
+          ]),
+          3,
+        ),
+        [1, 2, 3],
+      );
+      final from = Uri.parse('https://a.bilivideo.com');
+      expect(
+        allowDvRedirect(from, Uri.parse('https://b.bilivideo.com/media')),
+        isTrue,
+      );
+      for (final url in [
+        'http://a.bilivideo.com',
+        'https://bilivideo.com.example.org',
+        'https://127.0.0.1',
+        'https://a.bilivideo.com:1234/',
+      ]) {
+        expect(allowDvRedirect(from, Uri.parse(url)), isFalse);
+      }
+    },
+  );
+
+  test('probe retries a backup and never includes signed addresses', () async {
+    final item = track(126, 'hvc1.2', url: 'https://a.example.org/?secret=1')
+      ..backupUrl = ['https://b.example.org/?secret=2'];
+    final result = await probeDv(
+      item,
+      fetch: (uri, length) async {
+        if (uri.host.startsWith('a.')) throw HttpException(uri.toString());
+        return initSegment(8, 4, 18);
+      },
+    );
+    expect(result.metadata?.isHlgCompatible, isTrue);
+    expect(result.attempts, 2);
+    expect(result.playbackUri?.host, 'b.example.org');
+    expect(result.report, isNot(contains('secret')));
+    final blocked = await probeDv(
+      p5,
+      fetch: (_, _) async => throw StateError('unexpected'),
+    );
+    expect(blocked.attempts, 0);
+    expect(blocked.report, contains('Profile 5'));
   });
 
   test('manual and network ceilings override output preferences', () {

@@ -38,6 +38,27 @@ void main() {
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  test('8.4 verifies post-filter HLG despite pre-filter PQ', () async {
+    final player = _Player();
+    player.fields.addAll({
+      'video-out-params/gamma': 'hlg',
+      'video-out-params/primaries': 'bt.2020',
+      'video-out-params/colormatrix': 'bt.2020-ncl',
+    });
+    final output = WindowsOutput(player, 94);
+    expect(
+      await output.checkOutput(() => true, expectedTransfer: 'hlg'),
+      isNull,
+    );
+    expect(output.ready.value, isTrue);
+    final rejected = WindowsOutput(player, 95);
+    var current = true;
+    final pending = rejected.checkOutput(() => current, expectedTransfer: 'pq');
+    current = false;
+    expect(await pending, '已取消');
+    expect(rejected.ready.value, isFalse);
+  });
+
   test('stale result never reveals the video', () async {
     final output = WindowsOutput(_Player(), 91);
     var current = true;

@@ -1,12 +1,13 @@
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/dv_probe.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 
 enum WindowsRange {
   auto('自动'),
-  hdr('优先 HDR（实验性）'),
+  hdr('优先 HDR'),
   dolby('优先杜比视界兼容层（实验性）'),
   sdr('强制 SDR');
 
@@ -21,7 +22,9 @@ class WindowsSelection {
     this.native,
     this.reason, {
     this.baseTransfer,
+    this.diagnostics = const [],
   });
+  final List<String> diagnostics;
   final String? baseTransfer;
   final int requested;
   final VideoItem video;
@@ -37,6 +40,19 @@ class WindowsSelection {
       item.id != VideoQuality.hdr.code &&
       item.id != VideoQuality.hdrVivid.code;
 
+  static bool tryDolby(
+    WindowsRange policy,
+    int requested, {
+    required bool manual,
+  }) {
+    if (policy == WindowsRange.sdr) return false;
+    if (manual) return requested == VideoQuality.dolbyVision.code;
+    return policy == WindowsRange.dolby &&
+            requested >= VideoQuality.dolbyVision.code ||
+        policy == WindowsRange.auto &&
+            requested == VideoQuality.dolbyVision.code;
+  }
+
   static WindowsSelection? choose({
     required List<VideoItem> tracks,
     required int requested,
@@ -45,10 +61,21 @@ class WindowsSelection {
     required bool? hdrActive,
     bool manual = false,
     Map<VideoItem, StreamMetadata> verified = const {},
+    WindowsSelection? failed,
+    String? failure,
+    List<String> diagnostics = const [],
+    String? dvRejection,
   }) {
+    // A failure consumes one entire output route. Never retry an equivalent
+    // codec or re-enter the DV probe while falling back.
+    if (failed != null && !failed.native) return null;
+    final retryHdr = failed?.baseTransfer != null;
     final candidates = tracks
         .where(
           (e) =>
+              (failed == null ||
+                  ordinary(e) ||
+                  (retryHdr && e.id == VideoQuality.hdr.code && !dolby(e))) &&
               e.playUrls.isNotEmpty &&
               VideoDecodeFormatType.tryParse(e.codecs) != null,
         )
@@ -59,6 +86,31 @@ class WindowsSelection {
       candidates.removeWhere((e) => !ordinary(e));
       if (candidates.isEmpty) return null;
     }
+    WindowsSelection finish(
+      VideoItem item,
+      bool native,
+      String? reason, {
+      String? baseTransfer,
+    }) {
+      final fallback = failure == null
+          ? reason
+          : '$failure，改用${native ? "独立 HDR" : "SDR"}';
+      return WindowsSelection(
+        failed?.requested ?? requested,
+        item,
+        native,
+        fallback,
+        baseTransfer: baseTransfer,
+        diagnostics: [
+          if (failed != null) ...[
+            ...failed.diagnostics,
+            '档位 ${failed.video.id} 输出失败 · $failure',
+          ],
+          ...diagnostics,
+        ],
+      );
+    }
+
     final desired = VideoUtils.findTargetVideo(
       candidates,
       requested,
@@ -67,11 +119,10 @@ class WindowsSelection {
       codecs,
     ).$4;
     final prefer = policy == WindowsRange.hdr || policy == WindowsRange.dolby;
-    // Keep the unverified compositor opt-in during the Windows preview.
-    final native = prefer && hdrActive == true;
+    final native = policy != WindowsRange.sdr && hdrActive == true;
     if (ordinary(desired) &&
         !candidates.any((e) => e.id <= requested && !ordinary(e))) {
-      return WindowsSelection(requested, desired, false, null);
+      return finish(desired, false, null);
     }
     final wantsDolby =
         requested == VideoQuality.dolbyVision.code ||
@@ -83,7 +134,7 @@ class WindowsSelection {
         wantsDolby ||
         !ordinary(desired) ||
         (!manual && prefer && requested >= VideoQuality.hdr.code);
-    if (!wantsHdr) return WindowsSelection(requested, desired, false, null);
+    if (!wantsHdr) return finish(desired, false, null);
 
     VideoItem? pick(bool Function(VideoItem) filter) {
       final matching = candidates
@@ -100,49 +151,46 @@ class WindowsSelection {
             ).$4;
     }
 
-    if (native &&
-        wantsDolby &&
-        (policy == WindowsRange.dolby ||
-            manual ||
-            requested == VideoQuality.dolbyVision.code)) {
+    if (native && tryDolby(policy, requested, manual: manual)) {
       final dv = pick(
         (e) =>
             dolby(e) &&
-            verified[e]?.hasVerifiedBaseLayer == true &&
+            verified[e] != null &&
+            baseLayerTransfer(verified[e]!) != null &&
             !StreamMetadata.fromCodec(e.codecs).isDolbyVisionProfile5,
       );
       if (dv != null) {
-        final base = verified[dv]!.isHlgCompatible ? 'HLG' : 'HDR10';
-        return WindowsSelection(
-          requested,
+        final meta = verified[dv]!;
+        final transfer = baseLayerTransfer(meta)!;
+        final base = transfer == 'hlg' ? 'HLG' : 'HDR10';
+        return finish(
           dv,
           true,
-          '使用杜比视界 $base 兼容层，未应用动态元数据',
-          baseTransfer: verified[dv]!.isHlgCompatible ? 'hlg' : 'pq',
+          '杜比视界 ${meta.dolbyVisionProfileLabel} · $base 兼容层，未应用动态元数据',
+          baseTransfer: transfer,
         );
       }
     }
-    if (native || (policy == WindowsRange.auto && hdrActive == true)) {
+    if (native) {
       final hdr = pick((e) => e.id == VideoQuality.hdr.code && !dolby(e));
       if (hdr != null) {
-        return WindowsSelection(
-          requested,
+        return finish(
           hdr,
-          native,
-          wantsDolby
-              ? '杜比视界兼容性未确认，改用独立 HDR 轨道'
-              : native
-              ? null
-              : '自动模式使用兼容纹理，原生 HDR 需选择实验模式',
+          true,
+          dvRejection != null
+              ? '$dvRejection，改用独立 HDR 轨道'
+              : wantsDolby
+              ? '改用独立 HDR 轨道'
+              : null,
         );
       }
     }
     final sdr = pick(ordinary);
     if (sdr == null) return null;
-    return WindowsSelection(requested, sdr, false, switch (policy) {
+    return finish(sdr, false, switch (policy) {
       WindowsRange.sdr => '已强制 SDR',
       _ when hdrActive != true => '当前屏幕未确认已开启 HDR',
-      _ => '没有可安全播放的 HDR 轨道',
+      _ => dvRejection ?? '没有可安全播放的 HDR 轨道',
     });
   }
 }

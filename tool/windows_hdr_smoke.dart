@@ -1,7 +1,9 @@
 // Separate Flutter entry point. Uses the actual runner, plugins and packaged DLL.
-// Pass local SDR, PQ and HLG clip paths as the three entry point arguments.
+// Pass local SDR, PQ and HLG clip paths and optionally DV 8.4, DV 5 and 8.4 audio.
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:PiliPlus/plugin/pl_player/hdr/dv_probe.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 
 import 'package:win32/win32.dart' as kernel32;
@@ -18,13 +20,38 @@ Future<void> main(List<String> args) async {
   void record(String text) =>
       log.writeAsStringSync('$text\n', mode: FileMode.append, flush: true);
   try {
-    if (args.length != 3 || !args.every((p) => File(p).existsSync())) {
-      throw ArgumentError('Expected three local clips');
+    if (args.length < 3 ||
+        args.length > 6 ||
+        !args.every((p) => File(p).existsSync())) {
+      throw ArgumentError('Expected SDR, PQ, HLG and optionally DV 8.4 clips');
+    }
+    if (args.length >= 5) {
+      final p5 = await readLocalDv(File(args[4]));
+      if (p5 == null ||
+          !p5.isDolbyVisionProfile5 ||
+          baseLayerTransfer(p5) != null) {
+        throw StateError('Expected a blocked Profile 5 sample');
+      }
+      record('Profile 5 blocked before video open');
     }
     final display = await queryDisplay();
     record('Display $display');
     if (display['hdrActive'] != true) throw StateError('HDR display required');
-    for (final index in [0, 1, 0, 2, 0]) {
+    for (final index in [
+      0,
+      1,
+      0,
+      2,
+      0,
+      if (args.length >= 4) ...[3, 0],
+    ]) {
+      if (index == 3) {
+        final meta = await readLocalDv(File(args[index]));
+        if (meta?.isHlgCompatible != true) {
+          throw StateError('Expected a verified DV 8.4 sample');
+        }
+        record(DvProbe('local', metadata: meta).report);
+      }
       final hwnd = index == 0 ? null : await WindowsOutput.createHost();
       final player = await Player.create(
         configuration: PlayerConfiguration(
@@ -37,6 +64,7 @@ Future<void> main(List<String> args) async {
               'hwdec': 'auto',
               'target-colorspace-hint': 'yes',
               'vid': 'auto',
+              if (index == 3) 'vf': 'format=dolbyvision=no',
             },
           },
         ),
@@ -58,9 +86,16 @@ Future<void> main(List<String> args) async {
           ),
         ),
       );
-      await player.open(Media(args[index]), play: false);
+      String edl(String path) => '%${utf8.encode(path).length}%$path';
+      final media = index == 3 && args.length == 6
+          ? 'edl://!no_chapters;${edl(args[index])};!new_stream;!no_chapters;${edl(args[5])}'
+          : args[index];
+      await player.open(Media(media), play: false);
       if (controller is WindowsOutput) {
-        final failure = await controller.checkOutput(() => true);
+        final failure = await controller.checkOutput(
+          () => true,
+          expectedTransfer: index == 3 ? 'hlg' : null,
+        );
         if (failure != null) {
           record(
             'VO=${player.getProperty('current-vo')} gamma=${player.getProperty('video-params/gamma')} frame=${player.getProperty('video-frame-info/picture-type')}',
@@ -71,12 +106,14 @@ Future<void> main(List<String> args) async {
       await player.play();
       await Future<void>.delayed(const Duration(milliseconds: 900));
       final vo = player.getProperty('current-vo');
-      final gamma = player.getProperty('video-params/gamma');
+      final gamma = player.getProperty(
+        index == 3 ? 'video-out-params/gamma' : 'video-params/gamma',
+      );
       record(
-        '$index $vo $gamma → ${player.getProperty('video-target-params/gamma')} ${player.getProperty('hwdec-current')} ${player.state.position.inMilliseconds}ms',
+        '$index $vo ${player.getProperty('video-params/gamma')} / $gamma → ${player.getProperty('video-target-params/gamma')} ${player.getProperty('hwdec-current')} ${player.state.position.inMilliseconds}ms',
       );
       if (vo != (index == 0 ? 'libmpv' : 'gpu-next') ||
-          gamma != ['bt.1886', 'pq', 'hlg'][index] ||
+          gamma != ['bt.1886', 'pq', 'hlg', 'hlg'][index] ||
           player.state.position.inMilliseconds < 50) {
         throw StateError('Invalid playback');
       }

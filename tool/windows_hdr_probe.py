@@ -23,7 +23,7 @@ def host_window(ready, stop, x, y):
     user.DestroyWindow(w.HWND(hwnd))
 
 
-def run(dll, clips, x, y):
+def run(dll, clips, x, y, base_layer):
     print("DLL SHA256", hashlib.sha256(dll.read_bytes()).hexdigest())
     lib = c.CDLL(str(dll.resolve()))
     ptr, string = c.c_void_p, c.c_char_p
@@ -62,6 +62,7 @@ def run(dll, clips, x, y):
             for key, value in {'config': 'no', 'wid': str(ready[0]), 'vo': 'gpu-next',
                                'gpu-api': 'd3d11', 'hwdec': 'd3d11va', 'audio': 'no',
                                'keep-open': 'yes', 'target-colorspace-hint': 'yes',
+                               **({'vf': 'format=dolbyvision=no'} if base_layer else {}),
                                'log-file': str(log)}.items():
                 if option(ctx, key.encode(), value.encode()) < 0:
                     raise RuntimeError('mpv rejected ' + key)
@@ -83,6 +84,7 @@ def run(dll, clips, x, y):
                     raise RuntimeError('No playback progress')
                 print(index + 1, {key: read(key) for key in (
                     'current-vo', 'hwdec-current', 'video-params/gamma',
+                    'video-out-params/gamma', 'video-out-params/colormatrix',
                     'video-target-params/gamma', 'video-target-params/primaries',
                     'vo-configured', 'video-frame-info/picture-type', 'frame-drop-count')})
                 if command(ctx, (string * 2)(b'stop', None)) < 0:
@@ -110,4 +112,6 @@ if __name__ == '__main__':
     parser.add_argument('clips', nargs='+', type=Path)
     parser.add_argument('--x', type=int, default=0)
     parser.add_argument('--y', type=int, default=0)
+    parser.add_argument('--base-layer', action='store_true',
+                        help='Disable DV metadata on verified compatible clips')
     run(**vars(parser.parse_args()))
