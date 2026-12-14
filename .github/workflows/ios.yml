@@ -19,6 +19,10 @@ on:
         description: Use the Intel macOS 26 runner when Apple Silicon is busy
         type: boolean
         default: false
+      simulator:
+        description: Check SDR, audio and separate video players in the iOS Simulator
+        type: boolean
+        default: false
 
 jobs:
   build-macos-app:
@@ -51,7 +55,6 @@ jobs:
       - name: Build iOS
         run: |
           flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
-          git diff -- ios/Podfile.lock
           bash tool/check_ios_player.sh build/ios/iphoneos/Runner.app
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...
@@ -73,3 +76,8 @@ jobs:
           archive: false
           name: iOS-release
           path: PiliPlus_ios_*.ipa
+
+      - name: Smoke-test player on iOS Simulator
+        if: inputs.simulator
+        timeout-minutes: 25
+        run: bash tool/ios_player_smoke.sh
