@@ -1,0 +1,18 @@
+name: media_kit_libs_ios_video
+description: PiliPlus iOS libmpv distribution and native HDR surface.
+version: 1.1.4
+publish_to: none
+
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: MediaKitHdrPlugin
