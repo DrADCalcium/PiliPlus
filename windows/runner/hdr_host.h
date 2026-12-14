@@ -13,6 +13,7 @@ class HdrHost {
   HWND owner_ = nullptr;
   HWND host_ = nullptr;
   RECT rect_{};
+  RECT clip_{};
   bool visible_ = false;
   bool syncing_ = false;
   std::unique_ptr<flutter::MethodChannel<>> channel_;

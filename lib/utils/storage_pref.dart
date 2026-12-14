@@ -28,7 +28,6 @@ import 'package:PiliPlus/models/user/danmaku_rule.dart';
 import 'package:PiliPlus/models/user/info.dart';
 import 'package:PiliPlus/pages/setting/pages/fullscreen_sc.dart'
     show kFullScreenSCWidth;
-import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_progress_behavior.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
@@ -268,12 +267,6 @@ abstract final class Pref {
     SettingBoxKey.hardwareDecoding,
     defaultValue: HwDecType.kHwdec,
   );
-
-  static WindowsRange get windowsRange {
-    final value = _setting.get(SettingBoxKey.windowsDynamicRange);
-    return WindowsRange.values.where((e) => e.name == value).firstOrNull ??
-        WindowsRange.auto;
-  }
 
   static String get videoSync =>
       _setting.get(SettingBoxKey.videoSync, defaultValue: 'display-resample');

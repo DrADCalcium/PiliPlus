@@ -43,21 +43,14 @@ void main() {
   WindowsSelection? choose(
     List<VideoItem> tracks, {
     int q = 126,
-    bool? active = true,
-    WindowsRange policy = WindowsRange.dolby,
     bool manual = false,
     Map<VideoItem, StreamMetadata> evidence = const {},
-    WindowsSelection? failed,
   }) => WindowsSelection.choose(
     tracks: tracks,
     requested: q,
-    hdrActive: active,
     codecs: [.HEVC, .AVC],
-    policy: policy,
     manual: manual,
     verified: evidence,
-    failed: failed,
-    failure: failed == null ? null : '测试失败',
   );
 
   test('menu-only quality and unsupported codecs cannot win', () {
@@ -82,92 +75,50 @@ void main() {
     expect(choose([track(80, 'avc1', url: null), track(80, '')]), isNull);
     expect(choose([p5]), isNull);
     expect(choose([p5, hdr], q: 80), isNull);
-    expect(choose([sdr], q: 127)?.reason, isNull);
-    expect(choose([hdr], policy: WindowsRange.sdr), isNull);
+    expect(choose([sdr], q: 127)?.video, sdr);
   });
 
-  test(
-    'verified Profile 5 requires HDR and cannot re-enter after a failure',
-    () {
-      final tracks = [p5, hdr, sdr];
-      final meta = readDvEntry(initSegment(5, 0, null))!;
-      final evidence = {p5: meta};
-      final mapping = choose(tracks, evidence: evidence)!;
+  test('quality selection is independent of the output monitor', () {
+    final tracks = [p5, hdr, sdr];
+    final meta = readDvEntry(initSegment(5, 0, null))!;
+    final evidence = {p5: meta};
+    for (final manual in [true, false]) {
+      final mapping = choose(tracks, manual: manual, evidence: evidence)!;
       expect(mapping.video, p5);
       expect(mapping.native, isTrue);
       expect(mapping.dolbyMode, DolbyPlayback.profile5);
-      expect(mapping.dolbyMode!.useBaseLayer, isFalse);
-      expect(choose(tracks, evidence: evidence, active: false)?.video, sdr);
-      expect(
-        choose(tracks, evidence: evidence, policy: WindowsRange.sdr)?.video,
-        sdr,
-      );
-      expect(
-        choose(tracks, evidence: evidence, policy: WindowsRange.hdr)?.video,
-        hdr,
-      );
-      expect(choose(tracks, evidence: evidence, q: 80)?.video, sdr);
-      expect(choose([p8, hdr], evidence: {p8: meta})?.video, hdr);
-      final retry = choose(tracks, evidence: evidence, failed: mapping)!;
-      expect(retry.video, hdr);
-      expect(retry.dolbyMode, isNull);
-      expect(choose(tracks, evidence: evidence, failed: retry)?.video, sdr);
-      expect(
-        choose([p5, sdr], evidence: evidence, failed: mapping)?.video,
-        sdr,
-      );
-      expect(choose([p5], evidence: evidence, failed: mapping), isNull);
-    },
-  );
+      expect(mapping.dolbyMode!.baseFallback, isNull);
+      expect(choose(tracks, manual: manual, q: 125)?.video, hdr);
+      expect(choose(tracks, manual: manual, q: 80)?.video, sdr);
+    }
+    expect(choose([p8, hdr], evidence: {p8: meta})?.video, hdr);
+  });
 
-  test('unverified P5 and P8 fall back to independent HDR then SDR', () {
+  test('manual quality never silently substitutes a different source', () {
+    expect(choose([p5, hdr, sdr], manual: true), isNull);
+    expect(choose([p8, hdr, sdr], manual: true), isNull);
+    expect(choose([sdr], manual: true, q: 125), isNull);
+    expect(choose([hdr, sdr], manual: true, q: 127), isNull);
     expect(choose([sdr, p5, hdr])?.video, hdr);
     expect(choose([p8, hdr, sdr])?.video, hdr);
     expect(choose([p5, sdr])?.video, sdr);
-    expect(choose([p5, hdr, sdr], active: null)?.video, sdr);
-    expect(choose([p5, hdr, sdr], active: false)?.video, sdr);
-    expect(choose([p5, hdr, sdr], policy: WindowsRange.sdr)?.video, sdr);
-    expect(choose([hdr, sdr], policy: WindowsRange.auto)?.native, isTrue);
   });
 
-  test('DV output failures only advance to independent HDR then SDR', () {
-    final tracks = [p8, hdr, sdr];
-    final evidence = {p8: readDvEntry(initSegment(8, 4, 18))!};
-    final dv = choose(tracks, q: 127, evidence: evidence)!;
-    expect(dv.dolbyMode, DolbyPlayback.hlg);
-    expect(
-      choose(tracks, policy: WindowsRange.hdr, evidence: evidence)?.video,
-      hdr,
-    );
-    expect(
-      choose(
-        tracks,
-        policy: WindowsRange.hdr,
-        manual: true,
-        evidence: evidence,
-      )?.video,
-      p8,
-    );
-    final retry = choose(tracks, failed: dv, evidence: evidence)!;
-    expect(retry.video, hdr);
-    expect(retry.native, isTrue);
-    final last = choose(tracks, q: 125, failed: retry)!;
-    expect(last.requested, 127);
-    expect(last.video, sdr);
-    expect(last.diagnostics, hasLength(2));
-    expect(choose(tracks, failed: last), isNull);
-    expect(choose(tracks, failed: dv, active: false)?.video, sdr);
-    expect(choose([p8, sdr], failed: dv)?.video, sdr);
-    expect(choose([p8, hdr], failed: retry), isNull);
-    expect(
-      choose(
-        tracks,
-        manual: true,
-        policy: WindowsRange.auto,
-        evidence: evidence,
-      )?.video,
-      p8,
-    );
+  test('only verified Profile 8 can switch to its own base layer', () {
+    for (final (id, tr, mapped, base) in [
+      (1, 16, DolbyPlayback.profile81, DolbyPlayback.hdr10),
+      (4, 18, DolbyPlayback.profile84, DolbyPlayback.hlg),
+    ]) {
+      expect(mapped.baseFallback, base);
+      expect(base.baseFallback, isNull);
+      final bytes = fixture.initSegment(
+        configProfile: 8,
+        compatibility: id,
+        transfer: tr,
+        rpu: false,
+      );
+      expect(DolbyPlayback.fromMetadata(readDvEntry(bytes)), base);
+    }
   });
 
   test('HLG SPS without colr, and conflicting or absent signals', () {
@@ -249,10 +200,7 @@ void main() {
     expect(choose([p5, hdr, sdr], q: 80)?.video, sdr);
     final ultra = track(127, 'av01');
     expect(choose([ultra, hdr, sdr], q: 127, manual: true)?.video, ultra);
-    expect(
-      choose([ultra, hdr, sdr], q: 127, policy: WindowsRange.hdr)?.video,
-      hdr,
-    );
+    expect(choose([ultra, hdr, sdr], q: 127)?.video, ultra);
   });
 
   test(
@@ -266,7 +214,7 @@ void main() {
         expect(result?.video, p8);
         expect(
           result?.dolbyMode,
-          id == 1 ? DolbyPlayback.hdr10 : DolbyPlayback.hlg,
+          id == 1 ? DolbyPlayback.profile81 : DolbyPlayback.profile84,
         );
         expect(choose([p5, hdr], evidence: {p5: meta})?.video, hdr);
         for (var i = 0; i < bytes.length; i++) {

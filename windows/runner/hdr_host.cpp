@@ -40,13 +40,14 @@ void HdrHost::Register(flutter::BinaryMessenger* messenger, HWND owner) {
   channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     const auto& method = call.method_name();
     if (method == "display") {
-      result->Success(Value(QueryHdrDisplay(owner_)));
+      // A window can straddle two monitors. Match the video swapchain.
+      const HWND output = host_ && IsWindowVisible(host_) ? host_ : owner_;
+      result->Success(Value(QueryHdrDisplay(output)));
       return;
     }
     if (method == "create") {
-      auto display = QueryHdrDisplay(owner_);
-      const auto* active = std::get_if<bool>(&display[Value("hdrActive")]);
-      if (host_ || !active || !*active) {
+      // gpu-next also needs the host on SDR outputs for tone mapping.
+      if (host_) {
         result->Error("unavailable");
         return;
       }
@@ -78,11 +79,21 @@ void HdrHost::Register(flutter::BinaryMessenger* messenger, HWND owner) {
     }
     if (method == "release") {
       Close();
-    } else if (method == "rect" && args->size() == 5) {
+    } else if (method == "rect" && (args->size() == 5 || args->size() == 9)) {
       rect_ = {std::get<int32_t>((*args)[1]), std::get<int32_t>((*args)[2]),
                std::get<int32_t>((*args)[3]), std::get<int32_t>((*args)[4])};
-      visible_ = !IsRectEmpty(&rect_);
+      clip_ = rect_;
+      if (args->size() == 9) {
+        const RECT clip{std::get<int32_t>((*args)[5]), std::get<int32_t>((*args)[6]),
+                        std::get<int32_t>((*args)[7]), std::get<int32_t>((*args)[8])};
+        IntersectRect(&clip_, &rect_, &clip);
+      }
+      visible_ = !IsRectEmpty(&clip_);
+      const auto previous = MonitorFromWindow(host_, MONITOR_DEFAULTTONEAREST);
       Sync();
+      if (visible_ && previous != MonitorFromWindow(host_, MONITOR_DEFAULTTONEAREST)) {
+        channel_->InvokeMethod("displayChanged", nullptr);
+      }
     } else {
       result->NotImplemented();
       return;
@@ -97,7 +108,7 @@ void HdrHost::Sync() {
   RECT bounds{}, clipped{};
   GetClientRect(owner_, &bounds);
   if (!visible_ || !IsWindowVisible(owner_) || IsIconic(owner_) ||
-      !IntersectRect(&clipped, &rect_, &bounds)) {
+      !IntersectRect(&clipped, &clip_, &bounds)) {
     ShowWindow(host_, SW_HIDE);
   } else {
     POINT origin{rect_.left, rect_.top};
@@ -126,6 +137,7 @@ void HdrHost::OnMessage(UINT message, WPARAM wparam) {
     case WM_SIZE:
     case WM_DPICHANGED:
     case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE:
     case WM_POWERBROADCAST:
       Sync();
       if (message != WM_SIZE && channel_) {

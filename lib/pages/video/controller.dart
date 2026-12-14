@@ -50,7 +50,6 @@ import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/dv_probe.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
@@ -702,7 +701,6 @@ class VideoDetailController extends GetxController
   Future<bool> _selectTrack(
     int requested, {
     bool manual = false,
-    String? failure,
   }) async {
     final attempt = ++_selectionId;
     final content = cid.value;
@@ -719,37 +717,20 @@ class VideoDetailController extends GetxController
     WindowsSelection? choice;
     Uri? verifiedVideoUri;
     if (Platform.isWindows && tracks.isNotEmpty) {
-      final failed = failure == null ? null : _selection;
-      final policy = Pref.windowsRange;
-      final display =
-          policy != WindowsRange.sdr &&
-              requested >= VideoQuality.hdr.code &&
-              tracks.any((e) => !WindowsSelection.ordinary(e))
-          ? await queryDisplay()
-          : null;
-      if (!current()) return false;
-      final active = display?['hdrActive'] as bool?;
       final verified = <VideoItem, StreamMetadata>{};
       final diagnostics = <String>[
-        if (failed == null)
-          '策略 ${policy.label} · 初始档位 ${tracks.availableVideoQualities.join("/")}',
-        if (display != null)
-          'DXGI HDR ${active ?? "未知"} · ${display["colorSpace"] ?? "未知"} · ${display["bitsPerColor"] ?? "?"} bpc',
+        '可用档位 ${tracks.availableVideoQualities.join("/")}',
       ];
-      String? dvRejection;
-      final wantDv = WindowsSelection.tryDolby(
-        policy,
-        requested,
-        manual: manual,
-      );
-      if (failed == null && wantDv) {
+      final wantDv =
+          WindowsSelection.tryDolby(requested, manual: manual) &&
+          !tracks.any((e) => e.id == requested && WindowsSelection.ordinary(e));
+      if (wantDv) {
         final dvTracks = tracks.where(
           (e) => e.id <= requested && WindowsSelection.dolby(e),
         );
         if (dvTracks.isEmpty) {
-          dvRejection = '接口未返回可用的杜比视界轨道';
-          diagnostics.add(dvRejection);
-        } else if (active == true && !plPlayerController.onlyPlayAudio.value) {
+          diagnostics.add('接口未返回可用的杜比视界轨道');
+        } else {
           for (final dv in dvTracks.take(2)) {
             final probe = await probeDv(
               dv,
@@ -759,26 +740,17 @@ class VideoDetailController extends GetxController
             diagnostics.add(probe.report);
             final meta = probe.metadata;
             if (meta != null && DolbyPlayback.fromMetadata(meta) != null) {
-              dvRejection = null;
               verified[dv] = meta;
               verifiedVideoUri = probe.playbackUri;
               break;
             }
-            dvRejection = meta?.isDolbyVisionProfile5 == true
-                ? '未确认 Profile 5 动态映射所需的配置'
-                : '杜比视界${probe.status}';
           }
         }
       }
-      final needsHdr = failed != null
-          ? failed.dolbyMode != null
-          : verified.isEmpty &&
-                tracks.any(WindowsSelection.dolby) &&
-                (wantDv ||
-                    policy == WindowsRange.hdr ||
-                    policy == WindowsRange.auto);
-      if (needsHdr &&
-          active == true &&
+      if (!manual &&
+          wantDv &&
+          verified.isEmpty &&
+          tracks.any(WindowsSelection.dolby) &&
           !plPlayerController.onlyPlayAudio.value &&
           !tracks.any(
             (e) => e.id == VideoQuality.hdr.code && !WindowsSelection.dolby(e),
@@ -816,20 +788,14 @@ class VideoDetailController extends GetxController
         tracks: tracks,
         requested: requested,
         codecs: codecs,
-        policy: policy,
-        hdrActive: active,
         manual: manual,
         verified: verified,
-        failed: failed,
-        failure: failure,
         diagnostics: diagnostics,
-        dvRejection: dvRejection,
       );
     }
     if (tracks.isEmpty || (Platform.isWindows && choice == null)) {
       SmartDialog.showToast('没有可安全播放的视频轨道，请选择其他画质');
-      if (failure != null) await plPlayerController.stopHdrOutput();
-      if (!manual || failure != null) {
+      if (!manual) {
         videoUrl = null;
         audioUrl = null;
         _selection = null;
@@ -856,9 +822,6 @@ class VideoDetailController extends GetxController
     videoUrl = choice?.dolbyMode != null && verifiedVideoUri != null
         ? verifiedVideoUri.toString()
         : VideoUtils.getCdnUrl(firstVideo.playUrls);
-    if (choice?.reason case final reason?) {
-      SmartDialog.showToast('$reason · ${firstVideo.quality.shortDesc}');
-    }
     return true;
   }
 
@@ -868,21 +831,18 @@ class VideoDetailController extends GetxController
       Platform.isWindows &&
       (plPlayerController.dataSource.selection?.native == true ||
           (isFileSource &&
-              entry.preferedVideoQuality == VideoQuality.dolbyVision.code));
+              (firstVideo.id == VideoQuality.dolbyVision.code ||
+                  firstVideo.id == VideoQuality.hdr.code)));
 
-  Future<void> updatePlayer({
-    String? failure,
-    bool? resume,
-    Duration? position,
-  }) async {
+  Future<void> updatePlayer() async {
     final requested = currentVideoQa.value?.code;
     if (requested == null) return;
     final player = plPlayerController.videoPlayerController;
-    final play = resume ?? player?.state.playing ?? _autoPlay.value;
-    if (!await _selectTrack(requested, manual: true, failure: failure)) return;
+    final play = player?.state.playing ?? _autoPlay.value;
+    if (!await _selectTrack(requested, manual: true)) return;
     if (isClosed) return;
     _autoPlay.value = true;
-    playedTime = position ?? player?.state.position ?? playedTime;
+    playedTime = player?.state.position ?? playedTime;
     plPlayerController
       ..isBuffering.value = false
       ..buffered.value = 0;
@@ -921,29 +881,27 @@ class VideoDetailController extends GetxController
     WindowsSelection? local;
     if (Platform.isWindows &&
         isFileSource &&
-        entry.preferedVideoQuality == VideoQuality.dolbyVision.code &&
+        (firstVideo.id == VideoQuality.dolbyVision.code ||
+            firstVideo.id == VideoQuality.hdr.code) &&
         !(plPlayerController.onlyPlayAudio.value &&
             entry.hasDashAudio &&
             entry.mediaType != 1)) {
-      final file = File(
-        FileSource.videoPath(
-          args['dirPath'],
-          entry.typeTag!,
-          entry.mediaType == 1,
-        ),
-      );
-      final meta = await readLocalDv(file);
-      final display = await queryDisplay();
+      final isDv = firstVideo.id == VideoQuality.dolbyVision.code;
+      final meta = isDv
+          ? await readLocalDv(
+              File(
+                FileSource.videoPath(
+                  args['dirPath'],
+                  entry.typeTag!,
+                  entry.mediaType == 1,
+                ),
+              ),
+            )
+          : null;
       if (isClosed || attempt != _selectionId || content != cid.value) return;
       final mode = DolbyPlayback.fromMetadata(meta);
-      if (mode == null ||
-          Pref.windowsRange == WindowsRange.sdr ||
-          display['hdrActive'] != true) {
-        SmartDialog.showToast(
-          mode == null
-              ? '无法确认离线杜比视界配置，请切换在线普通画质'
-              : '请开启 Windows HDR 并关闭强制 SDR，或切换在线普通画质',
-        );
+      if (isDv && mode == null) {
+        SmartDialog.showToast('无法确认离线杜比视界配置');
         _autoPlay.value = false;
         return;
       }
@@ -951,14 +909,17 @@ class VideoDetailController extends GetxController
         firstVideo.id,
         firstVideo,
         true,
-        '离线${mode.label}',
         dolbyMode: mode,
-        diagnostics: [
-          DvProbe('本地初始化段', metadata: meta).report,
-          'DXGI HDR · ${display["colorSpace"]} · ${display["bitsPerColor"]} bpc',
-        ],
+        diagnostics: [if (isDv) DvProbe('本地初始化段', metadata: meta).report],
       );
     }
+    void outputFailed(String reason) {
+      if (isClosed || attempt != _selectionId || content != cid.value) return;
+      _autoPlay.value = false;
+      plPlayerController.stopHdrOutput();
+      SmartDialog.showToast('$reason，请重新播放或手动切换画质');
+    }
+
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
     seek ??= getFirstSegment();
@@ -966,16 +927,7 @@ class VideoDetailController extends GetxController
       isFileSource
           ? FileSource(
               selection: local,
-              onHdrFailure: (reason) {
-                if (isClosed ||
-                    attempt != _selectionId ||
-                    content != cid.value) {
-                  return;
-                }
-                _autoPlay.value = false;
-                plPlayerController.stopHdrOutput();
-                SmartDialog.showToast('$reason，离线文件没有备用视频轨道');
-              },
+              onHdrFailure: outputFailed,
               dir: args['dirPath'],
               typeTag: entry.typeTag!,
               isMp4: entry.mediaType == 1,
@@ -983,19 +935,7 @@ class VideoDetailController extends GetxController
             )
           : NetworkSource(
               selection: _selection,
-              onHdrFailure: (reason) {
-                if (isClosed ||
-                    attempt != _selectionId ||
-                    content != cid.value) {
-                  return;
-                }
-                final player = plPlayerController.videoPlayerController;
-                updatePlayer(
-                  failure: reason,
-                  resume: player?.state.playing ?? autoplay ?? _autoPlay.value,
-                  position: player?.state.position ?? seek,
-                );
-              },
+              onHdrFailure: outputFailed,
               videoSource: videoUrl!,
               audioSource: audioUrl,
             ),

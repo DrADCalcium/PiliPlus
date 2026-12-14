@@ -36,6 +36,7 @@ import 'package:PiliPlus/pages/video/post_panel/popup_menu_text.dart';
 import 'package:PiliPlus/pages/video/post_panel/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
@@ -154,6 +155,18 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   GestureType? _gestureType;
   Offset? _initialFocalPoint;
   _LevelDrag? _levelDrag;
+
+  /// Native HDR/DV output lives in a child HWND, so Flutter's Transform cannot
+  /// move it. These gestures drive mpv's video-* properties instead.
+  bool _windowsPanning = false;
+  Offset? _windowsPanLast;
+  double? _windowsZoomGestureStart;
+  bool _windowsGeometrySyncScheduled = false;
+  Timer? _windowsGeometryRetry;
+  int _windowsGeometryRetries = 0;
+
+  WindowsGeometryStore get _windowsGeometry =>
+      plPlayerController.windowsGeometry;
 
   bool _pauseDueToPauseUponEnteringBackgroundMode = false;
 
@@ -278,6 +291,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       duration: const Duration(milliseconds: 100),
     );
     videoController = plPlayerController.videoController!;
+    if (videoController is WindowsOutput) {
+      _windowsGeometry.addListener(_onWindowsGeometryChanged);
+      _onWindowsGeometryChanged();
+    }
 
     if (PlatformUtils.isMobile) {
       Future.microtask(() {
@@ -403,10 +420,14 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     _endLevelDrag(cancel: true);
     _brightnessTimer?.cancel();
     _brightnessListener?.cancel();
+    _windowsGeometryRetry?.cancel();
     _resetSubPaddingIfNeeded();
     _controlsListener?.cancel();
     _animationController.dispose();
     _transformationController.dispose();
+    if (videoController is WindowsOutput) {
+      _windowsGeometry.removeListener(_onWindowsGeometryChanged);
+    }
     _removeDmAction();
     if (PlatformUtils.isMobile) {
       FlutterVolumeController.removeListener();
@@ -607,6 +628,36 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       ),
 
       /// 画面比例
+      BottomControlType.fit when videoController is WindowsOutput =>
+        ValueListenableBuilder<WindowsGeometry>(
+          valueListenable: _windowsGeometry,
+          builder: (context, geometry, _) => PopupMenuButton<WindowsAspectMode>(
+            tooltip: '画面比例',
+            requestFocus: false,
+            initialValue: geometry.aspect,
+            color: Colors.black.withValues(alpha: 0.8),
+            onSelected: _windowsGeometry.setAspect,
+            itemBuilder: (context) => [
+              for (final mode in WindowsAspectMode.values)
+                PopupMenuItem<WindowsAspectMode>(
+                  height: 35,
+                  padding: const EdgeInsets.only(left: 30),
+                  value: mode,
+                  child: Text(
+                    mode.label,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                  ),
+                ),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text(
+                geometry.aspect.label,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+            ),
+          ),
+        ),
       BottomControlType.fit => Obx(
         () {
           final fit = plPlayerController.videoFit.value;
@@ -1406,6 +1457,161 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     }
   }
 
+  Widget _buildWindowsVideo(WindowsOutput output) {
+    // Rebuild once the verified output becomes visible so the first frame is
+    // used to read dimensions/PAR and the pending geometry can be applied.
+    return ValueListenableBuilder<bool>(
+      valueListenable: output.ready,
+      builder: (context, _, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          _scheduleWindowsGeometrySync(output, constraints.biggest);
+          return Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerSignal: _onWindowsPointerSignal,
+            onPointerPanZoomStart: _onWindowsPointerPanZoomStart,
+            onPointerPanZoomUpdate: _onWindowsPointerPanZoomUpdate,
+            onPointerPanZoomEnd: _onWindowsPointerPanZoomEnd,
+            onPointerDown: _onWindowsPointerDown,
+            onPointerMove: _onWindowsPointerMove,
+            onPointerUp: _onWindowsPointerUp,
+            onPointerCancel: _onWindowsPointerCancel,
+            child: ClipRect(
+              child: WindowsVideoArea(output, key: ObjectKey(output)),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _scheduleWindowsGeometrySync(WindowsOutput output, Size viewport) {
+    if (_windowsGeometrySyncScheduled) return;
+    _windowsGeometrySyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _windowsGeometrySyncScheduled = false;
+      if (mounted) _syncWindowsGeometry(output, viewport);
+    });
+  }
+
+  void _syncWindowsGeometry(WindowsOutput output, Size viewport) {
+    final player = plPlayerController.videoPlayerController;
+    if (player == null ||
+        !identical(plPlayerController.videoController, output) ||
+        !output.ready.value) {
+      return;
+    }
+    _windowsGeometry
+      ..bind(
+        player,
+        ready: () =>
+            mounted &&
+            output.ready.value &&
+            identical(plPlayerController.videoController, output),
+      )
+      ..updateViewport(viewport);
+    final info = _windowsGeometry.refreshVideoInfo();
+    _windowsGeometryRetry?.cancel();
+    if (info != null) {
+      _windowsGeometryRetries = 0;
+    } else if (mounted && _windowsGeometryRetries < 20) {
+      _windowsGeometryRetries++;
+      _windowsGeometryRetry = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) _syncWindowsGeometry(output, viewport);
+      });
+    }
+  }
+
+  void _onWindowsGeometryChanged() {
+    if (!mounted || !plPlayerController.nativeHdr) return;
+    showRestoreScaleBtn.value = !_windowsGeometry.value.isDefault;
+  }
+
+  void _onWindowsPointerDown(PointerDownEvent event) {
+    if (PlatformUtils.isDesktop &&
+        !plPlayerController.controlsLock.value &&
+        HardwareKeyboard.instance.isControlPressed &&
+        event.buttons == kPrimaryButton) {
+      _windowsPanning = true;
+      _windowsPanLast = event.localPosition;
+      return;
+    }
+    _onPointerDown(event);
+  }
+
+  void _onWindowsPointerMove(PointerMoveEvent event) {
+    final previous = _windowsPanLast;
+    if (!_windowsPanning || previous == null) return;
+    _windowsPanLast = event.localPosition;
+    _windowsGeometry.panBy(event.localPosition - previous);
+  }
+
+  void _onWindowsPointerUp(PointerUpEvent event) {
+    if (_windowsPanning) {
+      _windowsPanning = false;
+      _windowsPanLast = null;
+      return;
+    }
+    _onPointerUp(event);
+  }
+
+  void _onWindowsPointerCancel(PointerCancelEvent event) {
+    _windowsPanning = false;
+    _windowsPanLast = null;
+    _windowsZoomGestureStart = null;
+    _onPointerCancel(event);
+  }
+
+  void _onWindowsPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollEvent && !plPlayerController.controlsLock.value) {
+      if (HardwareKeyboard.instance.isControlPressed) {
+        final factor = math.exp(-event.scrollDelta.dy / 600);
+        _windowsGeometry.zoomAt(
+          _windowsGeometry.value.zoom * factor,
+          focal: event.localPosition,
+        );
+        return;
+      }
+      if (HardwareKeyboard.instance.isShiftPressed ||
+          HardwareKeyboard.instance.isAltPressed) {
+        final delta = -event.scrollDelta.dy;
+        _windowsGeometry.panBy(
+          HardwareKeyboard.instance.isShiftPressed
+              ? Offset(delta, 0)
+              : Offset(0, delta),
+        );
+        return;
+      }
+    }
+    if (plPlayerController.enableScrollVolume) _onPointerSignal(event);
+  }
+
+  void _onWindowsPointerPanZoomStart(PointerPanZoomStartEvent event) {
+    if (plPlayerController.controlsLock.value) return;
+    _windowsZoomGestureStart = _windowsGeometry.value.zoom;
+  }
+
+  void _onWindowsPointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    if (plPlayerController.controlsLock.value) return;
+    final start = _windowsZoomGestureStart;
+    if (start != null && event.scale != 1.0) {
+      _windowsGeometry.zoomAt(
+        start * event.scale,
+        focal: event.localPosition,
+      );
+      return;
+    }
+    if (HardwareKeyboard.instance.isControlPressed) {
+      _windowsGeometry.panBy(event.localPanDelta);
+      return;
+    }
+    _onPointerPanZoomUpdate(event);
+  }
+
+  void _onWindowsPointerPanZoomEnd(PointerPanZoomEndEvent event) {
+    _windowsZoomGestureStart = null;
+    _onPointerPanZoomEnd(event);
+  }
+
   @override
   Widget build(BuildContext context) {
     maxWidth = widget.maxWidth;
@@ -1428,18 +1634,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       children: <Widget>[
         if (videoController is WindowsOutput)
           Positioned.fill(
-            child: Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerSignal: plPlayerController.enableScrollVolume
-                  ? _onPointerSignal
-                  : null,
-              onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
-              onPointerPanZoomEnd: _onPointerPanZoomEnd,
-              onPointerDown: _onPointerDown,
-              onPointerUp: _onPointerUp,
-              onPointerCancel: _onPointerCancel,
-              child: WindowsVideoArea(videoController as WindowsOutput),
-            ),
+            child: _buildWindowsVideo(videoController as WindowsOutput),
           )
         else
           _videoWidget,
@@ -1763,6 +1958,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                       ),
                       onPressed: () async {
                         showRestoreScaleBtn.value = false;
+                        if (plPlayerController.nativeHdr) {
+                          _windowsGeometry.reset();
+                          return;
+                        }
                         final animController = AnimationController(
                           vsync: this,
                           duration: const Duration(milliseconds: 255),

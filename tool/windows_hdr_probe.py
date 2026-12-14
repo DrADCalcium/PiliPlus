@@ -24,34 +24,50 @@ def host_window(ready, stop, x, y):
     user.DestroyWindow(w.HWND(hwnd))
 
 
-def verify_profile5(read):
-    # This is independent of the app's startup check. Sample the actual
-    # renderer over the clip, including changing per-frame PQ metadata.
-    deadline = time.monotonic() + float(read('duration')) + 30
+def verify_dolby(read, hwnd, x, y, sdr_x, seconds):
+    # Inspect fresh renders, not only the source metadata. A move should
+    # renegotiate the target without interrupting the existing media.
+    duration = float(read('duration'))
+    limit = min(duration, seconds) if seconds else duration
+    deadline = time.monotonic() + limit + 30
     samples = 0
     metadata = set()
+    on_sdr = False
+    settle = 0
     while time.monotonic() < deadline:
         position = float(read('time-pos') or 0)
+        if sdr_x is not None:
+            expected = limit / 3 <= position < limit * 2 / 3
+            if expected != on_sdr:
+                on_sdr = expected
+                if not c.windll.user32.SetWindowPos(
+                        w.HWND(hwnd), None, sdr_x if on_sdr else x, y,
+                        640, 360, 0x14):
+                    raise RuntimeError('Could not move the video host')
+                settle = time.monotonic() + 1
         passes = json.loads(read('vo-passes') or '{}')
         reshape = any('reshaping' in p['desc'].split(', ')
                       for p in passes.get('fresh', []))
         if (not reshape or read('current-vo') != 'gpu-next'
                 or read('video-out-params/colormatrix') != 'dolbyvision'
-                or read('video-out-params/gamma') != 'pq'
-                or read('video-target-params/gamma') != 'pq'
-                or read('video-target-params/primaries') != 'bt.2020'):
-            raise RuntimeError(f'Profile 5 mapping missing at {position:.3f}s')
+                or read('video-out-params/gamma') != 'pq'):
+            raise RuntimeError(f'Dolby mapping missing at {position:.3f}s')
+        target = (read('video-target-params/gamma'), read('video-target-params/primaries'))
+        valid = (target[0] in ('srgb', 'gamma2.2', 'gamma2.4', 'bt.1886')
+                 and target[1] == 'bt.709') if on_sdr else target == ('pq', 'bt.2020')
+        if time.monotonic() >= settle and not valid:
+            raise RuntimeError(f'Unexpected target {target} at {position:.3f}s')
         metadata.add((read('video-params/max-pq-y'), read('video-params/avg-pq-y')))
         samples += 1
-        if read('eof-reached') == 'yes':
-            print('Profile 5', position, 'samples', samples, 'PQ pairs', len(metadata),
-                  'drops', read('frame-drop-count'))
+        if read('eof-reached') == 'yes' or (seconds and position >= seconds):
+            print('Dolby Vision', position, 'samples', samples, 'PQ pairs', len(metadata),
+                  'drops', read('frame-drop-count'), flush=True)
             return
         time.sleep(.25)
-    raise RuntimeError('Profile 5 playback timed out')
+    raise RuntimeError('Dolby Vision playback timed out')
 
 
-def run(dll, clips, x, y, base_layer, profile5, software):
+def run(dll, clips, x, y, base_layer, dv, software, rounds, sdr_x, seconds):
     print("DLL SHA256", hashlib.sha256(dll.read_bytes()).hexdigest())
     lib = c.CDLL(str(dll.resolve()))
     ptr, string = c.c_void_p, c.c_char_p
@@ -98,12 +114,15 @@ def run(dll, clips, x, y, base_layer, profile5, software):
             if bind('initialize', c.c_int, ptr)(ctx) < 0:
                 raise RuntimeError('mpv_initialize failed')
             print(read('mpv-version'), read('ffmpeg-version'))
-            for index, clip in enumerate(clips):
+            for index, clip in enumerate(clips * rounds):
                 if not clip.is_file():
                     raise ValueError('Expected a local file')
                 if command(ctx, (string * 4)(b'loadfile', str(clip.resolve()).encode(),
                                              b'replace', None)) < 0:
                     raise RuntimeError('loadfile failed')
+                # keep-open leaves the player paused after reaching EOF.
+                if command(ctx, (string * 4)(b'set', b'pause', b'no', None)) < 0:
+                    raise RuntimeError('Could not resume playback')
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
                     if read('path') == str(clip.resolve()) and read('current-vo') and float(read('time-pos') or 0) > .1:
@@ -116,8 +135,8 @@ def run(dll, clips, x, y, base_layer, profile5, software):
                     'video-out-params/gamma', 'video-out-params/colormatrix',
                     'video-target-params/gamma', 'video-target-params/primaries',
                     'vo-configured', 'video-frame-info/picture-type', 'frame-drop-count')})
-                if profile5:
-                    verify_profile5(read)
+                if dv:
+                    verify_dolby(read, ready[0], x, y, sdr_x, seconds)
                 if command(ctx, (string * 2)(b'stop', None)) < 0:
                     raise RuntimeError('stop failed')
                 deadline = time.monotonic() + 5
@@ -147,6 +166,14 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--base-layer', action='store_true',
                       help='Disable DV metadata on verified compatible clips')
-    mode.add_argument('--profile5', action='store_true',
-                      help='Check reshaping and PQ output through end of clip')
-    run(**vars(parser.parse_args()))
+    mode.add_argument('--dv', '--profile5', action='store_true',
+                      help='Check Dolby reshaping and output through end of clip')
+    parser.add_argument('--sdr-x', type=int, help='Move to SDR for the middle third of each DV run')
+    parser.add_argument('--rounds', type=int, default=1, help='Repeat the clip sequence')
+    parser.add_argument('--seconds', type=int, help='Limit each DV run to N seconds')
+    args = parser.parse_args()
+    if args.rounds < 1 or (args.seconds is not None and args.seconds < 6):
+        parser.error('Expected positive rounds and at least six seconds')
+    if not args.dv and (args.sdr_x is not None or args.seconds is not None):
+        parser.error('--sdr-x and --seconds require --dv')
+    run(**vars(args))

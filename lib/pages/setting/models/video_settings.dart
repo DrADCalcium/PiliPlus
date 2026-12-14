@@ -6,7 +6,6 @@ import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/pages/setting/models/model.dart';
 import 'package:PiliPlus/pages/setting/widgets/ordered_multi_select_dialog.dart';
 import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
 import 'package:PiliPlus/utils/filtering_text.dart';
@@ -82,32 +81,6 @@ List<SettingsModel> get videoSettings => [
     defaultVal: false,
     onChanged: (value) => VideoUtils.disableAudioCDN = value,
   ),
-  if (Platform.isWindows)
-    NormalModel(
-      title: '视频动态范围',
-      leading: const Icon(Icons.hdr_on_outlined),
-      getSubtitle: () =>
-          '${Pref.windowsRange.label} · 下次点播或切换画质生效。开启 Windows HDR 后自动输出 HDR。杜比视界支持 Profile 5 映射至 HDR 和 Profile 8 兼容层，均为实验性功能',
-      onTap: (context, setState) async {
-        final result = await showDialog<WindowsRange>(
-          context: context,
-          builder: (_) => SelectDialog<WindowsRange>(
-            title: '视频动态范围',
-            value: Pref.windowsRange,
-            values: [
-              for (final item in WindowsRange.values) (item, item.label),
-            ],
-          ),
-        );
-        if (result != null) {
-          await GStorage.setting.put(
-            SettingBoxKey.windowsDynamicRange,
-            result.name,
-          );
-          setState();
-        }
-      },
-    ),
   NormalModel(
     title: '默认画质',
     leading: const Icon(Icons.video_settings_outlined),

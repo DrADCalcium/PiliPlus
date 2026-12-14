@@ -18,8 +18,8 @@ import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
@@ -703,6 +703,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Timer? _networkRetry;
   bool _retried = false;
   final outputEpoch = 0.obs;
+  late final windowsGeometry = WindowsGeometryStore();
   bool get nativeHdr => _videoController is WindowsOutput;
 
   String? get dynamicRangeReport {
@@ -716,21 +717,27 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return value.isEmpty ? '未确认' : value;
     }
 
+    final controller = _videoController;
+    final output = controller is WindowsOutput ? controller : null;
+    final mode = output?.mode;
     return [
       '会话 $_session · 请求 ${selected.requested} → 实际 ${selected.video.id}',
       ...selected.diagnostics,
       '输入 ${property('video-params/primaries')} / ${property('video-params/gamma')}',
-      if (selected.dolbyMode == DolbyPlayback.profile5)
-        'Profile 5 · ${property('video-out-params/colormatrix')} · ${nativeHdr && (_videoController as WindowsOutput).reshapingVerified ? '已验证 RPU 重塑 → HDR' : '未确认重塑'}'
-      else if (selected.dolbyMode != null)
-        '兼容层 ${property('video-out-params/primaries')} / ${property('video-out-params/gamma')} / ${property('video-out-params/colormatrix')}',
+      if (mode != null)
+        '${mode.label} · ${output!.reshapingVerified
+            ? "已验证 RPU 重塑"
+            : mode.useBaseLayer
+            ? "未应用动态元数据"
+            : "重塑待确认"}',
+      if (mode != null)
+        '滤镜后 ${property('video-out-params/gamma')} / ${property('video-out-params/colormatrix')}',
       '渲染 ${property('current-vo')} · ${property('hwdec-current')}',
-      if (nativeHdr)
-        'D3D11 目标 ${property('video-target-params/primaries')} / ${property('video-target-params/gamma')} · 屏幕呈现未确认'
-      else
+      if (output != null) ...[
+        'DXGI ${output.display['colorSpace'] ?? "未知"} · ${output.display['bitsPerColor'] ?? "?"} bpc',
+        'D3D11 → ${output.target ?? "待确认"} · ${property('video-target-params/primaries')} / ${property('video-target-params/gamma')}',
+      ] else
         'Flutter 纹理 · SDR 输出',
-      ?selected.reason,
-      if (nativeHdr) 'HDR 输出使用原始比例，暂不支持镜像、缩放、Anime4K 和截图',
     ].join('\n');
   }
 
@@ -751,6 +758,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _videoPlayerController = null;
     if (output != null && _playerCount > 0) outputEpoch.value++;
     if (output is WindowsOutput) {
+      windowsGeometry.detach();
       await output.close();
     } else {
       await player?.dispose();
@@ -901,10 +909,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final Rx<SuperResolutionType> superResolutionType =
       (isAnim ? Pref.superResolutionType : SuperResolutionType.disable).obs;
   Future<void> setShader([SuperResolutionType? type, NativePlayer? pp]) async {
-    if (_videoController is WindowsOutput) {
-      if (type != null) SmartDialog.showToast('HDR 输出暂不支持 Anime4K');
-      return;
-    }
     if (type == null) {
       type = superResolutionType.value;
     } else {
@@ -950,7 +954,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         'hwdec': hwdec ?? 'no',
         'target-colorspace-hint': 'yes',
         'vid': 'auto',
-        // For Profile 5, leave the RPU intact for gpu-next.
+        // Leave RPU metadata intact for dynamic rendering on both monitors.
         if (dataSource.selection?.dolbyMode?.useBaseLayer == true)
           'vf': 'format=dolbyvision=no',
       },
@@ -1447,10 +1451,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// Toggle Change the videofit accordingly
   void toggleVideoFit(VideoFitType value) {
-    if (nativeHdr) {
-      SmartDialog.showToast('HDR 输出暂时仅支持自动比例');
-      return;
-    }
     _prefFit = videoFit.value = value;
     video.put(VideoBoxKey.cacheVideoFit, value.index);
   }
@@ -1458,7 +1458,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 读取fit
   var _prefFit = VideoFitType.values[Pref.cacheVideoFit];
   void _initVideoFit() {
-    if (nativeHdr || (_prefFit == .fill && _isVertical)) {
+    if (_prefFit == .fill && _isVertical) {
       videoFit.value = .contain;
     } else {
       videoFit.value = _prefFit;
@@ -1921,14 +1921,25 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   int _screenshotState = 0;
   Future<void> takeScreenshot() async {
-    if (nativeHdr) {
-      SmartDialog.showToast('HDR 输出暂不支持截图');
-      return;
-    }
     if (_screenshotState > 0) return;
     _screenshotState = 1;
     SmartDialog.showToast('截图中');
-    final image = await videoPlayerController?.screenshot();
+    final controller = _videoController;
+    final session = _session;
+    ui.Image? frame;
+    try {
+      frame = controller is WindowsOutput
+          ? await controller.capture()
+          : await videoPlayerController?.screenshot();
+    } catch (_) {
+      frame = null;
+    }
+    if (_session != session) {
+      frame?.dispose();
+      _screenshotState = 0;
+      return;
+    }
+    final image = frame;
     if (image != null) {
       SmartDialog.showToast('点击弹窗或按 Enter 保存截图');
       await showDialog(
