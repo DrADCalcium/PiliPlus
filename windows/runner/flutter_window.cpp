@@ -29,6 +29,7 @@ bool FlutterWindow::OnCreate() {
 
   HWND view = flutter_controller_->view()->GetNativeWindow();
   SetChildContent(view);
+  hdr_host_.Register(flutter_controller_->engine()->messenger(), GetHandle());
   RegisterPlayerIme(flutter_controller_->engine()->messenger(), view);
 
   // flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -48,6 +49,7 @@ void FlutterWindow::OnDestroy() {
     flutter_controller_ = nullptr;
   }
 
+  hdr_host_.Close();
   Win32Window::OnDestroy();
 }
 
@@ -55,6 +57,7 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  hdr_host_.OnMessage(message, wparam);
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

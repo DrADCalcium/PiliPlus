@@ -9,6 +9,8 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
+  "hdr_display.cpp"
+  "hdr_host.cpp"
   "player_ime.cpp"
   "utils.cpp"
   "win32_window.cpp"

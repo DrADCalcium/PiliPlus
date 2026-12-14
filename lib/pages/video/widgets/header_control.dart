@@ -34,6 +34,7 @@ import 'package:PiliPlus/pages/video/introduction/ugc/widgets/action_item.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/menu_row.dart';
 import 'package:PiliPlus/pages/video/widgets/header_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart'
@@ -358,6 +359,36 @@ class HeaderControlState extends State<HeaderControl>
     }
   }
 
+  /// Native Windows output is a separate HWND; Flutter's Transform.flip only
+  /// affects the texture path. In HDR mode the state therefore lives in the
+  /// mpv geometry store.
+  Widget _buildMirrorAction({required bool horizontal}) {
+    if (!plPlayerController.nativeHdr) {
+      return Obx(() {
+        final flip = horizontal
+            ? plPlayerController.flipX
+            : plPlayerController.flipY;
+        return ActionRowLineItem(
+          text: horizontal ? " 左右翻转 " : " 上下翻转 ",
+          iconData: horizontal ? Icons.flip : CustomIcons.flip_rotate_90,
+          onTap: flip.toggle,
+          selectStatus: flip.value,
+        );
+      });
+    }
+    return ValueListenableBuilder<WindowsGeometry>(
+      valueListenable: plPlayerController.windowsGeometry,
+      builder: (context, geometry, _) => ActionRowLineItem(
+        text: horizontal ? " 左右翻转 " : " 上下翻转 ",
+        iconData: horizontal ? Icons.flip : CustomIcons.flip_rotate_90,
+        onTap: horizontal
+            ? plPlayerController.windowsGeometry.toggleMirrorX
+            : plPlayerController.windowsGeometry.toggleMirrorY,
+        selectStatus: horizontal ? geometry.mirrorX : geometry.mirrorY,
+      ),
+    );
+  }
+
   /// 设置面板
   void showSettingSheet() {
     showBottomSheet(
@@ -486,6 +517,11 @@ class HeaderControlState extends State<HeaderControl>
                   descPosType: .subtitle,
                   descStyle: subTitleStyle,
                 ),
+                if (Platform.isWindows && plPlayerController.nativeHdr)
+                  _WindowsGeometrySettings(
+                    geometry: plPlayerController.windowsGeometry,
+                    titleStyle: titleStyle,
+                  ),
                 if (PlatformUtils.isMobile)
                   if (plPlayerController.videoPlayerController
                       case final player?)
@@ -549,25 +585,17 @@ class HeaderControlState extends State<HeaderControl>
                           iconData: Icons.rotate_right,
                         ),
                       ],
-                      Obx(
-                        () => ActionRowLineItem(
-                          text: " 左右翻转 ",
-                          iconData: Icons.flip,
-                          onTap: plPlayerController.flipX.toggle,
-                          selectStatus: plPlayerController.flipX.value,
-                        ),
-                      ),
-                      Obx(
-                        () => ActionRowLineItem(
-                          text: " 上下翻转 ",
-                          iconData: CustomIcons.flip_rotate_90,
-                          onTap: plPlayerController.flipY.toggle,
-                          selectStatus: plPlayerController.flipY.value,
-                        ),
-                      ),
+                      _buildMirrorAction(horizontal: true),
+                      _buildMirrorAction(horizontal: false),
                       if ((isFileSource &&
                               !(plPlayerController.dataSource as FileSource)
-                                  .isMp4) ||
+                                  .isMp4 &&
+                              (!Platform.isWindows ||
+                                  plPlayerController
+                                          .dataSource
+                                          .audioSource
+                                          ?.isNotEmpty ==
+                                      true)) ||
                           (!isFileSource &&
                               videoDetailCtr.audioUrl?.isNotEmpty == true))
                         Obx(
@@ -581,7 +609,13 @@ class HeaderControlState extends State<HeaderControl>
                                     !onlyPlayAudio;
                                 final player =
                                     plPlayerController.videoPlayerController!;
-                                if (onlyPlayAudio &&
+                                if (videoDetailCtr.reopenForAudioMode) {
+                                  videoDetailCtr.playedTime =
+                                      player.state.position;
+                                  videoDetailCtr.playerInit(
+                                    autoplay: player.state.playing,
+                                  );
+                                } else if (onlyPlayAudio &&
                                     player.state.tracks.video.length <= 2) {
                                   videoDetailCtr.playerInit();
                                 } else {
@@ -747,7 +781,11 @@ class HeaderControlState extends State<HeaderControl>
                     dense: true,
                     title: const Text('播放信息', style: titleStyle),
                     leading: const Icon(Icons.info_outline, size: 20),
-                    onTap: () => showPlayerInfo(context, player: player),
+                    onTap: () => showPlayerInfo(
+                      context,
+                      player: player,
+                      dynamicRange: plPlayerController.dynamicRangeReport,
+                    ),
                   ),
                 ListTile(
                   dense: true,
@@ -773,6 +811,7 @@ class HeaderControlState extends State<HeaderControl>
   static void showPlayerInfo(
     BuildContext context, {
     required NativePlayer player,
+    String? dynamicRange,
   }) {
     final hwdec = player.getProperty('hwdec-current');
     final volume = player.getProperty('volume');
@@ -791,6 +830,13 @@ class HeaderControlState extends State<HeaderControl>
               child: SingleChildScrollView(
                 child: Column(
                   children: [
+                    if (dynamicRange != null)
+                      ListTile(
+                        dense: true,
+                        title: const Text('视频动态范围'),
+                        subtitle: Text(dynamicRange),
+                        onTap: () => Utils.copyText(dynamicRange),
+                      ),
                     ListTile(
                       dense: true,
                       title: const Text("Resolution"),
@@ -816,8 +862,7 @@ class HeaderControlState extends State<HeaderControl>
                     ListTile(
                       dense: true,
                       title: const Text("Media"),
-                      subtitle: Text(state.playlist.toString()),
-                      onTap: () => Utils.copyText('Media\n${state.playlist}'),
+                      subtitle: Text('媒体数量 ${state.playlist.medias.length}'),
                     ),
                     ListTile(
                       dense: true,
@@ -933,8 +978,6 @@ class HeaderControlState extends State<HeaderControl>
                           ..plPlayerController.cacheVideoQa = newQa.code
                           ..currentVideoQa.value = newQa
                           ..updatePlayer();
-
-                        SmartDialog.showToast("画质已变为：${newQa.desc}");
 
                         // update
                         if (!plPlayerController.tempPlayerConf) {
@@ -1055,16 +1098,23 @@ class HeaderControlState extends State<HeaderControl>
   void showSetDecodeFormats() {
     final firstCode = videoDetailCtr.firstVideo.quality.code;
     // 当前视频可用的解码格式
-    final videoFormat = videoInfo.supportFormats!;
-
-    final list = videoFormat.firstWhere((e) => e.quality == firstCode).codecs;
-    if (list == null) {
+    final list = videoInfo.dash?.video
+        ?.where(
+          (e) =>
+              e.id == firstCode &&
+              e.playUrls.isNotEmpty &&
+              VideoDecodeFormatType.tryParse(e.codecs) != null,
+        )
+        .map((e) => e.codecs!)
+        .toSet()
+        .toList();
+    if (list == null || list.isEmpty) {
       SmartDialog.showToast('当前视频不支持选择解码格式');
       return;
     }
 
     // 当前选中的解码格式
-    final curCodecs = videoDetailCtr.currentDecodeFormats.codes;
+    final current = videoDetailCtr.currentDecodeFormats;
     showBottomSheet(
       (context, setState) {
         final colorScheme = ColorScheme.of(context);
@@ -1090,7 +1140,7 @@ class HeaderControlState extends State<HeaderControl>
                         itemBuilder: (context, index) {
                           final item = list[index];
                           final format = VideoDecodeFormatType.fromString(item);
-                          final isCurr = curCodecs.any(item.startsWith);
+                          final isCurr = current == format;
                           return ListTile(
                             dense: true,
                             onTap: () {
@@ -2021,6 +2071,95 @@ class HeaderControlState extends State<HeaderControl>
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Native Windows gpu-next geometry controls.
+///
+/// The same values are editable from the player surface with Ctrl+wheel,
+/// Ctrl+drag, Shift/Alt+wheel and trackpad gestures. This panel exists because
+/// Windows desktop users may not discover the modifiers.
+class _WindowsGeometrySettings extends StatelessWidget {
+  const _WindowsGeometrySettings({
+    required this.geometry,
+    required this.titleStyle,
+  });
+
+  final WindowsGeometryStore geometry;
+  final TextStyle titleStyle;
+
+  static const _zoomOptions = <double>[1, 1.25, 1.5, 2, 3, 4];
+
+  static double _nearestZoom(double zoom) {
+    var best = _zoomOptions.first;
+    for (final option in _zoomOptions.skip(1)) {
+      if ((option - zoom).abs() < (best - zoom).abs()) best = option;
+    }
+    return best;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<WindowsGeometry>(
+      valueListenable: geometry,
+      builder: (context, value, _) {
+        final zoom = _nearestZoom(value.zoom);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            PopupListTile<WindowsAspectMode>(
+              dense: true,
+              leading: const Icon(Icons.aspect_ratio, size: 20),
+              title: Text('画面比例', style: titleStyle),
+              value: () => (value.aspect, value.aspect.label),
+              itemBuilder: (_) => enumItemBuilder(WindowsAspectMode.values),
+              onSelected: (aspect, setState) {
+                geometry.setAspect(aspect);
+                setState();
+              },
+              descPosType: .subtitle,
+            ),
+            PopupListTile<WindowsCropMode>(
+              dense: true,
+              leading: const Icon(Icons.crop, size: 20),
+              title: Text('画面裁剪', style: titleStyle),
+              value: () => (value.crop, value.crop.label),
+              itemBuilder: (_) => enumItemBuilder(WindowsCropMode.values),
+              onSelected: (crop, setState) {
+                geometry.setCrop(crop);
+                setState();
+              },
+              descPosType: .subtitle,
+            ),
+            PopupListTile<double>(
+              dense: true,
+              leading: const Icon(Icons.zoom_in, size: 20),
+              title: Text('画面缩放', style: titleStyle),
+              value: () => (zoom, '${(value.zoom * 100).round()}%'),
+              itemBuilder: (_) => _zoomOptions
+                  .map(
+                    (option) => PopupMenuItem<double>(
+                      value: option,
+                      child: Text('${(option * 100).round()}%'),
+                    ),
+                  )
+                  .toList(),
+              onSelected: (zoom, setState) {
+                geometry.setZoom(zoom);
+                setState();
+              },
+              descPosType: .subtitle,
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.restart_alt, size: 20),
+              title: Text('重置画面', style: titleStyle),
+              onTap: geometry.reset,
+            ),
+          ],
+        );
+      },
     );
   }
 }
