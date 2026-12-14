@@ -85,6 +85,9 @@ class StreamMetadata {
     this.dvLevel,
     this.compatibilityId,
     this.transfer,
+    this.rpuPresentFlag,
+    this.elPresentFlag,
+    this.blPresentFlag,
     this.baseLayer = DolbyVisionBaseLayer.none,
   });
 
@@ -103,6 +106,9 @@ class StreamMetadata {
     String? codec, {
     int? compatibilityId,
     int? transfer,
+    bool? rpuPresentFlag,
+    bool? elPresentFlag,
+    bool? blPresentFlag,
   }) {
     final normalized = codec?.trim();
     final format = VideoDecodeFormatType.tryParse(normalized);
@@ -118,6 +124,9 @@ class StreamMetadata {
       dvLevel: level,
       compatibilityId: compatibilityId,
       transfer: transfer,
+      rpuPresentFlag: rpuPresentFlag,
+      elPresentFlag: elPresentFlag,
+      blPresentFlag: blPresentFlag,
       baseLayer: _resolveBaseLayer(
         isDolbyVision: isDolbyVision,
         profile: profile,
@@ -145,6 +154,15 @@ class StreamMetadata {
   /// MP4 transfer characteristics (`colr`/`transfer_characteristics`).
   final int? transfer;
 
+  /// Dolby Vision `rpu_present_flag`, when read from a `dvcC`/`dvvC` box.
+  final bool? rpuPresentFlag;
+
+  /// Dolby Vision `el_present_flag`, when read from a `dvcC`/`dvvC` box.
+  final bool? elPresentFlag;
+
+  /// Dolby Vision `bl_present_flag`, when read from a `dvcC`/`dvvC` box.
+  final bool? blPresentFlag;
+
   /// The verified or declared base layer of this stream.
   final DolbyVisionBaseLayer baseLayer;
 
@@ -153,6 +171,19 @@ class StreamMetadata {
 
   /// Whether this is Dolby Vision profile 5, which has no HDR10/HLG base layer.
   bool get isDolbyVisionProfile5 => isDolbyVision && dvProfile == 5;
+
+  /// Whether a complete Dolby Vision configuration record supplied [dvProfile],
+  /// [compatibilityId] and the RPU/EL/BL flags.
+  ///
+  /// A codec string alone never satisfies this; the flags are only populated
+  /// from an explicit `dvcC`/`dvvC` box.
+  bool get hasDvConfigEvidence =>
+      isDolbyVision &&
+      dvProfile != null &&
+      compatibilityId != null &&
+      rpuPresentFlag != null &&
+      elPresentFlag != null &&
+      blPresentFlag != null;
 
   /// Alias for [dvProfile].
   int? get profile => dvProfile;
@@ -246,5 +277,6 @@ class StreamMetadata {
   String toString() =>
       'StreamMetadata(codec: $codec, dvProfile: $dvProfile, '
       'dvLevel: $dvLevel, compatibilityId: $compatibilityId, '
-      'transfer: $transfer, baseLayer: ${baseLayer.name})';
+      'transfer: $transfer, rpu: $rpuPresentFlag, el: $elPresentFlag, '
+      'bl: $blPresentFlag, baseLayer: ${baseLayer.name})';
 }

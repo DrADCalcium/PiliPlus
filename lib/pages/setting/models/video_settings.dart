@@ -87,7 +87,7 @@ List<SettingsModel> get videoSettings => [
       title: '视频动态范围',
       leading: const Icon(Icons.hdr_on_outlined),
       getSubtitle: () =>
-          '${Pref.windowsRange.label} · 下次点播或切换画质生效。开启 Windows HDR 后自动输出 HDR。杜比视界仅实验性支持兼容层',
+          '${Pref.windowsRange.label} · 下次点播或切换画质生效。开启 Windows HDR 后自动输出 HDR。杜比视界支持 Profile 5 映射至 HDR 和 Profile 8 兼容层，均为实验性功能',
       onTap: (context, setState) async {
         final result = await showDialog<WindowsRange>(
           context: context,

@@ -3,6 +3,7 @@ import argparse
 import ctypes as c
 from ctypes import wintypes as w
 import hashlib
+import json
 from pathlib import Path
 import time
 import tempfile
@@ -23,7 +24,34 @@ def host_window(ready, stop, x, y):
     user.DestroyWindow(w.HWND(hwnd))
 
 
-def run(dll, clips, x, y, base_layer):
+def verify_profile5(read):
+    # This is independent of the app's startup check. Sample the actual
+    # renderer over the clip, including changing per-frame PQ metadata.
+    deadline = time.monotonic() + float(read('duration')) + 30
+    samples = 0
+    metadata = set()
+    while time.monotonic() < deadline:
+        position = float(read('time-pos') or 0)
+        passes = json.loads(read('vo-passes') or '{}')
+        reshape = any('reshaping' in p['desc'].split(', ')
+                      for p in passes.get('fresh', []))
+        if (not reshape or read('current-vo') != 'gpu-next'
+                or read('video-out-params/colormatrix') != 'dolbyvision'
+                or read('video-out-params/gamma') != 'pq'
+                or read('video-target-params/gamma') != 'pq'
+                or read('video-target-params/primaries') != 'bt.2020'):
+            raise RuntimeError(f'Profile 5 mapping missing at {position:.3f}s')
+        metadata.add((read('video-params/max-pq-y'), read('video-params/avg-pq-y')))
+        samples += 1
+        if read('eof-reached') == 'yes':
+            print('Profile 5', position, 'samples', samples, 'PQ pairs', len(metadata),
+                  'drops', read('frame-drop-count'))
+            return
+        time.sleep(.25)
+    raise RuntimeError('Profile 5 playback timed out')
+
+
+def run(dll, clips, x, y, base_layer, profile5, software):
     print("DLL SHA256", hashlib.sha256(dll.read_bytes()).hexdigest())
     lib = c.CDLL(str(dll.resolve()))
     ptr, string = c.c_void_p, c.c_char_p
@@ -60,7 +88,8 @@ def run(dll, clips, x, y, base_layer):
             if not ready or not ready[0]:
                 raise RuntimeError('CreateWindow failed')
             for key, value in {'config': 'no', 'wid': str(ready[0]), 'vo': 'gpu-next',
-                               'gpu-api': 'd3d11', 'hwdec': 'd3d11va', 'audio': 'no',
+                               'gpu-api': 'd3d11', 'hwdec': 'no' if software else 'd3d11va',
+                               'audio': 'no',
                                'keep-open': 'yes', 'target-colorspace-hint': 'yes',
                                **({'vf': 'format=dolbyvision=no'} if base_layer else {}),
                                'log-file': str(log)}.items():
@@ -87,6 +116,8 @@ def run(dll, clips, x, y, base_layer):
                     'video-out-params/gamma', 'video-out-params/colormatrix',
                     'video-target-params/gamma', 'video-target-params/primaries',
                     'vo-configured', 'video-frame-info/picture-type', 'frame-drop-count')})
+                if profile5:
+                    verify_profile5(read)
                 if command(ctx, (string * 2)(b'stop', None)) < 0:
                     raise RuntimeError('stop failed')
                 deadline = time.monotonic() + 5
@@ -112,6 +143,10 @@ if __name__ == '__main__':
     parser.add_argument('clips', nargs='+', type=Path)
     parser.add_argument('--x', type=int, default=0)
     parser.add_argument('--y', type=int, default=0)
-    parser.add_argument('--base-layer', action='store_true',
-                        help='Disable DV metadata on verified compatible clips')
+    parser.add_argument('--software', action='store_true', help='Use software decoding')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--base-layer', action='store_true',
+                      help='Disable DV metadata on verified compatible clips')
+    mode.add_argument('--profile5', action='store_true',
+                      help='Check reshaping and PQ output through end of clip')
     run(**vars(parser.parse_args()))

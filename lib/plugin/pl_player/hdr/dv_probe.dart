@@ -14,6 +14,7 @@ StreamMetadata? readDvEntry(Uint8List bytes) {
   StreamMetadata? visit(int start, int end, int depth) {
     const path = ['moov', 'trak', 'mdia', 'minf', 'stbl', 'stsd'];
     int? profile, level, compatibility;
+    bool? rpuPresent, elPresent, blPresent;
     ({int primaries, int transfer, int matrix})? colr, vui;
     var sawConfig = false;
     while (start < end) {
@@ -35,11 +36,17 @@ StreamMetadata? readDvEntry(Uint8List bytes) {
             return null;
           }
           final flags = data.getUint16(body + 2);
-          if ((flags & 3) != 1) {
-            return null; // BL present, no enhancement layer.
-          }
           profile = flags >> 9;
           level = (flags >> 3) & 63;
+          rpuPresent = ((flags >> 2) & 1) == 1;
+          elPresent = ((flags >> 1) & 1) == 1;
+          blPresent = (flags & 1) == 1;
+          // Profiles with a compatible base layer keep the historical
+          // single-layer requirement. Profile 5 is handled separately: its
+          // flags are evidence for RPU dynamic mapping, never a base layer.
+          if (profile != 5 && (!blPresent || elPresent)) {
+            return null;
+          }
           compatibility = data.getUint8(body + 4) >> 4;
         } else if (type == 'colr') {
           if (size < 18 || colr != null) return null;
@@ -59,6 +66,19 @@ StreamMetadata? readDvEntry(Uint8List bytes) {
       start += size;
     }
     if (profile == null) return null;
+    final codec = 'dvhe.$profile.$level';
+    if (profile == 5) {
+      // Profile 5 uses a proprietary IPT/PQ signal. Its `colr` and SPS are not
+      // a BT.2020 YUV compatible base layer and must not be validated as one;
+      // only the explicit configuration record is evidence for mapping.
+      return StreamMetadata.fromCodec(
+        codec,
+        compatibilityId: compatibility,
+        rpuPresentFlag: rpuPresent,
+        elPresentFlag: elPresent,
+        blPresentFlag: blPresent,
+      );
+    }
     int? transfer;
     for (final signal in [?colr, ?vui]) {
       // H.273 code 2 is unspecified. Never override a conflicting declaration.
@@ -71,14 +91,33 @@ StreamMetadata? readDvEntry(Uint8List bytes) {
       transfer = signal.transfer;
     }
     return StreamMetadata.fromCodec(
-      'dvhe.$profile.$level',
+      codec,
       compatibilityId: compatibility,
       transfer: transfer,
+      rpuPresentFlag: rpuPresent,
+      elPresentFlag: elPresent,
+      blPresentFlag: blPresent,
     );
   }
 
   return visit(0, bytes.length, 0);
 }
+
+/// Whether [meta] carries the explicit Dolby Vision configuration needed to
+/// drive RPU dynamic mapping for profile 5.
+///
+/// This is intentionally strict. A profile 5 codec string alone, or any
+/// metadata without a decoded `dvcC`/`dvvC` record, is never a candidate.
+/// Profile 5 is also never a compatible HDR10/HLG base layer; callers must map
+/// its IPT signal instead of presenting it as a base layer.
+bool isProfile5MappingCandidate(StreamMetadata meta) =>
+    meta.isDolbyVision &&
+    meta.hasDvConfigEvidence &&
+    meta.dvProfile == 5 &&
+    meta.compatibilityId == 0 &&
+    meta.rpuPresentFlag == true &&
+    meta.blPresentFlag == true &&
+    meta.elPresentFlag == false;
 
 /// A missing colour description can only be resolved behind the hidden
 /// surface. No pixels are revealed before checking the post-filter signal.
@@ -114,6 +153,8 @@ class DvProbe {
       if (m?.dvLevel != null) 'Level ${m!.dvLevel}',
       if (m?.compatibilityId != null) '兼容 ID ${m!.compatibilityId}',
       if (m?.transfer != null) 'transfer ${m!.transfer}',
+      if (m?.hasDvConfigEvidence == true)
+        'RPU/BL/EL ${m!.rpuPresentFlag! ? 1 : 0}/${m.blPresentFlag! ? 1 : 0}/${m.elPresentFlag! ? 1 : 0}',
       if (attempts > 0) '请求 $attempts 次',
     ].join(' · ');
   }
@@ -217,11 +258,12 @@ Future<DvProbe> probeDv(
   Future<Uint8List> Function(Uri, int) fetch = _fetch,
 }) async {
   final advertised = StreamMetadata.fromCodec(track.codecs);
-  if (advertised.dvProfile != null && advertised.dvProfile != 8) {
-    return DvProbe(
-      advertised.isDolbyVisionProfile5 ? '无兼容层，需动态映射' : '不支持该配置',
-      metadata: advertised,
-    );
+  final declaredProfile = advertised.dvProfile;
+  // Profile 5 and 8 are the only profiles that can be classified from the
+  // initialization segment: 8 has a compatible base layer, 5 may be a mapping
+  // candidate. Everything else has no supported path.
+  if (declaredProfile != null && declaredProfile != 5 && declaredProfile != 8) {
+    return DvProbe('不支持该配置', metadata: advertised);
   }
   final urls = <Uri>{};
   for (final raw in [?preferredUrl, ...track.playUrls]) {
@@ -240,16 +282,32 @@ Future<DvProbe> probeDv(
       final bytes = await fetch(uri, dvPrefixLength(track));
       final meta = readDvEntry(bytes);
       if (meta == null) {
-        status = '初始化段缺失、损坏或色彩冲突';
+        status = declaredProfile == 5 ? '初始化段缺失、损坏或配置不完整' : '初始化段缺失、损坏或色彩冲突';
         continue;
       }
-      final result = meta.isDolbyVisionProfile5
-          ? '无兼容层，需动态映射'
-          : meta.hasVerifiedBaseLayer
-          ? '初始化段已确认兼容层'
-          : baseLayerTransfer(meta) != null
-          ? '初始化段缺少传递函数，需验帧'
-          : '兼容标识与色彩信令不匹配';
+      // A declared profile must agree with the explicit container profile.
+      // Reject instead of exposing the conflicting configuration as evidence.
+      if (declaredProfile != null && meta.dvProfile != declaredProfile) {
+        return DvProbe(
+          '声明与配置 Profile 冲突',
+          metadata: advertised,
+          attempts: attempts,
+        );
+      }
+      final String result;
+      if (meta.isDolbyVisionProfile5) {
+        result = isProfile5MappingCandidate(meta)
+            ? 'RPU 动态映射配置已确认'
+            : 'Profile 5 配置不完整，禁止动态映射';
+      } else if (meta.dvProfile != 8) {
+        result = '不支持该配置';
+      } else if (meta.hasVerifiedBaseLayer) {
+        result = '初始化段已确认兼容层';
+      } else if (baseLayerTransfer(meta) != null) {
+        result = '初始化段缺少传递函数，需验帧';
+      } else {
+        result = '兼容标识与色彩信令不匹配';
+      }
       return DvProbe(
         result,
         metadata: meta,
@@ -268,5 +326,7 @@ Future<DvProbe> probeDv(
       status = '初始化段请求失败';
     }
   }
+  // Network or parse failures keep the declaration-only metadata: no
+  // configuration flags, so it can never become a profile 5 mapping candidate.
   return DvProbe(status, metadata: advertised, attempts: attempts);
 }

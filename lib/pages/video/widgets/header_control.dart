@@ -579,7 +579,13 @@ class HeaderControlState extends State<HeaderControl>
                       ),
                       if ((isFileSource &&
                               !(plPlayerController.dataSource as FileSource)
-                                  .isMp4) ||
+                                  .isMp4 &&
+                              (!Platform.isWindows ||
+                                  plPlayerController
+                                          .dataSource
+                                          .audioSource
+                                          ?.isNotEmpty ==
+                                      true)) ||
                           (!isFileSource &&
                               videoDetailCtr.audioUrl?.isNotEmpty == true))
                         Obx(
@@ -593,8 +599,12 @@ class HeaderControlState extends State<HeaderControl>
                                     !onlyPlayAudio;
                                 final player =
                                     plPlayerController.videoPlayerController!;
-                                if (plPlayerController.nativeHdr) {
-                                  videoDetailCtr.updatePlayer();
+                                if (videoDetailCtr.reopenForAudioMode) {
+                                  videoDetailCtr.playedTime =
+                                      player.state.position;
+                                  videoDetailCtr.playerInit(
+                                    autoplay: player.state.playing,
+                                  );
                                 } else if (onlyPlayAudio &&
                                     player.state.tracks.video.length <= 2) {
                                   videoDetailCtr.playerInit();

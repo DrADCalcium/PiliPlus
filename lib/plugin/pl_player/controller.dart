@@ -19,6 +19,7 @@ import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
@@ -708,7 +709,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final player = _videoPlayerController;
     if (player == null || !Platform.isWindows) return null;
     final source = dataSource;
-    if (source.selection == null) return null;
+    if (source.selection == null || onlyPlayAudio.value) return null;
     final selected = source.selection!;
     String property(String key) {
       final value = player.getProperty(key);
@@ -719,7 +720,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       '会话 $_session · 请求 ${selected.requested} → 实际 ${selected.video.id}',
       ...selected.diagnostics,
       '输入 ${property('video-params/primaries')} / ${property('video-params/gamma')}',
-      if (selected.baseTransfer != null)
+      if (selected.dolbyMode == DolbyPlayback.profile5)
+        'Profile 5 · ${property('video-out-params/colormatrix')} · ${nativeHdr && (_videoController as WindowsOutput).reshapingVerified ? '已验证 RPU 重塑 → HDR' : '未确认重塑'}'
+      else if (selected.dolbyMode != null)
         '兼容层 ${property('video-out-params/primaries')} / ${property('video-out-params/gamma')} / ${property('video-out-params/colormatrix')}',
       '渲染 ${property('current-vo')} · ${property('hwdec-current')}',
       if (nativeHdr)
@@ -834,7 +837,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (_videoController case final WindowsOutput output) {
         final failure = await output.checkOutput(
           current,
-          expectedTransfer: dataSource.selection?.baseTransfer,
+          dolbyMode: dataSource.selection?.dolbyMode,
         );
         if (!current()) return;
         if (failure != null) {
@@ -947,8 +950,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         'hwdec': hwdec ?? 'no',
         'target-colorspace-hint': 'yes',
         'vid': 'auto',
-        // Only render the verified base layer, without RPU mapping.
-        if (dataSource.selection?.baseTransfer != null)
+        // For Profile 5, leave the RPU intact for gpu-next.
+        if (dataSource.selection?.dolbyMode?.useBaseLayer == true)
           'vf': 'format=dolbyvision=no',
       },
       if (Platform.isAndroid) 'ao': Pref.audioOutput,
@@ -1056,6 +1059,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       'video-rotate': ?rotate?.toString(),
     };
 
+    // Never open a DV video via the texture path if audio-only mode
+    // changed while an asynchronous open was pending.
+    if (dataSource.selection?.dolbyMode != null &&
+        !native &&
+        (!onlyPlayAudio.value || dataSource.audioSource?.isNotEmpty != true)) {
+      throw StateError('Missing HDR output for Dolby Vision');
+    }
     String video = dataSource.videoSource;
     if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
       if (onlyPlayAudio.value) {

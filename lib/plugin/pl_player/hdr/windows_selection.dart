@@ -8,11 +8,34 @@ import 'package:PiliPlus/utils/video_utils.dart';
 enum WindowsRange {
   auto('自动'),
   hdr('优先 HDR'),
-  dolby('优先杜比视界兼容层（实验性）'),
+  dolby('优先杜比视界（实验性）'),
   sdr('强制 SDR');
 
   const WindowsRange(this.label);
   final String label;
+}
+
+/// Only Profile 5 keeps the frame's Dolby Vision metadata for gpu-next.
+/// The two Profile 8 modes deliberately remove it before rendering.
+enum DolbyPlayback {
+  profile5('pq', '杜比视界 Profile 5 → HDR 动态映射'),
+  hdr10('pq', '杜比视界 8.1 · HDR10 兼容层，未应用动态元数据'),
+  hlg('hlg', '杜比视界 8.4 · HLG 兼容层，未应用动态元数据');
+
+  const DolbyPlayback(this.transfer, this.label);
+  final String transfer;
+  final String label;
+  bool get useBaseLayer => this != profile5;
+
+  static DolbyPlayback? fromMetadata(StreamMetadata? meta) {
+    if (meta == null) return null;
+    if (isProfile5MappingCandidate(meta)) return profile5;
+    return switch (baseLayerTransfer(meta)) {
+      'pq' => hdr10,
+      'hlg' => hlg,
+      _ => null,
+    };
+  }
 }
 
 class WindowsSelection {
@@ -21,11 +44,11 @@ class WindowsSelection {
     this.video,
     this.native,
     this.reason, {
-    this.baseTransfer,
+    this.dolbyMode,
     this.diagnostics = const [],
   });
   final List<String> diagnostics;
-  final String? baseTransfer;
+  final DolbyPlayback? dolbyMode;
   final int requested;
   final VideoItem video;
   final bool native;
@@ -69,7 +92,7 @@ class WindowsSelection {
     // A failure consumes one entire output route. Never retry an equivalent
     // codec or re-enter the DV probe while falling back.
     if (failed != null && !failed.native) return null;
-    final retryHdr = failed?.baseTransfer != null;
+    final retryHdr = failed?.dolbyMode != null;
     final candidates = tracks
         .where(
           (e) =>
@@ -90,7 +113,7 @@ class WindowsSelection {
       VideoItem item,
       bool native,
       String? reason, {
-      String? baseTransfer,
+      DolbyPlayback? dolbyMode,
     }) {
       final fallback = failure == null
           ? reason
@@ -100,7 +123,7 @@ class WindowsSelection {
         item,
         native,
         fallback,
-        baseTransfer: baseTransfer,
+        dolbyMode: dolbyMode,
         diagnostics: [
           if (failed != null) ...[
             ...failed.diagnostics,
@@ -152,23 +175,16 @@ class WindowsSelection {
     }
 
     if (native && tryDolby(policy, requested, manual: manual)) {
-      final dv = pick(
-        (e) =>
-            dolby(e) &&
-            verified[e] != null &&
-            baseLayerTransfer(verified[e]!) != null &&
-            !StreamMetadata.fromCodec(e.codecs).isDolbyVisionProfile5,
-      );
+      final dv = pick((e) {
+        if (!dolby(e)) return false;
+        final meta = verified[e];
+        if (DolbyPlayback.fromMetadata(meta) == null) return false;
+        final advertised = StreamMetadata.fromCodec(e.codecs).dvProfile;
+        return advertised == null || advertised == meta?.dvProfile;
+      });
       if (dv != null) {
-        final meta = verified[dv]!;
-        final transfer = baseLayerTransfer(meta)!;
-        final base = transfer == 'hlg' ? 'HLG' : 'HDR10';
-        return finish(
-          dv,
-          true,
-          '杜比视界 ${meta.dolbyVisionProfileLabel} · $base 兼容层，未应用动态元数据',
-          baseTransfer: transfer,
-        );
+        final mode = DolbyPlayback.fromMetadata(verified[dv])!;
+        return finish(dv, true, mode.label, dolbyMode: mode);
       }
     }
     if (native) {

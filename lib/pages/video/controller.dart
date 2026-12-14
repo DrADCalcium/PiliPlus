@@ -758,20 +758,20 @@ class VideoDetailController extends GetxController
             if (!current()) return false;
             diagnostics.add(probe.report);
             final meta = probe.metadata;
-            if (meta != null && baseLayerTransfer(meta) != null) {
+            if (meta != null && DolbyPlayback.fromMetadata(meta) != null) {
               dvRejection = null;
               verified[dv] = meta;
               verifiedVideoUri = probe.playbackUri;
               break;
             }
             dvRejection = meta?.isDolbyVisionProfile5 == true
-                ? 'Profile 5 需要动态映射'
+                ? '未确认 Profile 5 动态映射所需的配置'
                 : '杜比视界${probe.status}';
           }
         }
       }
       final needsHdr = failed != null
-          ? failed.baseTransfer != null
+          ? failed.dolbyMode != null
           : verified.isEmpty &&
                 tracks.any(WindowsSelection.dolby) &&
                 (wantDv ||
@@ -853,7 +853,7 @@ class VideoDetailController extends GetxController
     currentDecodeFormats = VideoDecodeFormatType.fromString(firstVideo.codecs!);
     currentVideoQa.value = firstVideo.quality;
     _setVideoHeight();
-    videoUrl = choice?.baseTransfer != null && verifiedVideoUri != null
+    videoUrl = choice?.dolbyMode != null && verifiedVideoUri != null
         ? verifiedVideoUri.toString()
         : VideoUtils.getCdnUrl(firstVideo.playUrls);
     if (choice?.reason case final reason?) {
@@ -861,6 +861,14 @@ class VideoDetailController extends GetxController
     }
     return true;
   }
+
+  // Retain the original native selection while only the audio track is open.
+  // Cached video has no online quality list to use for reselection.
+  bool get reopenForAudioMode =>
+      Platform.isWindows &&
+      (plPlayerController.dataSource.selection?.native == true ||
+          (isFileSource &&
+              entry.preferedVideoQuality == VideoQuality.dolbyVision.code));
 
   Future<void> updatePlayer({
     String? failure,
@@ -927,15 +935,13 @@ class VideoDetailController extends GetxController
       final meta = await readLocalDv(file);
       final display = await queryDisplay();
       if (isClosed || attempt != _selectionId || content != cid.value) return;
-      final transfer = meta == null ? null : baseLayerTransfer(meta);
-      if (transfer == null ||
+      final mode = DolbyPlayback.fromMetadata(meta);
+      if (mode == null ||
           Pref.windowsRange == WindowsRange.sdr ||
           display['hdrActive'] != true) {
         SmartDialog.showToast(
-          meta?.isDolbyVisionProfile5 == true
-              ? '离线杜比视界 Profile 5 需要动态映射，请切换在线普通画质'
-              : transfer == null
-              ? '未确认离线杜比视界兼容层'
+          mode == null
+              ? '无法确认离线杜比视界配置，请切换在线普通画质'
               : '请开启 Windows HDR 并关闭强制 SDR，或切换在线普通画质',
         );
         _autoPlay.value = false;
@@ -945,8 +951,8 @@ class VideoDetailController extends GetxController
         firstVideo.id,
         firstVideo,
         true,
-        '离线杜比视界 ${meta!.dolbyVisionProfileLabel} · ${transfer.toUpperCase()} 兼容层，未应用动态元数据',
-        baseTransfer: transfer,
+        '离线${mode.label}',
+        dolbyMode: mode,
         diagnostics: [
           DvProbe('本地初始化段', metadata: meta).report,
           'DXGI HDR · ${display["colorSpace"]} · ${display["bitsPerColor"]} bpc',

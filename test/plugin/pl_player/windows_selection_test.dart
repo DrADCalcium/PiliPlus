@@ -10,6 +10,8 @@ import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'dv_fixture.dart' as fixture;
+
 VideoItem track(
   int id,
   String codec, {
@@ -26,39 +28,12 @@ Uint8List initSegment(
   int compatibility,
   int? transfer, {
   List<int>? sps,
-}) {
-  List<int> box(String type, List<int> body) => [
-    0,
-    0,
-    0,
-    body.length + 8,
-    ...type.codeUnits,
-    ...body,
-  ];
-  var bytes = box('dvhe', [
-    ...List.filled(78, 0),
-    ...box('dvvC', [1, 0, profile << 1, 7 << 3 | 5, compatibility << 4]),
-    if (sps != null)
-      ...box('hvcC', [
-        1,
-        ...List.filled(21, 0),
-        1,
-        33,
-        0,
-        1,
-        0,
-        sps.length,
-        ...sps,
-      ]),
-    if (transfer != null)
-      ...box('colr', [...'nclx'.codeUnits, 0, 9, 0, transfer, 0, 9, 0]),
-  ]);
-  bytes = box('stsd', [0, 0, 0, 0, 0, 0, 0, 1, ...bytes]);
-  for (final name in ['stbl', 'minf', 'mdia', 'trak', 'moov']) {
-    bytes = box(name, bytes);
-  }
-  return Uint8List.fromList(bytes);
-}
+}) => fixture.initSegment(
+  configProfile: profile,
+  compatibility: compatibility,
+  transfer: transfer,
+  sps: sps,
+);
 
 void main() {
   final sdr = track(80, 'avc1.1');
@@ -111,7 +86,41 @@ void main() {
     expect(choose([hdr], policy: WindowsRange.sdr), isNull);
   });
 
-  test('P5 and unverified P8 fall back to independent HDR then SDR', () {
+  test(
+    'verified Profile 5 requires HDR and cannot re-enter after a failure',
+    () {
+      final tracks = [p5, hdr, sdr];
+      final meta = readDvEntry(initSegment(5, 0, null))!;
+      final evidence = {p5: meta};
+      final mapping = choose(tracks, evidence: evidence)!;
+      expect(mapping.video, p5);
+      expect(mapping.native, isTrue);
+      expect(mapping.dolbyMode, DolbyPlayback.profile5);
+      expect(mapping.dolbyMode!.useBaseLayer, isFalse);
+      expect(choose(tracks, evidence: evidence, active: false)?.video, sdr);
+      expect(
+        choose(tracks, evidence: evidence, policy: WindowsRange.sdr)?.video,
+        sdr,
+      );
+      expect(
+        choose(tracks, evidence: evidence, policy: WindowsRange.hdr)?.video,
+        hdr,
+      );
+      expect(choose(tracks, evidence: evidence, q: 80)?.video, sdr);
+      expect(choose([p8, hdr], evidence: {p8: meta})?.video, hdr);
+      final retry = choose(tracks, evidence: evidence, failed: mapping)!;
+      expect(retry.video, hdr);
+      expect(retry.dolbyMode, isNull);
+      expect(choose(tracks, evidence: evidence, failed: retry)?.video, sdr);
+      expect(
+        choose([p5, sdr], evidence: evidence, failed: mapping)?.video,
+        sdr,
+      );
+      expect(choose([p5], evidence: evidence, failed: mapping), isNull);
+    },
+  );
+
+  test('unverified P5 and P8 fall back to independent HDR then SDR', () {
     expect(choose([sdr, p5, hdr])?.video, hdr);
     expect(choose([p8, hdr, sdr])?.video, hdr);
     expect(choose([p5, sdr])?.video, sdr);
@@ -125,7 +134,7 @@ void main() {
     final tracks = [p8, hdr, sdr];
     final evidence = {p8: readDvEntry(initSegment(8, 4, 18))!};
     final dv = choose(tracks, q: 127, evidence: evidence)!;
-    expect(dv.baseTransfer, 'hlg');
+    expect(dv.dolbyMode, DolbyPlayback.hlg);
     expect(
       choose(tracks, policy: WindowsRange.hdr, evidence: evidence)?.video,
       hdr,
@@ -162,13 +171,7 @@ void main() {
   });
 
   test('HLG SPS without colr, and conflicting or absent signals', () {
-    // x265 640x360 test pattern with BT.2020 / ARIB STD-B67.
-    const hex =
-        '42010102200000030090000003000003003fa005020171f2b6595952930bc05a848904820000030002000003003010';
-    final sps = [
-      for (var i = 0; i < hex.length; i += 2)
-        int.parse(hex.substring(i, i + 2), radix: 16),
-    ];
+    final sps = fixture.hlgSps();
     final meta = readDvEntry(initSegment(8, 4, null, sps: sps))!;
     expect(meta.isHlgCompatible, isTrue);
     expect(readDvEntry(initSegment(8, 4, 16, sps: sps)), isNull);
@@ -237,7 +240,8 @@ void main() {
       p5,
       fetch: (_, _) async => throw StateError('unexpected'),
     );
-    expect(blocked.attempts, 0);
+    expect(blocked.attempts, 1);
+    expect(DolbyPlayback.fromMetadata(blocked.metadata), isNull);
     expect(blocked.report, contains('Profile 5'));
   });
 
@@ -260,7 +264,10 @@ void main() {
         expect(meta.hasVerifiedBaseLayer, isTrue);
         final result = choose([p8, hdr], evidence: {p8: meta});
         expect(result?.video, p8);
-        expect(result?.baseTransfer, id == 1 ? 'pq' : 'hlg');
+        expect(
+          result?.dolbyMode,
+          id == 1 ? DolbyPlayback.hdr10 : DolbyPlayback.hlg,
+        );
         expect(choose([p5, hdr], evidence: {p5: meta})?.video, hdr);
         for (var i = 0; i < bytes.length; i++) {
           expect(readDvEntry(Uint8List.sublistView(bytes, 0, i)), isNull);

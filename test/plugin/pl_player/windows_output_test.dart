@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -38,6 +39,65 @@ void main() {
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  _Player profile5() {
+    final player = _Player();
+    player.fields.addAll({
+      'video-params/colormatrix': 'dolbyvision',
+      'video-out-params/colormatrix': 'dolbyvision',
+      'video-out-params/primaries': 'bt.2020',
+      'video-out-params/gamma': 'pq',
+      'vo-passes': '{"fresh":[{"desc":"color decoding, reshaping","count":0}]}',
+    });
+    return player;
+  }
+
+  test('Profile 5 requires a fresh reshaping pass and DV frame metadata', () async {
+    for (final (key, value) in [
+      ('vo-passes', 'not json'),
+      (
+        'vo-passes',
+        '{"fresh":[{"desc":"color decoding"}],"redraw":[{"desc":"reshaping"}]}',
+      ),
+      ('vo-passes', '{"fresh":[{"desc":"no reshaping"}]}'),
+      ('video-out-params/colormatrix', 'bt.2020-ncl'),
+      ('video-params/colormatrix', 'bt.709'),
+      ('video-out-params/gamma', 'hlg'),
+      ('video-target-params/gamma', 'bt.1886'),
+    ]) {
+      final player = profile5()..fields[key] = value;
+      final output = WindowsOutput(player, 100);
+      var current = true;
+      final check = output.checkOutput(
+        () => current,
+        dolbyMode: DolbyPlayback.profile5,
+      );
+      current = false;
+      expect(await check, '已取消');
+      expect(output.ready.value, isFalse);
+      expect(output.reshapingVerified, isFalse);
+    }
+    expect(calls, isEmpty);
+  });
+
+  test('loss of Profile 5 metadata hides video and falls back once', () async {
+    final player = profile5();
+    final output = WindowsOutput(player, 101);
+    expect(
+      await output.checkOutput(() => true, dolbyMode: DolbyPlayback.profile5),
+      isNull,
+    );
+    expect(output.reshapingVerified, isTrue);
+    expect(output.ready.value, isTrue);
+    final reasons = <String>[];
+    output.watchDisplay(reasons.add);
+    player.fields['vo-passes'] = '{"fresh":[]}';
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    expect(output.ready.value, isFalse);
+    expect(output.reshapingVerified, isFalse);
+    expect(reasons, hasLength(1));
+    expect(calls.last.arguments, [101, 0, 0, 0, 0]);
+  });
+
   test('8.4 verifies post-filter HLG despite pre-filter PQ', () async {
     final player = _Player();
     player.fields.addAll({
@@ -47,13 +107,16 @@ void main() {
     });
     final output = WindowsOutput(player, 94);
     expect(
-      await output.checkOutput(() => true, expectedTransfer: 'hlg'),
+      await output.checkOutput(() => true, dolbyMode: DolbyPlayback.hlg),
       isNull,
     );
     expect(output.ready.value, isTrue);
     final rejected = WindowsOutput(player, 95);
     var current = true;
-    final pending = rejected.checkOutput(() => current, expectedTransfer: 'pq');
+    final pending = rejected.checkOutput(
+      () => current,
+      dolbyMode: DolbyPlayback.hdr10,
+    );
     current = false;
     expect(await pending, '已取消');
     expect(rejected.ready.value, isFalse);

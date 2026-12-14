@@ -1,9 +1,10 @@
 // Separate Flutter entry point. Uses the actual runner, plugins and packaged DLL.
-// Pass local SDR, PQ and HLG clip paths and optionally DV 8.4, DV 5 and 8.4 audio.
+// Pass local SDR, PQ and HLG clip paths and optionally DV 8.4, DV 5, 8.4 audio and 5 audio.
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/dv_probe.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 
 import 'package:win32/win32.dart' as kernel32;
@@ -21,18 +22,9 @@ Future<void> main(List<String> args) async {
       log.writeAsStringSync('$text\n', mode: FileMode.append, flush: true);
   try {
     if (args.length < 3 ||
-        args.length > 6 ||
+        args.length > 7 ||
         !args.every((p) => File(p).existsSync())) {
       throw ArgumentError('Expected SDR, PQ, HLG and optionally DV 8.4 clips');
-    }
-    if (args.length >= 5) {
-      final p5 = await readLocalDv(File(args[4]));
-      if (p5 == null ||
-          !p5.isDolbyVisionProfile5 ||
-          baseLayerTransfer(p5) != null) {
-        throw StateError('Expected a blocked Profile 5 sample');
-      }
-      record('Profile 5 blocked before video open');
     }
     final display = await queryDisplay();
     record('Display $display');
@@ -44,11 +36,14 @@ Future<void> main(List<String> args) async {
       2,
       0,
       if (args.length >= 4) ...[3, 0],
+      if (args.length >= 5) ...[4, 0],
     ]) {
-      if (index == 3) {
+      DolbyPlayback? mode;
+      if (index >= 3) {
         final meta = await readLocalDv(File(args[index]));
-        if (meta?.isHlgCompatible != true) {
-          throw StateError('Expected a verified DV 8.4 sample');
+        mode = DolbyPlayback.fromMetadata(meta);
+        if (mode != (index == 3 ? DolbyPlayback.hlg : DolbyPlayback.profile5)) {
+          throw StateError('Unexpected DV sample at index $index');
         }
         record(DvProbe('local', metadata: meta).report);
       }
@@ -64,7 +59,7 @@ Future<void> main(List<String> args) async {
               'hwdec': 'auto',
               'target-colorspace-hint': 'yes',
               'vid': 'auto',
-              if (index == 3) 'vf': 'format=dolbyvision=no',
+              if (mode?.useBaseLayer == true) 'vf': 'format=dolbyvision=no',
             },
           },
         ),
@@ -87,14 +82,14 @@ Future<void> main(List<String> args) async {
         ),
       );
       String edl(String path) => '%${utf8.encode(path).length}%$path';
-      final media = index == 3 && args.length == 6
-          ? 'edl://!no_chapters;${edl(args[index])};!new_stream;!no_chapters;${edl(args[5])}'
+      final media = index >= 3 && args.length > index + 2
+          ? 'edl://!no_chapters;${edl(args[index])};!new_stream;!no_chapters;${edl(args[index + 2])}'
           : args[index];
       await player.open(Media(media), play: false);
       if (controller is WindowsOutput) {
         final failure = await controller.checkOutput(
           () => true,
-          expectedTransfer: index == 3 ? 'hlg' : null,
+          dolbyMode: mode,
         );
         if (failure != null) {
           record(
@@ -102,6 +97,13 @@ Future<void> main(List<String> args) async {
           );
           throw StateError(failure);
         }
+      }
+      String? interruption;
+      if (controller is WindowsOutput && mode == DolbyPlayback.profile5) {
+        if (!controller.reshapingVerified) {
+          throw StateError('Missing reshaping');
+        }
+        controller.watchDisplay((reason) => interruption = reason);
       }
       await player.play();
       await Future<void>.delayed(const Duration(milliseconds: 900));
@@ -113,9 +115,31 @@ Future<void> main(List<String> args) async {
         '$index $vo ${player.getProperty('video-params/gamma')} / $gamma → ${player.getProperty('video-target-params/gamma')} ${player.getProperty('hwdec-current')} ${player.state.position.inMilliseconds}ms',
       );
       if (vo != (index == 0 ? 'libmpv' : 'gpu-next') ||
-          gamma != ['bt.1886', 'pq', 'hlg', 'hlg'][index] ||
+          gamma != ['bt.1886', 'pq', 'hlg', 'hlg', 'pq'][index] ||
           player.state.position.inMilliseconds < 50) {
         throw StateError('Invalid playback');
+      }
+      if (controller is WindowsOutput && mode == DolbyPlayback.profile5) {
+        for (final second in [0, 35, 92, 160]) {
+          if (second > 0) {
+            if (player.state.duration.inSeconds <= second + 2) break;
+            await player.seek(Duration(seconds: second));
+            await Future<void>.delayed(const Duration(milliseconds: 1500));
+          }
+          final position = player.state.position.inMilliseconds;
+          record(
+            'Profile 5 ${position}ms matrix=${player.getProperty('video-out-params/colormatrix')} reshaping=${controller.reshapingVerified} target=${player.getProperty('video-target-params/gamma')}',
+          );
+          if (interruption != null ||
+              !controller.ready.value ||
+              !controller.reshapingVerified ||
+              position < second * 1000 ||
+              player.getProperty('video-out-params/colormatrix') !=
+                  'dolbyvision' ||
+              player.getProperty('video-target-params/gamma') != 'pq') {
+            throw StateError(interruption ?? 'Profile 5 playback interrupted');
+          }
+        }
       }
       runApp(const SizedBox.shrink());
       await WidgetsBinding.instance.endOfFrame;

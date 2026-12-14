@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -30,6 +32,9 @@ class WindowsOutput extends PlatformVideoController {
 
   final int hwnd;
   Timer? _displayTimer;
+  Timer? _mappingTimer;
+  bool _reshapingVerified = false;
+  bool get reshapingVerified => _reshapingVerified;
   bool _closed = false;
   final ready = ValueNotifier(false);
 
@@ -56,10 +61,37 @@ class WindowsOutput extends PlatformVideoController {
     ]);
   }
 
+  // gpu-next can report a Dolby Vision input even when the corresponding
+  // shader was not used. Inspect only passes for fresh video frames. A paused
+  // first frame can have zero GPU timing samples even after being rendered.
+  bool _hasReshapingPass() {
+    try {
+      final passes = jsonDecode(player.getProperty('vo-passes'));
+      if (passes case {'fresh': final List fresh}) {
+        return fresh.any(
+          (pass) =>
+              pass is Map &&
+              pass['desc'] is String &&
+              (pass['desc'] as String).split(', ').contains('reshaping'),
+        );
+      }
+    } on FormatException {
+      return false;
+    }
+    return false;
+  }
+
+  bool _hasDolbySignal() =>
+      player.getProperty('video-params/colormatrix') == 'dolbyvision' &&
+      player.getProperty('video-out-params/colormatrix') == 'dolbyvision' &&
+      player.getProperty('video-out-params/primaries') == 'bt.2020' &&
+      player.getProperty('video-out-params/gamma') == 'pq';
+
   Future<String?> checkOutput(
     bool Function() current, {
-    String? expectedTransfer,
+    DolbyPlayback? dolbyMode,
   }) async {
+    final mapping = dolbyMode == DolbyPlayback.profile5;
     final loading = Stopwatch()..start();
     final output = Stopwatch();
     while (!_closed && current()) {
@@ -69,18 +101,19 @@ class WindowsOutput extends PlatformVideoController {
         // mpv reports PQ for a DV frame before format=dolbyvision=no.
         // The base layer reaching the renderer may instead be HLG (8.4).
         final input = player.getProperty(
-          expectedTransfer == null
-              ? 'video-params/gamma'
-              : 'video-out-params/gamma',
+          dolbyMode == null ? 'video-params/gamma' : 'video-out-params/gamma',
         );
         final baseMatches =
-            expectedTransfer == null ||
-            (expectedTransfer == input &&
+            dolbyMode == null ||
+            mapping ||
+            (dolbyMode.transfer == input &&
                 player.getProperty('video-out-params/primaries') == 'bt.2020' &&
                 player.getProperty('video-out-params/colormatrix') ==
                     'bt.2020-ncl');
         final target = player.getProperty('video-target-params/gamma');
-        if (player.getProperty('current-vo') == 'gpu-next' &&
+        final mapped = mapping && _hasDolbySignal() && _hasReshapingPass();
+        if ((!mapping || mapped) &&
+            player.getProperty('current-vo') == 'gpu-next' &&
             (input == 'pq' || input == 'hlg') &&
             baseMatches &&
             target == 'pq' &&
@@ -90,12 +123,17 @@ class WindowsOutput extends PlatformVideoController {
           final display = await queryDisplay();
           if (_closed || !current()) return '已取消';
           if (display['hdrActive'] != true) return '显示器未启用 HDR';
-          // Decoded frame evidence only. This does not signal that DWM has
-          // presented a frame or complete waitUntilFirstFrameRendered.
+          // Recheck after the platform call before revealing a Profile 5 frame.
+          // Shader evidence alone cannot confirm DWM presentation.
+          if (mapping && (!_hasDolbySignal() || !_hasReshapingPass())) {
+            return 'Profile 5 动态映射已中断';
+          }
+          _reshapingVerified = mapped;
           ready.value = true;
           return null;
         }
         if (output.elapsed > const Duration(seconds: 4)) {
+          if (mapping && !mapped) return '未确认 Profile 5 的 RPU 重塑';
           if (!baseMatches) return '滤镜后兼容层色彩与预期不符';
           if (target != 'pq') return '未确认 PQ 渲染目标';
           return '输出或帧信息未确认';
@@ -108,17 +146,42 @@ class WindowsOutput extends PlatformVideoController {
   }
 
   void watchDisplay(void Function(String) fallback) {
+    void reject(String reason) {
+      if (_closed || !ready.value) return;
+      _mappingTimer?.cancel();
+      _displayTimer?.cancel();
+      _reshapingVerified = false;
+      ready.value = false;
+      setBounds(Rect.zero);
+      _channel.setMethodCallHandler(null);
+      fallback(reason);
+    }
+
+    bool pqTarget() =>
+        player.getProperty('video-target-params/gamma') == 'pq' &&
+        player.getProperty('video-target-params/primaries') == 'bt.2020';
+
+    if (_reshapingVerified) {
+      // Recheck after seeks and decoder changes. A paused or buffering VO
+      // may temporarily have no frame, so wait for frame information.
+      _mappingTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+        if (_closed ||
+            player.getProperty('seeking') == 'yes' ||
+            player.getProperty('video-frame-info/picture-type').isEmpty) {
+          return;
+        }
+        if (!_hasDolbySignal() || !_hasReshapingPass() || !pqTarget()) {
+          reject('Profile 5 动态映射已中断');
+        }
+      });
+    }
     _channel.setMethodCallHandler((call) async {
       if (call.method != 'displayChanged' || _closed) return;
       _displayTimer?.cancel();
       _displayTimer = Timer(const Duration(milliseconds: 350), () async {
         final display = await queryDisplay();
-        if (!_closed &&
-            (display['hdrActive'] != true ||
-                player.getProperty('video-target-params/gamma') != 'pq')) {
-          ready.value = false;
-          _channel.setMethodCallHandler(null);
-          fallback('显示模式已更改');
+        if (!_closed && (display['hdrActive'] != true || !pqTarget())) {
+          reject('显示模式已更改');
         }
       });
     });
@@ -128,6 +191,7 @@ class WindowsOutput extends PlatformVideoController {
     if (_closed) return;
     setBounds(Rect.zero);
     _closed = true;
+    _mappingTimer?.cancel();
     _displayTimer?.cancel();
     _channel.setMethodCallHandler(null);
     try {
