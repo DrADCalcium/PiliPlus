@@ -189,6 +189,14 @@ class _LogsPageState extends State<LogsPage> {
       }
     }
     if (Platform.isIOS) {
+      if (LoggerUtils.lastEdrStage case final stage?) {
+        buffer.writeln('最近一次 EDR 播放阶段 $stage');
+      }
+      final failures = LoggerUtils.playbackFailures;
+      buffer.writeln('播放故障记录共 ${failures.length} 条（最新在前）');
+      for (final failure in failures) {
+        buffer.writeln(failure);
+      }
       try {
         buffer.writeln(
           DiagnosticsSanitizer.sanitize(await IosDisplayMonitor.exportReport()),
@@ -305,7 +313,9 @@ class _LogsPageState extends State<LogsPage> {
           const SizedBox(width: 6),
         ],
       ),
-      body: logsContent.isNotEmpty || _deviceInfo != null
+      body: logsContent.isNotEmpty ||
+              _deviceInfo != null ||
+              LoggerUtils.playbackFailures.isNotEmpty
           ? Padding(
               padding: EdgeInsets.only(
                 left: padding.left + 12,
@@ -313,6 +323,19 @@ class _LogsPageState extends State<LogsPage> {
               ),
               child: CustomScrollView(
                 slivers: [
+                  if (LoggerUtils.playbackFailures.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: ExpansionTile(
+                        title: const Text('最近的播放故障'),
+                        children: [
+                          for (final entry in LoggerUtils.playbackFailures)
+                            ListTile(
+                              title: Text(entry),
+                              onTap: () => Utils.copyText(entry),
+                            ),
+                        ],
+                      ),
+                    ),
                   if (_deviceInfo != null)
                     SliverToBoxAdapter(
                       child: Padding(

@@ -73,6 +73,7 @@ import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/desktop/player_ime.dart';
@@ -4121,25 +4122,45 @@ class VideoDetailController extends GetxController
     videoState.value = false;
     unawaited(plPlayerController.stopHdrOutput());
     final text = _cleanIosReportText(reason) ?? '没有可用的播放候选';
+    final detail = ctx.report.lastFailedAttempt?.detail;
+    final diagnostic = DiagnosticsSanitizer.sanitize([
+      '请求档位 ${ctx.requested} · 打开耗时 ${ctx.report.openDurationMs} ms',
+      for (final attempt in ctx.report.failedAttempts) attempt.exportText,
+      ?ctx.report.lastOutputEvidence,
+      text,
+    ].join('\n'));
+    unawaited(LoggerUtils.recordPlaybackFailure(diagnostic));
+    bool stillCurrent() =>
+        !isClosed &&
+        identical(ctx, _iosRecoveryContext) &&
+        _iosRecoveryRunId == run &&
+        _iosRecoveryContentMatches(ctx);
     final context = Get.context;
     if (context != null && !isClosed) {
       showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('播放失败'),
-          content: Text(text),
+          scrollable: true,
+          content: Text(
+            detail == null || detail == text ? text : '$text\n$detail',
+          ),
           actions: [
+            TextButton(
+              onPressed: () => Utils.copyText(diagnostic),
+              child: const Text('复制诊断信息'),
+            ),
             TextButton(
               onPressed: () {
                 Navigator.of(dialogContext).pop();
-                unawaited(retryIosPlayback());
+                if (stillCurrent()) unawaited(retryIosPlayback());
               },
               child: const Text('重试'),
             ),
             TextButton(
               onPressed: () {
                 Navigator.of(dialogContext).pop();
-                _openQualitySelectorForRecovery();
+                if (stillCurrent()) unawaited(_chooseRecoveryQuality(ctx, run));
               },
               child: const Text('选择其他画质'),
             ),
@@ -4155,18 +4176,56 @@ class VideoDetailController extends GetxController
     }
   }
 
-  void _openQualitySelectorForRecovery() {
-    try {
-      final state = headerCtrKey.currentState;
-      if (state is HeaderControlState) {
-        state.showSetVideoQa();
-        return;
-      }
-    } catch (_) {}
-    SmartDialog.showToast('请在播放器菜单选择其他画质');
+  // A failed output may already have unmounted the player's header.
+  Future<void> _chooseRecoveryQuality(_IosRecoveryContext ctx, int run) async {
+    final context = Get.context;
+    if (context == null) return;
+    final qualities = <int>{
+      for (final track in data.dash?.video ?? const <VideoItem>[])
+        if (track.id != ctx.requested &&
+            track.playUrls.isNotEmpty &&
+            VideoDecodeFormatType.tryParse(track.codecs) != null)
+          track.id,
+    };
+    if (qualities.isEmpty) {
+      SmartDialog.showToast('当前没有其他可用画质');
+      return;
+    }
+    final quality = await showDialog<int>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('选择其他画质'),
+        children: [
+          for (final id in qualities)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(dialog).pop(id),
+              child: Text(
+                data.supportFormats?.firstWhereOrNull((e) => e.quality == id)
+                        ?.newDesc ??
+                    '画质 $id',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (quality == null || !_iosRecoveryRunCurrent(ctx, run)) {
+      return;
+    }
+    final position = _captureIosRecoveryPosition(ctx);
+    final selection = _selectionId + 1;
+    if (!await _selectTrack(quality, manual: true)) return;
+    if (isClosed ||
+        cid.value != ctx.cid ||
+        _selectionId != selection ||
+        _playbackId != ctx.playbackId + 1) {
+      return;
+    }
+    defaultST = playedTime = position;
+    _autoPlay.value = true;
+    await playerInit(autoplay: ctx.wasPlaying, retryIosRecovery: true);
   }
 
-  /// 用户显式重试：只有这个入口会清空当前内容的失败记录与续期计数。
+  /// 用户显式重试或在失败弹窗重新选档后，允许重新尝试。
   Future<void> retryIosPlayback() async {
     if (!Platform.isIOS || isClosed) return;
     final previous = _iosRecoveryContext;

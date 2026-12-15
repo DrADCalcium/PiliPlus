@@ -148,6 +148,7 @@ final class PlaybackReportContext {
   final List<PlaybackFailedAttempt> _failedAttempts = [];
   final List<PlaybackReportReason> _fallbackReasons = [];
   String? _latestFailure;
+  String? lastOutputEvidence;
 
   int? get activeAttemptNumber => _activeAttemptNumber;
   int? get openDurationMs => _openDurationMs;

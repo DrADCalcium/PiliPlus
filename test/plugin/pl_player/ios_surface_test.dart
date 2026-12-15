@@ -12,6 +12,10 @@ class _Events extends Fake implements PlayerStream {
 }
 
 class _Player extends Fake implements NativePlayer {
+  final fields = <String, String>{};
+  @override
+  String getProperty(String key) => fields[key] ?? '';
+
   @override
   final _Events stream = _Events();
   @override
@@ -60,6 +64,33 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
   });
 
+  test('Metal presentation does not depend on optional I/P/B metadata', () {
+    player.fields.addAll({
+      'current-vo': 'gpu-next',
+      'vo-configured': 'yes',
+      'hwdec-current': 'videotoolbox',
+      for (final group in ['video-params', 'video-out-params', 'video-target-params'])
+        ...{'$group/primaries': 'bt.2020', '$group/gamma': 'pq'},
+      'video-params/hw-pixelformat': 'p010le',
+      'video-out-params/hw-pixelformat': 'p010le',
+    });
+    IosOutputEvaluation evaluate(bool presented) => evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap({
+        'presented': presented,
+        'inWindow': true,
+        'bitsPerComponent': 10,
+        'colorspace': 'kCGColorSpaceITUR_2100_PQ',
+        'wantsExtendedDynamicRangeContent': true,
+        'potentialHeadroom': 8.0,
+      }),
+    );
+    expect(evaluate(false).safe, isFalse);
+    expect(evaluate(true).safe, isTrue);
+    player.fields['video-target-params/gamma'] = 'hlg';
+    expect(evaluate(true).safe, isFalse);
+  });
+
   test('iOS 15 and missing plugins never bind the player', () async {
     respond = (_) async => {'eligible': false, 'reason': 'osTooOld'};
     expect(await surface.attach(1, hwdec: 'videotoolbox'), isFalse);
@@ -81,6 +112,7 @@ void main() {
       expect(args['handle'], player.handle);
       expect(args['viewId'], 42);
       expect(args['options'], contains(equals(['gpu-context', 'moltenvk'])));
+      expect(args['options'], contains(equals(['target-colorspace-hint', 'yes'])));
       expect(args['options'], contains(equals(['hwdec', 'videotoolbox'])));
       expect(args['options'], contains(equals(['dither', 'fruit'])));
       expect(args['options'], contains(equals(['hdr-compute-peak', 'auto'])));

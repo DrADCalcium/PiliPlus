@@ -342,14 +342,14 @@ IosOutputEvaluation evaluateIosOutput(
   );
   final currentVo = read('current-vo');
   final configured = read('vo-configured') == 'yes';
-  final pictureType = read('video-frame-info/picture-type');
+  // I/P/B is optional decoder metadata. The bound Metal drawable's
+  // presentation callback is the frame evidence, even for VideoToolbox.
   final presented =
       layer != null &&
       layer.inWindow &&
       layer.presented &&
       currentVo == 'gpu-next' &&
-      configured &&
-      pictureType.isNotEmpty;
+      configured;
 
   IosOutputEvaluation result({
     required bool safe,
@@ -721,7 +721,7 @@ final class IosHdrSurface {
             'options': [
               ['gpu-api', 'vulkan'],
               ['gpu-context', 'moltenvk'],
-              ['target-colorspace-hint', 'no'],
+              ['target-colorspace-hint', 'yes'],
               ['hwdec', hwdecOption(hwdec)],
               // Restore the quality settings disabled by NativePlayer._create
               // for the texture renderer, before the plugin enables video.

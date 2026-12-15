@@ -53,6 +53,7 @@ import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
+import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
@@ -1780,6 +1781,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         detail: detail.isEmpty ? null : detail,
       ),
     );
+    final observation = _iosMount?.observation;
+    if (Platform.isIOS && observation != null) {
+      context.lastOutputEvidence = DiagnosticsSanitizer.sanitize(
+        observation.report,
+      );
+      unawaited(
+        LoggerUtils.recordPlaybackFailure(
+          [
+            if (context.lastFailedAttempt case final failed?) failed.exportText,
+            context.lastOutputEvidence!,
+          ].join('\n'),
+        ),
+      );
+    }
     if (!_reportContextExternal) {
       context.freezeOpenDuration();
     }
@@ -4078,6 +4093,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               display: iosDisplay,
               dolbyMode: attemptCandidate.dolbyMode,
             );
+            unawaited(LoggerUtils.recordEdrStage('准备打开 EDR 输出'));
             outputEpoch.value++;
           }
           await _createVideoController(
@@ -4090,8 +4106,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           );
           if (!current()) return;
           if (_videoController case final IosVideoOutput output) {
+            unawaited(LoggerUtils.recordEdrStage('等待轨道和首帧色彩确认'));
             await _iosMount!.waitForFrame(output);
             if (!current()) return;
+            unawaited(LoggerUtils.recordEdrStage('首帧色彩确认通过'));
             outputEpoch.value++;
           }
           if (_videoController case final WindowsOutput output) {

@@ -705,7 +705,7 @@ class RecoveryLedger {
       String? notice;
       if (!_downgradeNotified) {
         _downgradeNotified = true;
-        notice = '${failure.message}，已切换到${next.candidate.displayName}';
+        notice = '${failure.message}，正在尝试${next.candidate.displayName}';
       }
       return RecoveryDecision._(
         action: RecoveryAction.nextCandidate,

@@ -40,9 +40,9 @@ final class MpvOutputHost {
       'gpu-api': 'vulkan',
       'gpu-context': 'moltenvk',
       'hwdec': IosHdrSurface.hwdecOption(hwdec),
-      // HDR negotiation is enabled by IosHdrSurface only after mpv reports
-      // an HDR post-filter signal, and cleared again on detach.
-      'target-colorspace-hint': 'no',
+      // Negotiate the EDR swapchain before the first drawable is acquired.
+      // The native layer and frame still need independent verification.
+      'target-colorspace-hint': 'yes',
       // Dynamic mapping needs libplacebo to receive the Dolby Vision metadata;
       // the base layer explicitly strips it. Neither is revealed until the
       // output checks confirm the actual pass and transfer function.
