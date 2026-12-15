@@ -97,6 +97,26 @@ class LiveRoomController extends GetxController
   @override
   final plPlayerController = PlPlayerController.getInstance(isLive: true);
 
+  final isReconnecting = false.obs;
+  StreamSubscription<dynamic>? _liveCompletedSub;
+  StreamSubscription<dynamic>? _livePlayingSub;
+  Timer? _liveReconnectTimer;
+  Timer? _liveReconnectStableTimer;
+  int _liveReconnectGeneration = 0;
+  int _liveQueryGeneration = 0;
+  int _liveOpenToken = 0;
+  int _liveReconnectAttempts = 0;
+  bool _liveReconnectPending = false;
+  bool _liveReconnectFailureDuringPending = false;
+  bool _liveReconnectExhaustedNotified = false;
+  bool _streamReady = false;
+
+  bool _isLiveQueryValid(int token) =>
+      !isClosed && token == _liveQueryGeneration;
+
+  bool _isLiveOpenValid(int openToken, int queryToken) =>
+      _isLiveQueryValid(queryToken) && openToken == _liveOpenToken;
+
   void startService({bool startDM = true}) {
     _startLiveTimeTimer();
     _startLiveTraceTimer();
@@ -124,38 +144,107 @@ class LiveRoomController extends GetxController
     bool autoplay = true,
     bool autoFullScreenFlag = false,
   }) {
-    if (videoUrl == null) {
+    if (isClosed || videoUrl == null) {
       return null;
     }
-    return plPlayerController.setDataSource(
-      NetworkSource(videoSource: videoUrl!, audioSource: null),
+    _cancelLiveReconnect();
+    final queryToken = _liveQueryGeneration;
+    final result = _openLivePlayer(
+      autoplay: autoplay,
+      autoFullScreenFlag: autoFullScreenFlag,
+      queryToken: queryToken,
+    );
+    return result?.then<void>((_) {});
+  }
+
+  Future<bool>? _openLivePlayer({
+    required bool autoplay,
+    required bool autoFullScreenFlag,
+    required int queryToken,
+  }) {
+    final url = videoUrl;
+    if (!_isLiveQueryValid(queryToken) || url == null) {
+      return null;
+    }
+    final openToken = ++_liveOpenToken;
+    var initialized = false;
+    final future = plPlayerController.setDataSource(
+      NetworkSource(
+        videoSource: url,
+        audioSource: null,
+        onRecoveryFailure: (_, _) {
+          if (!_isLiveOpenValid(openToken, queryToken)) return;
+          _scheduleLiveReconnect();
+        },
+      ),
       isLive: true,
       autoplay: autoplay,
       isVertical: isPortrait.value,
       autoFullScreenFlag: autoFullScreenFlag,
+      onInit: () {
+        if (!_isLiveOpenValid(openToken, queryToken)) return;
+        initialized = true;
+      },
+    );
+    return future.then<bool>(
+      (_) {
+        if (!_isLiveOpenValid(openToken, queryToken) || !initialized) {
+          return false;
+        }
+        _startSizeSub();
+        _watchLiveRecovery(openToken, queryToken);
+        return true;
+      },
+      onError: (Object _, StackTrace _) => false,
     );
   }
 
   Future<void> queryLiveUrl({bool autoFullScreenFlag = false}) async {
-    currentQn.value ??= .fromCode(
-      await ConnectivityUtils.isWiFi
-          ? Pref.liveQuality
-          : Pref.liveQualityCellular,
-    );
+    if (isClosed) return;
+    _cancelLiveReconnect();
+    final queryToken = _liveQueryGeneration;
+    if (currentQn.value == null) {
+      final isWifi = await ConnectivityUtils.isWiFi;
+      if (!_isLiveQueryValid(queryToken)) return;
+      currentQn.value = .fromCode(
+        isWifi ? Pref.liveQuality : Pref.liveQualityCellular,
+      );
+    }
+    if (!_isLiveQueryValid(queryToken)) return;
+    try {
+      await _fetchLiveUrl(
+        silent: false,
+        autoFullScreenFlag: autoFullScreenFlag,
+        queryToken: queryToken,
+      );
+    } catch (_) {
+      if (_isLiveQueryValid(queryToken)) {
+        _showDialog('获取直播信息失败，请稍后重试');
+      }
+    }
+  }
+
+  Future<bool> _fetchLiveUrl({
+    required bool silent,
+    required bool autoFullScreenFlag,
+    required int queryToken,
+  }) async {
+    if (!_isLiveQueryValid(queryToken)) return false;
     final res = await LiveHttp.liveRoomInfo(
       roomId: roomId,
       qn: currentQn.value!.code,
       onlyAudio: plPlayerController.onlyPlayAudio.value,
     );
+    if (!_isLiveQueryValid(queryToken)) return false;
     if (res case Success(:final response)) {
       if (response.liveStatus != 1) {
-        _showDialog('当前直播间未开播');
-        return;
+        if (!silent) _showDialog('当前直播间未开播');
+        return false;
       }
       final playurl = response.playurlInfo?.playurl;
       if (playurl == null) {
-        _showDialog('无法获取播放地址');
-        return;
+        if (!silent) _showDialog('无法获取播放地址');
+        return false;
       }
 
       // uid
@@ -170,21 +259,47 @@ class LiveRoomController extends GetxController
       liveTime.value = response.liveTime;
       _startLiveTimeTimer();
 
+      ({String? protocol, String? format, String? codec, int urlIndex})?
+      previous;
+      if (_streamReady) {
+        try {
+          final s = stream.getOrFirst(streamIndex);
+          final f = s.format.getOrFirst(formatIndex);
+          final c = f.codec.getOrFirst(codecIndex);
+          previous = (
+            protocol: s.protocolName,
+            format: f.formatName,
+            codec: c.codecName,
+            urlIndex: liveUrlIndex,
+          );
+        } catch (_) {}
+      }
       isPortrait.value = response.isPortrait ?? false;
       stream = playurl.stream;
-      _initStreamIndex();
-      await Future.wait([
-        ?initLiveUrl(
-          streamIndex: streamIndex,
-          formatIndex: formatIndex,
-          codecIndex: codecIndex,
-          liveUrlIndex: liveUrlIndex,
-        ),
+      _streamReady = true;
+      _initStreamIndex(preferred: previous);
+      var opened = false;
+      final openFuture = _openLiveUrl(
+        streamIndex: streamIndex,
+        formatIndex: formatIndex,
+        codecIndex: codecIndex,
+        liveUrlIndex: liveUrlIndex,
+        autoFullScreenFlag: autoFullScreenFlag,
+        queryToken: queryToken,
+      );
+      await Future.wait<void>([
+        if (openFuture != null)
+          openFuture.then<void>((value) {
+            opened = value;
+          }),
         if (!isLoaded.value && isMainLogin) _fetchBlockRules(),
       ]);
+      if (!_isLiveQueryValid(queryToken)) return false;
       isLoaded.value = true;
+      return opened;
     } else {
-      _showDialog(res.toString());
+      if (!silent) _showDialog('获取直播信息失败，请稍后重试');
+      return false;
     }
   }
 
@@ -194,29 +309,59 @@ class LiveRoomController extends GetxController
   int codecIndex = 0;
   int liveUrlIndex = 0;
 
-  void _initStreamIndex() {
-    final pref = Pref.liveStream;
-    if (pref != null) {
-      try {
-        final String protocolName = pref[0];
-        final String formatName = pref[1];
-        final String codecName = pref[2];
-        for (var (i, s) in stream.indexed) {
-          if (s.protocolName == protocolName) {
-            streamIndex = i;
-            for (var (j, f) in s.format.indexed) {
-              if (f.formatName == formatName) {
+  bool _selectStreamIndex(
+    String? protocolName,
+    String? formatName,
+    String? codecName, {
+    int urlIndex = 0,
+  }) {
+    if (protocolName == null || formatName == null || codecName == null) {
+      return false;
+    }
+    for (var (i, s) in stream.indexed) {
+      if (s.protocolName == protocolName) {
+        for (var (j, f) in s.format.indexed) {
+          if (f.formatName == formatName) {
+            for (var (k, c) in f.codec.indexed) {
+              if (c.codecName == codecName) {
+                streamIndex = i;
                 formatIndex = j;
-                for (var (k, c) in f.codec.indexed) {
-                  if (c.codecName == codecName) {
-                    codecIndex = k;
-                    return;
-                  }
-                }
+                codecIndex = k;
+                final maxUrlIndex = c.urlInfo.isEmpty
+                    ? 0
+                    : c.urlInfo.length - 1;
+                liveUrlIndex = urlIndex.clamp(0, maxUrlIndex);
+                return true;
               }
             }
           }
         }
+      }
+    }
+    return false;
+  }
+
+  void _initStreamIndex({
+    ({String? protocol, String? format, String? codec, int urlIndex})?
+    preferred,
+  }) {
+    streamIndex = 0;
+    formatIndex = 0;
+    codecIndex = 0;
+    liveUrlIndex = 0;
+    if (preferred != null &&
+        _selectStreamIndex(
+          preferred.protocol,
+          preferred.format,
+          preferred.codec,
+          urlIndex: preferred.urlIndex,
+        )) {
+      return;
+    }
+    final pref = Pref.liveStream;
+    if (pref != null) {
+      try {
+        _selectStreamIndex(pref[0], pref[1], pref[2]);
       } catch (_) {}
     }
   }
@@ -226,7 +371,33 @@ class LiveRoomController extends GetxController
     int formatIndex = 0,
     int codecIndex = 0,
     int liveUrlIndex = 0,
+    bool fromReconnect = false,
   }) {
+    if (isClosed) return null;
+    if (!fromReconnect) {
+      _cancelLiveReconnect();
+    }
+    final queryToken = _liveQueryGeneration;
+    final result = _openLiveUrl(
+      streamIndex: streamIndex,
+      formatIndex: formatIndex,
+      codecIndex: codecIndex,
+      liveUrlIndex: liveUrlIndex,
+      autoFullScreenFlag: false,
+      queryToken: queryToken,
+    );
+    return result?.then<void>((_) {});
+  }
+
+  Future<bool>? _openLiveUrl({
+    required int streamIndex,
+    required int formatIndex,
+    required int codecIndex,
+    required int liveUrlIndex,
+    required bool autoFullScreenFlag,
+    required int queryToken,
+  }) {
+    if (!_isLiveQueryValid(queryToken)) return null;
     this.streamIndex = streamIndex;
     this.formatIndex = formatIndex;
     this.codecIndex = codecIndex;
@@ -242,18 +413,145 @@ class LiveRoomController extends GetxController
     // 以服务端返回的码率为准
     currentQn.value = item.currentQn;
     videoUrl = VideoUtils.getLiveCdnUrl(item, index: liveUrlIndex);
-    return playerInit()?.whenComplete(_startSizeSub);
+    return _openLivePlayer(
+      autoplay: true,
+      autoFullScreenFlag: autoFullScreenFlag,
+      queryToken: queryToken,
+    );
+  }
+
+  void _watchLiveRecovery(int openToken, int queryToken) {
+    _stopLiveRecoveryWatch();
+    if (!_isLiveOpenValid(openToken, queryToken)) return;
+    final player = plPlayerController.videoPlayerController;
+    if (player == null) return;
+    bool active() =>
+        _isLiveOpenValid(openToken, queryToken) &&
+        identical(player, plPlayerController.videoPlayerController);
+    void armStableTimer() {
+      if (_liveReconnectStableTimer != null || !active()) return;
+      _liveReconnectStableTimer = Timer(const Duration(seconds: 8), () {
+        _liveReconnectStableTimer = null;
+        if (!active() || _liveReconnectPending) return;
+        _liveReconnectAttempts = 0;
+        _liveReconnectExhaustedNotified = false;
+      });
+    }
+
+    void cancelStableTimer() {
+      _liveReconnectStableTimer?.cancel();
+      _liveReconnectStableTimer = null;
+    }
+
+    _liveCompletedSub = player.stream.completed.listen((completed) {
+      if (!completed || !active()) return;
+      _scheduleLiveReconnect();
+    });
+    _livePlayingSub = player.stream.playing.listen((playing) {
+      if (!active()) return;
+      if (playing) {
+        armStableTimer();
+      } else {
+        cancelStableTimer();
+      }
+    });
+    if (player.state.playing) {
+      armStableTimer();
+    }
+  }
+
+  void _stopLiveRecoveryWatch() {
+    _liveCompletedSub?.cancel();
+    _liveCompletedSub = null;
+    _livePlayingSub?.cancel();
+    _livePlayingSub = null;
+    _liveReconnectStableTimer?.cancel();
+    _liveReconnectStableTimer = null;
+  }
+
+  void _cancelLiveReconnect() {
+    ++_liveReconnectGeneration;
+    ++_liveQueryGeneration;
+    _liveReconnectTimer?.cancel();
+    _liveReconnectTimer = null;
+    _liveReconnectPending = false;
+    _liveReconnectFailureDuringPending = false;
+    _liveReconnectExhaustedNotified = false;
+    _stopLiveRecoveryWatch();
+    if (!isClosed) isReconnecting.value = false;
+  }
+
+  void _notifyLiveReconnectExhausted() {
+    if (isClosed) return;
+    ++_liveQueryGeneration;
+    _liveReconnectTimer?.cancel();
+    _liveReconnectTimer = null;
+    _liveReconnectPending = false;
+    _liveReconnectFailureDuringPending = false;
+    isReconnecting.value = false;
+    _stopLiveRecoveryWatch();
+    if (_liveReconnectExhaustedNotified) return;
+    _liveReconnectExhaustedNotified = true;
+    SmartDialog.showToast('直播连接中断，自动重连已达到上限，请手动刷新');
+  }
+
+  void _scheduleLiveReconnect() {
+    if (isClosed) return;
+    if (_liveReconnectPending) {
+      _liveReconnectFailureDuringPending = true;
+      _stopLiveRecoveryWatch();
+      return;
+    }
+    if (_liveReconnectAttempts >= 1) {
+      _notifyLiveReconnectExhausted();
+      return;
+    }
+    _liveReconnectPending = true;
+    _liveReconnectFailureDuringPending = false;
+    _stopLiveRecoveryWatch();
+    isReconnecting.value = true;
+    final generation = ++_liveReconnectGeneration;
+    final queryToken = ++_liveQueryGeneration;
+    _liveReconnectTimer?.cancel();
+    _liveReconnectTimer = Timer(const Duration(milliseconds: 600), () async {
+      _liveReconnectTimer = null;
+      if (isClosed || generation != _liveReconnectGeneration) return;
+      _liveReconnectAttempts++;
+      var ok = false;
+      try {
+        ok = await _fetchLiveUrl(
+          silent: true,
+          autoFullScreenFlag: false,
+          queryToken: queryToken,
+        );
+      } catch (_) {
+        ok = false;
+      }
+      if (isClosed ||
+          generation != _liveReconnectGeneration ||
+          !_isLiveQueryValid(queryToken)) {
+        return;
+      }
+      final failedDuringPending = _liveReconnectFailureDuringPending;
+      _liveReconnectFailureDuringPending = false;
+      _liveReconnectPending = false;
+      isReconnecting.value = false;
+      if (!ok || failedDuringPending) {
+        _notifyLiveReconnectExhausted();
+      }
+    });
   }
 
   Future<void> queryLiveInfoH5() async {
     final res = await LiveHttp.liveRoomInfoH5(roomId: roomId);
+    if (isClosed) return;
     if (res case Success(:final response)) {
       roomInfoH5.value = response;
       title.value = response.roomInfo?.title ?? '';
       watchedShow.value = response.watchedShow?.textLarge;
       videoPlayerServiceHandler?.onVideoDetailChange(response, roomId, heroTag);
     } else {
-      res.toast();
+      SmartDialog.showToast('获取直播间信息失败，请稍后重试');
     }
   }
 
@@ -288,7 +586,9 @@ class LiveRoomController extends GetxController
 
   @override
   void onClose() {
+    _cancelLiveReconnect();
     stopService();
+    _stopLiveRecoveryWatch();
     super.onClose();
   }
 

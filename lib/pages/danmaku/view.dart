@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
@@ -41,7 +42,9 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   late final PlDanmakuController _plDanmakuController;
   DanmakuController<DanmakuExtra>? _controller;
+  StreamSubscription<bool>? _bufferingSubscription;
   int latestAddedPosition = -1;
+  int _lastSeekGeneration = -1;
 
   @override
   void initState() {
@@ -51,7 +54,8 @@ class _PlDanmakuState extends State<PlDanmaku> {
       playerController,
       widget.isFileSource,
     );
-    if (playerController.enableShowDanmaku.value) {
+    if (!playerController.isVerificationSession &&
+        playerController.enableShowDanmaku.value) {
       if (widget.isFileSource) {
         _plDanmakuController.initFileDmIfNeeded();
       } else {
@@ -63,6 +67,19 @@ class _PlDanmakuState extends State<PlDanmaku> {
     playerController
       ..addStatusLister(playerListener)
       ..addPositionListener(videoPositionListen);
+    _bufferingSubscription = playerController.isBuffering.listen(
+      _onBufferingChanged,
+    );
+  }
+
+  void _onBufferingChanged(bool buffering) {
+    final controller = _controller;
+    if (controller == null) return;
+    if (buffering || !playerController.playerStatus.isPlaying) {
+      controller.pause();
+    } else {
+      controller.resume();
+    }
   }
 
   @override
@@ -82,7 +99,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
   // 播放器状态监听
   void playerListener(PlayerStatus status) {
     if (_controller case final controller?) {
-      if (status.isPlaying) {
+      if (status.isPlaying && !playerController.isBuffering.value) {
         controller.resume();
       } else {
         controller.pause();
@@ -92,7 +109,9 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   @pragma('vm:notify-debugger-on-exception')
   void videoPositionListen(Duration position) {
-    if (_controller == null || !playerController.enableShowDanmaku.value) {
+    if (_controller == null ||
+        playerController.isVerificationSession ||
+        !playerController.enableShowDanmaku.value) {
       return;
     }
 
@@ -100,8 +119,13 @@ class _PlDanmakuState extends State<PlDanmaku> {
       return;
     }
 
-    if (!playerController.playerStatus.isPlaying) {
+    if (!playerController.playerStatus.isPlaying ||
+        playerController.isBuffering.value) {
       return;
+    }
+    if (_lastSeekGeneration != playerController.seekGeneration) {
+      _lastSeekGeneration = playerController.seekGeneration;
+      latestAddedPosition = -1;
     }
 
     int currentPosition = position.inMilliseconds;
@@ -160,6 +184,8 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   @override
   void dispose() {
+    _bufferingSubscription?.cancel();
+    _bufferingSubscription = null;
     playerController
       ..removePositionListener(videoPositionListen)
       ..removeStatusLister(playerListener);

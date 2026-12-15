@@ -23,8 +23,8 @@ abstract final class StorageUtils {
         await File(path.toFilePath()).writeAsBytes(bytes);
       }
       SmartDialog.showToast("已保存");
-    } catch (e) {
-      SmartDialog.showToast("保存失败: $e");
+    } catch (_) {
+      SmartDialog.showToast("保存失败，请检查存储空间和目录权限");
     }
   }
 }

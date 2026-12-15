@@ -62,12 +62,12 @@ void main() {
 
   test('iOS 15 and missing plugins never bind the player', () async {
     respond = (_) async => {'eligible': false, 'reason': 'osTooOld'};
-    expect(await surface.attach(1, hardwareDecode: true), isFalse);
+    expect(await surface.attach(1, hwdec: 'videotoolbox'), isFalse);
     expect(calls.single.method, 'eligibility');
     expect(player.release, isEmpty);
     messenger.setMockMethodCallHandler(channel, null);
     final other = IosHdrSurface(player, onError: errors.add);
-    expect(await other.attach(2, hardwareDecode: true), isFalse);
+    expect(await other.attach(2, hwdec: 'videotoolbox'), isFalse);
     expect(errors.single, isA<MissingPluginException>());
     expect(player.release, isEmpty);
   });
@@ -76,7 +76,7 @@ void main() {
     'uses the full synchronous handle, forwards gamma and releases once',
     () async {
       player.state.videoParams = const VideoParams(gamma: 'pq');
-      expect(await surface.attach(42, hardwareDecode: true), isTrue);
+      expect(await surface.attach(42, hwdec: 'videotoolbox'), isTrue);
       final args = calls[1].arguments as Map;
       expect(args['handle'], player.handle);
       expect(args['viewId'], 42);
@@ -85,15 +85,20 @@ void main() {
       expect(args['options'], contains(equals(['dither', 'fruit'])));
       expect(args['options'], contains(equals(['hdr-compute-peak', 'auto'])));
       expect(await surface.awaitVideoOutput(), isTrue);
-      expect(await surface.attach(43, hardwareDecode: true), isFalse);
+      expect(await surface.attach(43, hwdec: 'videotoolbox'), isFalse);
       for (final gamma in ['hlg', 'auto', 'bt.1886', 'pq']) {
         player.stream.params.add(VideoParams(gamma: gamma));
       }
+      expect(await surface.awaitVideoOutput(), isTrue);
       final hints = calls.where((c) => c.method == 'setOption');
       expect(hints.map((c) => c.arguments['value']), ['yes', 'no', 'yes']);
       player.disposed = true;
       await player.release.single();
       await surface.detach();
+      expect(
+        hints.map((c) => c.arguments['value']),
+        ['yes', 'no', 'yes', 'no'],
+      );
       expect(player.stream.params.hasListener, isFalse);
       expect(await surface.awaitVideoOutput(), isFalse);
       expect(calls.where((c) => c.method == 'detach'), hasLength(1));
@@ -104,7 +109,7 @@ void main() {
   test('cancelling the eligibility check never sends a handle', () async {
     final reply = Completer<Object?>();
     respond = (_) => reply.future;
-    final result = surface.attach(1, hardwareDecode: true);
+    final result = surface.attach(1, hwdec: 'videotoolbox');
     await surface.detach();
     reply.complete({'eligible': true});
     expect(await result, isFalse);
@@ -122,9 +127,13 @@ void main() {
         }
         return null;
       };
-      expect(await surface.attach(1, hardwareDecode: false), isFalse);
+      expect(await surface.attach(1, hwdec: 'no'), isFalse);
       expect(calls[1].arguments['options'], contains(equals(['hwdec', 'no'])));
-      expect(calls.map((c) => c.method), ['eligibility', 'attach', 'detach']);
+      expect(
+        calls.map((c) => c.method),
+        ['eligibility', 'attach', 'setOption', 'detach'],
+      );
+      expect(calls[2].arguments['value'], 'no');
       expect((errors.single as PlatformException).code, 'attach-failed');
       expect(player.release, isEmpty);
       expect(player.stream.params.hasListener, isFalse);
@@ -145,7 +154,7 @@ void main() {
         }
         return null;
       };
-      expect(await surface.attach(1, hardwareDecode: true), isTrue);
+      expect(await surface.attach(1, hwdec: 'videotoolbox'), isTrue);
       player.stream.params.add(const VideoParams(gamma: 'hlg'));
       expect(await surface.awaitVideoOutput(), isFalse);
       expect((errors.single as PlatformException).code, 'option-failed');
@@ -163,7 +172,7 @@ void main() {
       }
       return null;
     };
-    final result = surface.attach(7, hardwareDecode: false);
+    final result = surface.attach(7, hwdec: 'no');
     await sent.future;
     await surface.detach();
     reply.complete();

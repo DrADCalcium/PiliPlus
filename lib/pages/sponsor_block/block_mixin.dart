@@ -12,7 +12,7 @@ import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:easy_debounce/easy_throttle.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show ValueChanged, kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
@@ -55,6 +55,13 @@ mixin BlockMixin on GetxController {
   int get currPosInMilliseconds;
   bool get isFullScreen => false;
 
+  /// 视频页改用播放器控制器的统一位置事件，保证 AVPlayer/EDR 等无纹理
+  /// 输出也能触发跳过片段；音频页等仍直接监听自己的 mpv 实例。
+  bool get blockPositionFromUnifiedController => false;
+  void addBlockPositionListener(ValueChanged<Duration> listener) {}
+  void removeBlockPositionListener(ValueChanged<Duration> listener) {}
+  bool get blockPositionActive => true;
+
   bool get isUgc;
   bool get isFileSource => false;
   late final isBlock = isUgc || !blockConfig.enablePgcSkip;
@@ -77,10 +84,23 @@ mixin BlockMixin on GetxController {
     }
   }
 
+  late final ValueChanged<Duration> _blockPositionListener = _onPosChanged;
+  bool _unifiedBlockListenerAttached = false;
+
   Future<void> initSkip() async {
     if (isClosed) return;
     if (_segmentList.isNotEmpty) {
       _blockListener?.cancel();
+      _blockListener = null;
+      if (_unifiedBlockListenerAttached) {
+        removeBlockPositionListener(_blockPositionListener);
+        _unifiedBlockListenerAttached = false;
+      }
+      if (blockPositionFromUnifiedController) {
+        addBlockPositionListener(_blockPositionListener);
+        _unifiedBlockListenerAttached = true;
+        return;
+      }
       await player?.stream.buffer.first;
       if (isClosed) return;
       _blockListener = player?.stream.position.listen(_onPosChanged);
@@ -88,6 +108,7 @@ mixin BlockMixin on GetxController {
   }
 
   void _onPosChanged(Duration position) {
+    if (!blockPositionActive) return;
     final currentPos = position.inSeconds;
     if (currentPos != _lastBlockPos) {
       _lastBlockPos = currentPos;
@@ -176,7 +197,7 @@ mixin BlockMixin on GetxController {
           initSkip();
         }
       } catch (e) {
-        if (kDebugMode) debugPrint('failed to parse sponsorblock: $e');
+        if (kDebugMode) debugPrint('解析跳过片段失败');
       }
     }
   }
@@ -241,7 +262,7 @@ mixin BlockMixin on GetxController {
         _showBlockToast('已跳至${item.segmentType.shortTitle}');
       }
     } catch (e) {
-      if (kDebugMode) debugPrint('failed to skip: $e');
+      if (kDebugMode) debugPrint('跳过片段失败');
       if (isSkip) {
         _showBlockToast('${item.segmentType.shortTitle}片段跳过失败');
       } else {
@@ -293,7 +314,7 @@ mixin BlockMixin on GetxController {
   void _doVote(String uuid, int type) => SponsorBlock.voteOnSponsorTime(
     uuid: uuid,
     type: type,
-  ).then((i) => SmartDialog.showToast(i.isSuccess ? '投票成功' : '投票失败: $i'));
+  ).then((i) => SmartDialog.showToast(i.isSuccess ? '投票成功' : '投票失败'));
 
   void _showCategoryDialog(SegmentModel segment) {
     showDialog(
@@ -312,7 +333,7 @@ mixin BlockMixin on GetxController {
                     category: item,
                   ).then((i) {
                     SmartDialog.showToast(
-                      '类别更改${i.isSuccess ? '成功' : '失败: $i'}',
+                      i.isSuccess ? '类别更改成功' : '类别更改失败',
                     );
                   });
                 },
@@ -437,6 +458,10 @@ mixin BlockMixin on GetxController {
   }
 
   void cancelBlockListener() {
+    if (_unifiedBlockListenerAttached) {
+      removeBlockPositionListener(_blockPositionListener);
+      _unifiedBlockListenerAttached = false;
+    }
     if (_blockListener != null) {
       _blockListener!.cancel();
       _blockListener = null;

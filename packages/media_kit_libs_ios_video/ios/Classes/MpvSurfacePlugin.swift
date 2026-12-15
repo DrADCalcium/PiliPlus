@@ -19,6 +19,7 @@
 /// replies hop back to main, so mpv never blocks or deadlocks the UI thread.
 ///
 /// Method channel `media_kit_hdr/surface`:
+/// - `displayCapabilities()`: current display event without a player handle.
 /// - `eligibility() -> {eligible, reason?}`: answered from the OS version
 ///   alone. macOS is always eligible; iOS below 16 answers `osTooOld`.
 /// - `attach({handle, viewId, options}) -> null`: sets `wid` to the host
@@ -36,11 +37,12 @@
 /// - `setRect` and `appliedTarget` are Linux calls: `null` here.
 ///
 /// Event channel `media_kit_hdr/surface/events`:
-/// `{edrHeadroom, potentialHeadroom, screenName}` for the screen the video
-/// is on, sent on listen, on the platform's screen notifications, and, while
-/// any host view is attached, whenever a once-a-second re-read finds it
-/// changed. The same tick re-commits each attached view's EDR layer state
-/// from the main thread (`MpvHostView.commitEdrState`).
+/// Screen identity, optional EDR headroom, AVPlayer format eligibility,
+/// `revision` (monotonic snapshot ordering) and `displayEpoch` (bumped only
+/// when old display/frame evidence is invalidated, never for brightness or
+/// EDR headroom movement). Sent on listen, on system notifications and when a
+/// foreground refresh detects a change. The same tick re-commits each attached
+/// view's EDR layer state from the main thread (`MpvHostView.commitEdrState`).
 final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamHandler {
   static let channelName = "media_kit_hdr/surface"
   static let displayChannelName = "media_kit_hdr/surface/events"
@@ -56,21 +58,51 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
 
   /// What the display event channel reports.
   struct DisplayInfo: Equatable {
-    var edrHeadroom: Double
-    var potentialHeadroom: Double
+    var edrHeadroom: Double?
+    var potentialHeadroom: Double?
     var screenName: String
+    var screenID: Int?
+    var osVersion: String?
+    var active: Bool?
+    var eligible: Bool?
+    var hdr10: Bool?
+    var hlg: Bool?
+    var dolbyVision: Bool?
+    /// Monotonic counter used to reject stale asynchronous queries. It is not
+    /// part of the stable routing capability version.
+    var revision: Int? = nil
+    /// Bumped only when the old display/frame evidence must be discarded
+    /// (screen or scene migration, mode change, lifecycle transitions).
+    /// Brightness/headroom changes never bump it.
+    var displayEpoch: Int? = nil
 
     func differs(from other: DisplayInfo) -> Bool {
-      screenName != other.screenName
-        || abs(edrHeadroom - other.edrHeadroom) > MpvSurfacePlugin.headroomTolerance
-        || abs(potentialHeadroom - other.potentialHeadroom) > MpvSurfacePlugin.headroomTolerance
+      func changed(_ a: Double?, _ b: Double?) -> Bool {
+        guard let a, let b else { return a != b }
+        return (a > 1) != (b > 1) || abs(a - b) > MpvSurfacePlugin.headroomTolerance
+      }
+      return screenName != other.screenName || screenID != other.screenID
+        || active != other.active || eligible != other.eligible
+        || hdr10 != other.hdr10 || hlg != other.hlg || dolbyVision != other.dolbyVision
+        || displayEpoch != other.displayEpoch
+        || changed(edrHeadroom, other.edrHeadroom)
+        || changed(potentialHeadroom, other.potentialHeadroom)
     }
 
     var event: [String: Any] {
-      [
-        "edrHeadroom": edrHeadroom, "potentialHeadroom": potentialHeadroom,
-        "screenName": screenName,
-      ]
+      var values: [String: Any] = ["screenName": screenName]
+      if let edrHeadroom { values["edrHeadroom"] = edrHeadroom }
+      if let potentialHeadroom { values["potentialHeadroom"] = potentialHeadroom }
+      if let screenID { values["screenId"] = screenID }
+      if let osVersion { values["osVersion"] = osVersion }
+      if let active { values["active"] = active }
+      if let eligible { values["avPlayerEligible"] = eligible }
+      if let hdr10 { values["hdr10"] = hdr10 }
+      if let hlg { values["hlg"] = hlg }
+      if let dolbyVision { values["dolbyVision"] = dolbyVision }
+      if let revision { values["revision"] = revision }
+      if let displayEpoch { values["displayEpoch"] = displayEpoch }
+      return values
     }
   }
 
@@ -99,8 +131,23 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
   var observers: [NSObjectProtocol] = []
 
   #if os(iOS)
+    weak var lastScreen: UIScreen?
+    var screenGeneration = 0
+    /// Bumped only when the old display and frame evidence is invalidated.
+    var displayEpoch = 0
+    /// Lifecycle state from notifications; nil before the first notification.
+    var trackedApplicationActive: Bool?
+    var lastTrackedDisplayActive: Bool?
+    var pendingNewScreenGeneration = false
+    var displayRefreshScheduled = false
     /// Which handles are suspended while the app is in the background.
     let suspension: BackgroundSuspension
+    /// Serializes background suspension marks with queued foreground
+    /// restores and handle release.
+    let lifecycleLock = NSLock()
+    /// One token per handle with a queued foreground restore. Main writes;
+    /// the mpv queue consumes a token before restoring the handle's output.
+    var pendingRestores: [Int: UUID] = [:]
   #elseif os(macOS)
     /// Flutter's view, where a host view returns keyboard focus it holds.
     /// When unset, `resolveFocusFallback` is asked at each host view's
@@ -120,6 +167,9 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
   private var stopDisplayRefresh: (() -> Void)?
   /// The last info sent, so the timer only sends changes. Main only.
   private var lastDisplayInfo: DisplayInfo?
+  /// Monotonic revision stamped on every display snapshot. Main only.
+  private var displayRevision = 0
+  private var lastObservedDisplayInfo: DisplayInfo?
 
   #if os(iOS)
     init(
@@ -265,6 +315,21 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     // The calls that need no handle, or that only Linux implements.
     switch call.method {
+    #if os(iOS)
+    case "hostReady":
+      guard let args = call.arguments as? [String: Any],
+        let viewId = args["viewId"] as? NSNumber,
+        let view = views.object(forKey: viewId)
+      else {
+        result(false)
+        return
+      }
+      result(view.window != nil && view.bounds.width > 0 && view.bounds.height > 0)
+      return
+    #endif
+    case "displayCapabilities":
+      result(stampedDisplayInfo()?.event)
+      return
     case "eligibility":
       result(Self.eligibilityReply(osSupported: Self.osSupportsSurface))
       return
@@ -319,9 +384,12 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
       let replacedHosts = forgetAttachment(handleValue).filter { $0 !== view }
       let handoffToken = UUID()
       if !replacedHosts.isEmpty { pendingDetach[handoffToken] = replacedHosts }
+      #if os(iOS)
+      view.resetLayerEvidence()
+      #endif
       view.attachedHandle = handleValue
       #if os(iOS)
-        if inBackground { suspension.mark(handleValue) }
+        if inBackground { markSuspended(handleValue) }
       #endif
       updateDisplayRefresh()
       attach(handle, wid: wid, options: options, startVideo: !inBackground) { [weak self] ok in
@@ -351,6 +419,13 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
         }
       }
 
+    #if os(iOS)
+    case "hasPresentedFrame":
+      result(attachedViews.contains { $0.attachedHandle == handleValue && $0.hasPresentedFrame })
+    case "outputEvidence":
+      let view = attachedViews.first { $0.attachedHandle == handleValue }
+      result(view?.layerEvidence)
+    #endif
     case "awaitVideoOutput":
       if isSuspended(handleValue) || isInBackgroundNow() {
         log("video output check skipped while backgrounded")
@@ -492,7 +567,7 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
   @discardableResult
   func set(_ handle: OpaquePointer, _ name: String, _ value: String) -> Bool {
     let code = api.setOption(handle, name, value)
-    if code != 0 { log("set \(name)=\(value) failed: \(code)") }
+    if code != 0 { log("set \(name) failed: \(code)") }
     return code == 0
   }
 
@@ -538,6 +613,11 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
       let hosts = self.forgetAttachment(handleValue) + [view].compactMap { $0 }
       self.detach(handle, keepingAlive: hosts) {}
     }
+    #if os(iOS)
+      view.onDisplayContextChanged = { [weak self] in
+        self?.scheduleDisplayRefresh()
+      }
+    #endif
     views.setObject(view, forKey: NSNumber(value: viewId))
   }
 
@@ -555,7 +635,7 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
   @discardableResult
   private func forgetAttachment(_ handleValue: Int) -> [MpvHostView] {
     #if os(iOS)
-      suspension.clear(handleValue)
+      clearSuspension(for: handleValue)
     #endif
     var cleared: [MpvHostView] = []
     for case let view as MpvHostView in views.objectEnumerator()?.allObjects ?? []
@@ -574,30 +654,48 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
     return currentScreenInfo()
   }
 
+  /// Reads the current snapshot and stamps a monotonic revision. Main only.
+  private func stampedDisplayInfo() -> DisplayInfo? {
+    guard var info = currentDisplayInfo() else { return nil }
+    if lastObservedDisplayInfo == nil || info != lastObservedDisplayInfo! {
+      if lastObservedDisplayInfo != nil { displayRevision += 1 } else {
+        displayRevision = max(displayRevision, 1)
+      }
+      lastObservedDisplayInfo = info
+    }
+    info.revision = displayRevision
+    return info
+  }
+
   /// Sends the current info. `onlyIfChanged` is the timer's path: it stays
   /// quiet unless the screen or a headroom moved past the tolerance.
   func reportDisplay(onlyIfChanged: Bool = false) {
-    guard let sink = displaySink, let info = currentDisplayInfo() else { return }
+    guard let sink = displaySink, let info = stampedDisplayInfo() else { return }
     if onlyIfChanged, let last = lastDisplayInfo, !info.differs(from: last) { return }
     lastDisplayInfo = info
     sink(info.event)
   }
 
-  /// Runs the refresh timer while any host view holds an attachment.
-  private func updateDisplayRefresh() {
-    let attached = !attachedViews.isEmpty
-    if attached, stopDisplayRefresh == nil {
+  /// Keep the refresh timer for layer commits and foreground display listeners.
+  func updateDisplayRefresh() {
+    var refresh = !attachedViews.isEmpty
+    #if os(iOS)
+      refresh = isApplicationActive() && (refresh || displaySink != nil)
+    #endif
+    if refresh, stopDisplayRefresh == nil {
       stopDisplayRefresh = scheduleTimer(Self.displayRefreshInterval) { [weak self] in
         guard let self else { return }
-        // An attached view Flutter freed without it leaving a window
-        // (views is weak) stops the timer here instead of at a detach.
+        // Re-evaluate weak views and foreground state before committing.
         self.updateDisplayRefresh()
         guard self.stopDisplayRefresh != nil else { return }
+        #if os(iOS)
+          self.restoreSuspendedVideoIfReady(reason: "前台定时重评")
+        #endif
         // Before the report, so a headroom the commit raises is read next tick.
         for view in self.attachedViews { view.commitEdrState() }
         self.reportDisplay(onlyIfChanged: true)
       }
-    } else if !attached, let stop = stopDisplayRefresh {
+    } else if !refresh, let stop = stopDisplayRefresh {
       stop()
       stopDisplayRefresh = nil
     }
@@ -607,12 +705,14 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
     -> FlutterError?
   {
     displaySink = events
+    updateDisplayRefresh()
     reportDisplay()
     return nil
   }
 
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
     displaySink = nil
+    updateDisplayRefresh()
     lastDisplayInfo = nil
     return nil
   }

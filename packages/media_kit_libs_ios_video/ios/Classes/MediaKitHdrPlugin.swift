@@ -18,14 +18,23 @@
 public final class MediaKitHdrPlugin: NSObject, FlutterPlugin {
   /// The surface plugin this registration created.
   let surface: MpvSurfacePlugin
+  /// The independent AVPlayerLayer path (iOS only, never bound to mpv).
+  let system: AnyObject?
 
-  init(surface: MpvSurfacePlugin) {
+  init(surface: MpvSurfacePlugin, system: AnyObject?) {
     self.surface = surface
+    self.system = system
     super.init()
   }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
-    let plugin = MediaKitHdrPlugin(surface: MpvSurfacePlugin.register(with: registrar))
+    #if os(iOS)
+      let system: AnyObject? = AVPlayerPlugin.register(with: registrar)
+    #else
+      let system: AnyObject? = nil
+    #endif
+    let plugin = MediaKitHdrPlugin(
+      surface: MpvSurfacePlugin.register(with: registrar), system: system)
     registrar.publish(plugin)
   }
 }

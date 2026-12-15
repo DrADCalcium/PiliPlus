@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:flutter/rendering.dart' show RendererBinding, MatrixUtils;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';

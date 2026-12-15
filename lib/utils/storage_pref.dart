@@ -28,6 +28,7 @@ import 'package:PiliPlus/models/user/danmaku_rule.dart';
 import 'package:PiliPlus/models/user/info.dart';
 import 'package:PiliPlus/pages/setting/pages/fullscreen_sc.dart'
     show kFullScreenSCWidth;
+import 'package:PiliPlus/plugin/pl_player/hdr/dynamic_range_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_progress_behavior.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
@@ -230,6 +231,12 @@ abstract final class Pref {
   static int get defaultVideoQa => _setting.get(
     SettingBoxKey.defaultVideoQa,
     defaultValue: VideoQuality.super8k.code,
+  );
+
+  /// 视频动态范围策略。只读取用户明确保存的策略，未知或旧值回退到自动，
+  /// 不会把临时播放结果写回设置。
+  static DynamicRangeMode get dynamicRangeMode => DynamicRangeMode.fromStorage(
+    _setting.get(SettingBoxKey.dynamicRangeMode),
   );
 
   static int get defaultVideoQaCellular => _setting.get(

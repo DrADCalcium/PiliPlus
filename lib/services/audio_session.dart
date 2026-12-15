@@ -56,8 +56,10 @@ class AudioSessionHandler {
         case .pause:
           if (_shouldResume) {
             _shouldResume = false;
-            videoPlayerServiceHandler?.onPlay?.call() ??
-                PlPlayerController.instance?.play();
+            final resumed = videoPlayerServiceHandler?.onPlay?.call();
+            if (resumed == null) {
+              PlPlayerController.instance?.resumeAfterInterruption();
+            }
           }
         case .unknown:
       }
