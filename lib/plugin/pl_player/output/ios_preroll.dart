@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:media_kit/media_kit.dart';
 
 final class _PrerollFailure implements Exception {
@@ -12,7 +11,7 @@ final class _PrerollFailure implements Exception {
 /// 在外部确认轨道和视频输出就绪后，以静音暂停为起点推进 iOS 预播放。
 ///
 /// 只通过 [NativePlayer.setProperty]/[NativePlayer.getProperty] 读写
-/// pause/mute/time-pos/estimated-frame-number，不调用 play()/pause()，
+/// pause/mute/time-pos，不调用 play()/pause()，
 /// 不修改音量；[finish] 成功后由外部决定正常起播。
 final class IosPreroll {
   IosPreroll(
@@ -38,15 +37,9 @@ final class IosPreroll {
   bool _started = false;
   bool? _wasMuted;
   Future<void>? _finishFuture;
-  final List<String> _notes = <String>[];
 
   /// begin 已成功开始推进且尚未调用 finish。
   bool get started => _started;
-
-  /// 只包含白名单数值采样与固定状态文案的短报告。
-  String get report => DiagnosticsSanitizer.sanitize(
-    _notes.isEmpty ? '尚无采样' : _notes.join('\n'),
-  );
 
   void _ensureCurrent() {
     if (_player.disposed) {
@@ -110,13 +103,6 @@ final class IosPreroll {
     return lower == 'yes' || lower == 'no' ? lower : '未知';
   }
 
-  static String _frame(String value) {
-    final text = value.trim();
-    if (text.length > 18 || !RegExp(r'^\d+$').hasMatch(text)) return '未知';
-    final frame = int.tryParse(text);
-    return frame == null ? '未知' : '$frame';
-  }
-
   static double? _parseTimePos(String value) {
     final text = value.trim();
     if (text.length > 20 || !RegExp(r'^\d+(?:\.\d+)?$').hasMatch(text)) {
@@ -127,24 +113,13 @@ final class IosPreroll {
     return number;
   }
 
-  double? _sample(String label) {
-    String optional(String key) {
-      _ensureCurrent();
-      try {
-        return _player.getProperty(key);
-      } on Object {
-        return '';
-      }
+  double? _samplePosition() {
+    _ensureCurrent();
+    try {
+      return _parseTimePos(_player.getProperty('time-pos'));
+    } on Object {
+      return null;
     }
-
-    final pause = _flag(optional('pause'));
-    final position = _parseTimePos(optional('time-pos'));
-    final timePos = position?.toStringAsFixed(3) ?? '未知';
-    final frame = _frame(optional('estimated-frame-number'));
-    _notes.add(
-      '$label pause=$pause time-pos=$timePos estimated-frame-number=$frame',
-    );
-    return position;
   }
 
   bool _canSkipSeek() {
@@ -155,7 +130,7 @@ final class IosPreroll {
     final target = start.inMicroseconds / Duration.microsecondsPerSecond;
     bool near(double a, double b) => (a - b).abs() <= _positionToleranceSeconds;
     // 暂停命令生效前可能还有最后一帧推进，尤其是独立定时器先触发时。
-    final paused = _sample('暂停后');
+    final paused = _samplePosition();
     return paused != null &&
         near(begin, stop) &&
         near(begin, target) &&
@@ -197,7 +172,7 @@ final class IosPreroll {
         throw const _PrerollFailure('无法确认静音，未开始播放');
       }
 
-      _startTimePos = _sample('开始前');
+      _startTimePos = _samplePosition();
 
       _write('pause', 'no', '无法开始播放');
       if (_flag(_read('pause', '无法确认暂停状态')) != 'no') {
@@ -210,7 +185,7 @@ final class IosPreroll {
         if (!_started || !_isUsable()) return;
         _deadlineReached = true;
         try {
-          _stopTimePos = _sample('达到时限');
+          _stopTimePos = _samplePosition();
         } on _PrerollFailure {
           // The player was replaced during the sample.
         } finally {
@@ -219,12 +194,12 @@ final class IosPreroll {
       });
     } on _PrerollFailure catch (error) {
       _forcePauseAndMute();
-      _notes.add('失败：${error.message}');
+
       throw StateError(error.message);
     } on Object {
       _forcePauseAndMute();
       const message = '开始预播放失败，已保持静音暂停';
-      _notes.add('失败：$message');
+
       throw StateError(message);
     }
   }
@@ -239,34 +214,27 @@ final class IosPreroll {
     _started = false;
     _deadline?.cancel();
     try {
-      if (!_deadlineReached) _stopTimePos = _sample('停止推进前');
+      if (!_deadlineReached) _stopTimePos = _samplePosition();
       _write('pause', 'yes', '无法强制暂停');
       if (_flag(_read('pause', '无法确认暂停状态')) != 'yes') {
         throw const _PrerollFailure('无法确认暂停状态，保持静音暂停');
       }
 
-      if (!restore) {
-        _notes.add('保持静音暂停');
-        return;
-      }
+      if (!restore) return;
 
       final wasMuted = _wasMuted;
       if (wasMuted == null) {
         throw const _PrerollFailure('缺少原始静音状态，保持静音暂停');
       }
 
-      if (!live) {
-        if (_canSkipSeek()) {
-          _notes.add('跳过定位：预播放前后均在目标位置 50 毫秒内');
-        } else {
-          _ensureCurrent();
-          try {
-            await _player.seek(start).timeout(const Duration(seconds: 2));
-          } on Object {
-            throw const _PrerollFailure('定位原起点失败，保持静音暂停');
-          }
-          _ensureCurrent();
+      if (!live && !_canSkipSeek()) {
+        _ensureCurrent();
+        try {
+          await _player.seek(start).timeout(const Duration(seconds: 2));
+        } on Object {
+          throw const _PrerollFailure('定位原起点失败，保持静音暂停');
         }
+        _ensureCurrent();
       }
 
       if (_flag(_read('pause', '无法确认定位后的暂停状态')) != 'yes') {
@@ -277,15 +245,14 @@ final class IosPreroll {
       if (_flag(_read('mute', '无法确认静音状态')) != targetMute) {
         throw const _PrerollFailure('无法确认原静音状态，保持静音暂停');
       }
-      _notes.add('已恢复原静音状态');
     } on _PrerollFailure catch (error) {
       _forcePauseAndMute();
-      _notes.add('失败：${error.message}');
+
       throw StateError(error.message);
     } on Object {
       _forcePauseAndMute();
       const message = '结束预播放失败，保持静音暂停';
-      _notes.add('失败：$message');
+
       throw StateError(message);
     }
   }

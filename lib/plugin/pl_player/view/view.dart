@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:PiliPlus/common/assets.dart';
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/cropped_image.dart';
@@ -55,11 +54,11 @@ import 'package:PiliPlus/plugin/pl_player/widgets/common_btn.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/forward_seek.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/mpv_convert_webp.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/play_pause_btn.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
-import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
@@ -175,12 +174,14 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   bool _windowsPanning = false;
   Offset? _windowsPanLast;
   double? _windowsZoomGestureStart;
-  bool _windowsGeometrySyncScheduled = false;
-  Timer? _windowsGeometryRetry;
-  int _windowsGeometryRetries = 0;
+  bool _nativeGeometrySyncScheduled = false;
+  Timer? _nativeGeometryRetry;
+  int _nativeGeometryRetries = 0;
 
   WindowsGeometryStore get _windowsGeometry =>
       plPlayerController.windowsGeometry;
+  WindowsGeometryStore get _iosGeometry => plPlayerController.iosGeometry;
+  double? _iosZoomGestureStart;
 
   bool _pauseDueToPauseUponEnteringBackgroundMode = false;
 
@@ -309,6 +310,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       _windowsGeometry.addListener(_onWindowsGeometryChanged);
       _onWindowsGeometryChanged();
     }
+    if (videoController is IosVideoOutput) {
+      _iosGeometry.addListener(_onIosGeometryChanged);
+      _onIosGeometryChanged();
+    }
 
     if (PlatformUtils.isMobile) {
       Future.microtask(() {
@@ -435,13 +440,16 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     _endLevelDrag(cancel: true);
     _brightnessTimer?.cancel();
     _brightnessListener?.cancel();
-    _windowsGeometryRetry?.cancel();
+    _nativeGeometryRetry?.cancel();
     _resetSubPaddingIfNeeded();
     _controlsListener?.cancel();
     _animationController.dispose();
     _transformationController.dispose();
     if (videoController is WindowsOutput) {
       _windowsGeometry.removeListener(_onWindowsGeometryChanged);
+    }
+    if (videoController is IosVideoOutput) {
+      _iosGeometry.removeListener(_onIosGeometryChanged);
     }
     _removeDmAction();
     if (PlatformUtils.isMobile) {
@@ -689,28 +697,26 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             initialValue: fit,
             color: Colors.black.withValues(alpha: 0.8),
             itemBuilder: (context) {
-              return VideoFitType.values
-                  .map(
-                    (boxFit) {
-                      final supported = bounds.supportsFit(boxFit);
-                      return PopupMenuItem<VideoFitType>(
-                        height: 35,
-                        padding: const EdgeInsets.only(left: 30),
-                        value: boxFit,
-                        onTap: () => plPlayerController.toggleVideoFit(boxFit),
-                        child: Text(
-                          supported ? boxFit.desc : '${boxFit.desc}（不支持）',
-                          style: TextStyle(
-                            color: supported
-                                ? Colors.white
-                                : const Color(0x80FFFFFF),
-                            fontSize: 13,
-                          ),
-                        ),
-                      );
-                    },
-                  )
-                  .toList();
+              return VideoFitType.values.map(
+                (boxFit) {
+                  final supported = bounds.supportsFit(boxFit);
+                  return PopupMenuItem<VideoFitType>(
+                    height: 35,
+                    padding: const EdgeInsets.only(left: 30),
+                    value: boxFit,
+                    onTap: () => plPlayerController.toggleVideoFit(boxFit),
+                    child: Text(
+                      supported ? boxFit.desc : '${boxFit.desc}（不支持）',
+                      style: TextStyle(
+                        color: supported
+                            ? Colors.white
+                            : const Color(0x80FFFFFF),
+                        fontSize: 13,
+                      ),
+                    ),
+                  );
+                },
+              ).toList();
             },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1421,6 +1427,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   void _onPointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
     if (plPlayerController.controlsLock.value) return;
+    if (videoController is IosVideoOutput &&
+        (event.scale != 1 || !_iosGeometry.value.isDefault)) {
+      if (_gestureType == .horizontal) _onHorizontalDragEnd();
+      _gestureType = null;
+      return;
+    }
     if (event.scale != 1.0 &&
         !plPlayerController.backendBounds.supportsZoomPan) {
       _notifyZoomBlocked();
@@ -1493,7 +1505,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       valueListenable: output.ready,
       builder: (context, _, _) => LayoutBuilder(
         builder: (context, constraints) {
-          _scheduleWindowsGeometrySync(output, constraints.biggest);
+          _scheduleNativeGeometrySync(
+            output,
+            _windowsGeometry,
+            constraints.biggest,
+            () => output.ready.value,
+          );
           return Listener(
             behavior: HitTestBehavior.opaque,
             onPointerSignal: _onWindowsPointerSignal,
@@ -1513,39 +1530,48 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     );
   }
 
-  void _scheduleWindowsGeometrySync(WindowsOutput output, Size viewport) {
-    if (_windowsGeometrySyncScheduled) return;
-    _windowsGeometrySyncScheduled = true;
+  void _scheduleNativeGeometrySync(
+    Object output,
+    WindowsGeometryStore geometry,
+    Size viewport,
+    bool Function() ready,
+  ) {
+    if (_nativeGeometrySyncScheduled) return;
+    _nativeGeometrySyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _windowsGeometrySyncScheduled = false;
-      if (mounted) _syncWindowsGeometry(output, viewport);
+      _nativeGeometrySyncScheduled = false;
+      if (mounted) _syncNativeGeometry(output, geometry, viewport, ready);
     });
   }
 
-  void _syncWindowsGeometry(WindowsOutput output, Size viewport) {
+  void _syncNativeGeometry(
+    Object output,
+    WindowsGeometryStore geometry,
+    Size viewport,
+    bool Function() ready,
+  ) {
     final player = plPlayerController.videoPlayerController;
+    bool currentAndReady() =>
+        mounted &&
+        identical(plPlayerController.videoController, output) &&
+        ready();
     if (player == null ||
-        !identical(plPlayerController.videoController, output) ||
-        !output.ready.value) {
+        !viewport.isFinite ||
+        viewport.isEmpty ||
+        !currentAndReady()) {
       return;
     }
-    _windowsGeometry
-      ..bind(
-        player,
-        ready: () =>
-            mounted &&
-            output.ready.value &&
-            identical(plPlayerController.videoController, output),
-      )
+    geometry
+      ..bind(player, ready: currentAndReady)
       ..updateViewport(viewport);
-    final info = _windowsGeometry.refreshVideoInfo();
-    _windowsGeometryRetry?.cancel();
+    final info = geometry.refreshVideoInfo();
+    _nativeGeometryRetry?.cancel();
     if (info != null) {
-      _windowsGeometryRetries = 0;
-    } else if (mounted && _windowsGeometryRetries < 20) {
-      _windowsGeometryRetries++;
-      _windowsGeometryRetry = Timer(const Duration(milliseconds: 250), () {
-        if (mounted) _syncWindowsGeometry(output, viewport);
+      _nativeGeometryRetries = 0;
+    } else if (mounted && _nativeGeometryRetries < 20) {
+      _nativeGeometryRetries++;
+      _nativeGeometryRetry = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) _syncNativeGeometry(output, geometry, viewport, ready);
       });
     }
   }
@@ -1553,6 +1579,45 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   void _onWindowsGeometryChanged() {
     if (!mounted || !plPlayerController.nativeHdr) return;
     showRestoreScaleBtn.value = !_windowsGeometry.value.isDefault;
+  }
+
+  void _onIosGeometryChanged() {
+    if (mounted) showRestoreScaleBtn.value = !_iosGeometry.value.isDefault;
+  }
+
+  bool get _iosGestureReady {
+    final output = videoController;
+    return output is IosVideoOutput &&
+        !plPlayerController.controlsLock.value &&
+        plPlayerController.isIosGeometryReady(output);
+  }
+
+  void _onIosMultiTouchStart(ScaleStartDetails _) {
+    _iosZoomGestureStart = _iosGestureReady ? _iosGeometry.value.zoom : null;
+  }
+
+  void _onIosMultiTouchUpdate(ScaleUpdateDetails details) {
+    final start = _iosZoomGestureStart;
+    if (start == null || !_iosGestureReady || details.pointerCount < 2) return;
+    final flipX = plPlayerController.flipX.value;
+    final flipY = plPlayerController.flipY.value;
+    final previous = details.localFocalPoint - details.focalPointDelta;
+    final delta = details.focalPointDelta;
+    _iosGeometry
+      ..zoomAt(
+        start * details.scale,
+        focal: Offset(
+          flipX ? maxWidth - previous.dx : previous.dx,
+          flipY ? maxHeight - previous.dy : previous.dy,
+        ),
+      )
+      ..panBy(
+        Offset(flipX ? -delta.dx : delta.dx, flipY ? -delta.dy : delta.dy),
+      );
+  }
+
+  void _onIosMultiTouchEnd(ScaleEndDetails _) {
+    _iosZoomGestureStart = null;
   }
 
   void _onWindowsPointerDown(PointerDownEvent event) {
@@ -2030,6 +2095,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                           _windowsGeometry.reset();
                           return;
                         }
+                        if (videoController is IosVideoOutput) {
+                          _iosGeometry.reset();
+                          return;
+                        }
                         final animController = AnimationController(
                           vsync: this,
                           duration: const Duration(milliseconds: 255),
@@ -2236,58 +2305,15 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         ],
 
         Obx(() {
+          final buffering = plPlayerController.isBuffering.value;
           if (plPlayerController.dataStatus.loading ||
-              (plPlayerController.isBuffering.value &&
-                  plPlayerController.playerStatus.isPlaying)) {
-            return Center(
-              child: GestureDetector(
-                onTap: plPlayerController.refreshPlayer,
-                child: Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: [Colors.black26, Colors.transparent],
-                    ),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Image.asset(
-                        Assets.buffering,
-                        height: 25,
-                        cacheHeight: 25.cacheSize(context),
-                        semanticLabel: "加载中",
-                        color: Colors.white,
-                      ),
-                      if (plPlayerController.isBuffering.value)
-                        Obx(() {
-                          final buffered = plPlayerController.buffered.value;
-                          if (buffered == 0) {
-                            return const Text(
-                              '加载中...',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                              ),
-                            );
-                          }
-                          return Text(
-                            DurationUtils.formatDuration(buffered),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                            ),
-                          );
-                        }),
-                    ],
-                  ),
-                ),
-              ),
+              (buffering && plPlayerController.playerStatus.isPlaying)) {
+            return PlayerBuffering(
+              buffered: buffering ? plPlayerController.buffered.value : null,
+              onTap: plPlayerController.refreshPlayer,
             );
-          } else {
-            return const SizedBox.shrink();
           }
+          return const SizedBox.shrink();
         }),
 
         /// 点击 快进/快退
@@ -2368,7 +2394,16 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   Widget get _videoWidget {
     final texture = videoController;
-    final native = texture == null || texture is IosVideoOutput;
+    final iosNative = texture is IosVideoOutput;
+    final native = texture == null || iosNative;
+    if (texture is IosVideoOutput) {
+      _scheduleNativeGeometrySync(
+        texture,
+        _iosGeometry,
+        Size(maxWidth, maxHeight),
+        () => plPlayerController.isIosGeometryReady(texture),
+      );
+    }
     return Container(
       clipBehavior: .none,
       width: maxWidth,
@@ -2378,53 +2413,58 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         () {
           final bounds = plPlayerController.backendBounds;
           return MouseInteractiveViewer(
-          scaleEnabled:
-              !plPlayerController.controlsLock.value && bounds.supportsZoomPan,
-          pointerSignalFallback: plPlayerController.enableScrollVolume
-              ? _onPointerSignal
-              : null,
-          onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
-          onPointerPanZoomEnd: _onPointerPanZoomEnd,
-          onPointerDown: _onPointerDown,
-          onPointerUp: _onPointerUp,
-          onPointerCancel: _onPointerCancel,
-          onPanStart: _onPanStart,
-          onPanUpdate: _onPanUpdate,
-          onPanEnd: _onPanEnd,
-          onScaleUpdate: _onScaleUpdate,
-          scaleGestureRecognizer: _scaleGestureRecognizer,
-          panEnabled: false,
-          minScale: plPlayerController.enableShrinkVideoSize ? 0.75 : 1,
-          maxScale: 2.0,
-          boundaryMargin: plPlayerController.enableShrinkVideoSize
-              ? const .all(double.infinity)
-              : .zero,
-          panAxis: .aligned,
-          transformationController: _transformationController,
-          childKey: _videoKey,
-          child: RepaintBoundary(
-            key: _videoKey,
-            child: native
-                ? const ColoredBox(color: Colors.transparent)
-                : Obx(
-                    () {
-                      final videoFit = plPlayerController.videoFit.value;
-                      return Transform.flip(
-                        flipX: plPlayerController.flipX.value,
-                        flipY: plPlayerController.flipY.value,
-                        child: FittedBox(
-                          fit: videoFit.boxFit,
-                          alignment: widget.alignment,
-                          child: SimpleVideo(
-                            controller: texture,
-                            fill: widget.fill,
-                            aspectRatio: videoFit.aspectRatio,
+            scaleEnabled:
+                !iosNative &&
+                !plPlayerController.controlsLock.value &&
+                bounds.supportsZoomPan,
+            pointerSignalFallback: plPlayerController.enableScrollVolume
+                ? _onPointerSignal
+                : null,
+            onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
+            onPointerPanZoomEnd: _onPointerPanZoomEnd,
+            onPointerDown: _onPointerDown,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerCancel,
+            onMultiTouchStart: iosNative ? _onIosMultiTouchStart : null,
+            onMultiTouchUpdate: iosNative ? _onIosMultiTouchUpdate : null,
+            onMultiTouchEnd: iosNative ? _onIosMultiTouchEnd : null,
+            onPanStart: _onPanStart,
+            onPanUpdate: _onPanUpdate,
+            onPanEnd: _onPanEnd,
+            onScaleUpdate: _onScaleUpdate,
+            scaleGestureRecognizer: _scaleGestureRecognizer,
+            panEnabled: false,
+            minScale: plPlayerController.enableShrinkVideoSize ? 0.75 : 1,
+            maxScale: 2.0,
+            boundaryMargin: plPlayerController.enableShrinkVideoSize
+                ? const .all(double.infinity)
+                : .zero,
+            panAxis: .aligned,
+            transformationController: _transformationController,
+            childKey: _videoKey,
+            child: RepaintBoundary(
+              key: _videoKey,
+              child: native
+                  ? const ColoredBox(color: Colors.transparent)
+                  : Obx(
+                      () {
+                        final videoFit = plPlayerController.videoFit.value;
+                        return Transform.flip(
+                          flipX: plPlayerController.flipX.value,
+                          flipY: plPlayerController.flipY.value,
+                          child: FittedBox(
+                            fit: videoFit.boxFit,
+                            alignment: widget.alignment,
+                            child: SimpleVideo(
+                              controller: texture,
+                              fill: widget.fill,
+                              aspectRatio: videoFit.aspectRatio,
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
+                        );
+                      },
+                    ),
+            ),
           );
         },
       ),

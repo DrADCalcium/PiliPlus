@@ -424,9 +424,7 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
       result(attachedViews.contains { $0.attachedHandle == handleValue && $0.hasPresentedFrame })
     case "outputEvidence":
       let view = attachedViews.first { $0.attachedHandle == handleValue }
-      let systemMapping = (args["systemMapping"] as? Bool) ?? false
-      view?.commitEdrState(
-        systemMapping: systemMapping, metadataPeak: args["metadataPeak"] as? Double)
+      view?.commitEdrState(metadataPeak: args["metadataPeak"] as? Double)
       result(view?.layerEvidence)
     #endif
     case "awaitVideoOutput":

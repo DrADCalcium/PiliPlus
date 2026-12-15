@@ -1,8 +1,18 @@
+import 'package:PiliPlus/common/assets.dart';
 import 'package:PiliPlus/pages/video/widgets/ios_video_mask.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  void expectBufferingImage(WidgetTester tester) {
+    final image = tester.widget<Image>(find.byType(Image));
+    expect(image.height, 25);
+    expect(image.color, Colors.white);
+    expect(image.semanticLabel, '加载中');
+    final provider = (image.image as ResizeImage).imageProvider as AssetImage;
+    expect(provider.assetName, Assets.buffering);
+  }
+
   testWidgets('EDR 遮罩仅在边角留一个近黑合成区域', (tester) async {
     await tester.pumpWidget(
       const Directionality(
@@ -29,7 +39,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expectBufferingImage(tester);
+    expect(find.text('加载中...'), findsNothing);
   });
 
   testWidgets('探测模式仅在四周留一个物理像素的近黑边框', (tester) async {
@@ -38,7 +49,7 @@ void main() {
         textDirection: TextDirection.ltr,
         child: MediaQuery(
           data: MediaQueryData(devicePixelRatio: 2),
-          child: IosVideoMask(probe: true),
+          child: IosVideoMask(probe: true, buffered: 0),
         ),
       ),
     );
@@ -57,7 +68,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expectBufferingImage(tester);
+    expect(find.text('加载中...'), findsOneWidget);
   });
 
   testWidgets('探测模式在 1 倍像素密度时边框为一个逻辑像素', (tester) async {
@@ -66,7 +78,7 @@ void main() {
     await tester.pumpWidget(
       const Directionality(
         textDirection: TextDirection.ltr,
-        child: IosVideoMask(probe: true),
+        child: IosVideoMask(probe: true, buffered: 65),
       ),
     );
     final rect = tester.getRect(find.byType(IosVideoMask));
@@ -78,6 +90,7 @@ void main() {
       tester.getRect(black),
       Rect.fromLTWH(1, 1, rect.width - 2, rect.height - 2),
     );
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expectBufferingImage(tester);
+    expect(find.text('01:05'), findsOneWidget);
   });
 }

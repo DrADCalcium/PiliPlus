@@ -4140,15 +4140,7 @@ class VideoDetailController extends GetxController
     unawaited(plPlayerController.stopHdrOutput());
     final text = _cleanIosReportText(reason) ?? '没有可用的播放候选';
     final detail = ctx.report.lastFailedAttempt?.detail;
-    final diagnostic = DiagnosticsSanitizer.sanitize([
-      '请求档位 ${ctx.requested} · 打开耗时 ${ctx.report.openDurationMs} ms',
-      for (final attempt in ctx.report.failedAttempts) attempt.exportText,
-      ?ctx.report.lastOutputEvidence,
-      text,
-    ].join('\n'));
-    unawaited(
-      LoggerUtils.recordPlaybackFailure(diagnostic, group: ctx.report),
-    );
+    unawaited(LoggerUtils.recordPlaybackFailure(ctx.report, terminal: text));
     bool stillCurrent() =>
         !isClosed &&
         identical(ctx, _iosRecoveryContext) &&
@@ -4180,7 +4172,9 @@ class VideoDetailController extends GetxController
           ),
           actions: [
             TextButton(
-              onPressed: () => Utils.copyText(diagnostic),
+              onPressed: () => Utils.copyText(
+                LoggerUtils.playbackDiagnostic(ctx.report, terminal: text),
+              ),
               child: const Text('复制诊断信息'),
             ),
             TextButton(

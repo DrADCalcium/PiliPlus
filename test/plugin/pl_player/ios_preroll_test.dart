@@ -241,12 +241,11 @@ void main() {
     final preroll = build(player);
     await preroll.begin();
     await preroll.finish(restore: true);
-    expect(preroll.report, contains('estimated-frame-number=未知'));
     expect(player.fields['pause'], 'yes');
     expect(player.fields['mute'], 'no');
   });
 
-  test('非零起点未推进时跳过定位并记录原因', () async {
+  test('非零起点未推进时跳过定位', () async {
     final player = _Player()..fields['time-pos'] = '44.200';
     const target = Duration(milliseconds: 44200);
     final preroll = build(player, startPosition: target);
@@ -255,7 +254,6 @@ void main() {
     await preroll.finish(restore: true);
     expect(player.seeks, isEmpty);
     expect(player.ops.where((op) => op.startsWith('seek:')), isEmpty);
-    expect(preroll.report, contains('跳过定位'));
     expect(player.fields['pause'], 'yes');
     expect(player.fields['mute'], 'no');
   });
@@ -268,7 +266,6 @@ void main() {
     player.fields['time-pos'] = '47.333';
     await preroll.finish(restore: true);
     expect(player.seeks, [target]);
-    expect(preroll.report, isNot(contains('跳过定位')));
     expect(player.fields['pause'], 'yes');
     expect(player.fields['mute'], 'no');
   });
@@ -280,7 +277,6 @@ void main() {
     await preroll.begin();
     await preroll.finish(restore: true);
     expect(player.seeks, [target]);
-    expect(preroll.report, isNot(contains('跳过定位')));
     expect(player.fields['pause'], 'yes');
     expect(player.fields['mute'], 'no');
   });
@@ -291,7 +287,6 @@ void main() {
     await preroll.begin();
     await preroll.finish(restore: true);
     expect(player.seeks, [start]);
-    expect(preroll.report, isNot(contains('跳过定位')));
     expect(player.fields['pause'], 'yes');
     expect(player.fields['mute'], 'no');
   });
@@ -324,8 +319,6 @@ void main() {
     await preroll.finish(restore: true);
     expect(player.seeks, isEmpty);
     expect(player.ops.where((op) => op == 'pause=no'), hasLength(1));
-    expect(preroll.report, contains('达到时限'));
-    expect(preroll.report, contains('跳过定位'));
     expect(player.fields['pause'], 'yes');
     expect(player.fields['mute'], 'no');
   });

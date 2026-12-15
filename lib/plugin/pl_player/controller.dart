@@ -1279,6 +1279,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   IosVideoMount? _iosMount;
   bool get hasIosMount => _iosMount != null;
+  bool isIosGeometryReady(IosVideoOutput output) {
+    final mount = _iosMount;
+    return identical(output, _videoController) &&
+        mount != null &&
+        mount.session == _session &&
+        mount.presented;
+  }
+
   IosVideoMount? mountFor(Object owner) {
     final mount = _iosMount;
     return mount != null && identical(mount.owner, owner) ? mount : null;
@@ -1346,6 +1354,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _completedHeartBeatSent = false;
   final outputEpoch = 0.obs;
   late final windowsGeometry = WindowsGeometryStore();
+  late final iosGeometry = WindowsGeometryStore.zoomPanOnly(
+    allowShrink: enableShrinkVideoSize,
+  );
   bool get nativeHdr =>
       _videoController is WindowsOutput || _iosMount != null || _system != null;
 
@@ -1510,27 +1521,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (playerStatus.isPlaying) return true;
     // Auto-play was requested but the first playing event has not arrived yet.
     return !_playbackStarted && _autoPlay;
-  }
-
-  String _iosPrerollReport(IosVideoMount? mount) {
-    final raw = (mount?.prerollReport ?? '').trim();
-    if (raw.isEmpty) return '';
-    return DiagnosticsSanitizer.sanitize(raw).trim();
-  }
-
-  String _iosEdrStageWithPreroll(String stage, IosVideoMount? mount) {
-    final report = _iosPrerollReport(mount);
-    final observation = mount?.observation;
-    final layer = observation?.layer;
-    final colorEvidence = DiagnosticsSanitizer.sanitize(
-      observation?.colorEvidenceText ?? '',
-    ).trim();
-    return [
-      stage,
-      if (layer != null) DiagnosticsSanitizer.sanitize(layer.report).trim(),
-      if (colorEvidence.isNotEmpty) '颜色证据 $colorEvidence',
-      if (report.isNotEmpty) report,
-    ].join('\n');
   }
 
   String _dashFailureReason(DashFailureKind kind, int? statusCode) =>
@@ -1858,24 +1848,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         detail: detail.isEmpty ? null : detail,
       ),
     );
-    final mount = _iosMount;
-    final observation = mount?.observation;
-    final prerollReport = _iosPrerollReport(mount);
-    if (Platform.isIOS && observation != null) {
-      final evidence = [
-        DiagnosticsSanitizer.sanitize(observation.report),
-        if (prerollReport.isNotEmpty) prerollReport,
-      ].join('\n');
-      context.lastOutputEvidence = evidence;
-      unawaited(
-        LoggerUtils.recordPlaybackFailure(
-          [
-            if (context.lastFailedAttempt case final failed?) failed.exportText,
-            evidence,
-          ].join('\n'),
-          group: context,
-        ),
+    if (_iosMount?.observation case final observation? when Platform.isIOS) {
+      context.lastOutputEvidence = DiagnosticsSanitizer.sanitize(
+        observation.report,
       );
+      unawaited(LoggerUtils.recordPlaybackFailure(context));
     }
     if (!_reportContextExternal) {
       context.freezeOpenDuration();
@@ -2856,24 +2833,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               reshapingStatus != IosReshapingStatus.notApplicable
           ? ' · 动态重塑 ${reshapingStatus.label}'
           : '';
-      final lines = <String>[];
-      if (layer != null) {
-        final layerReport = DiagnosticsSanitizer.sanitize(layer.report).trim();
-        lines.add('iOS 原生$layerReport$reshaping');
-      } else {
-        lines.add('iOS 原生图层证据未确认$reshaping');
-      }
-      final colorEvidence = DiagnosticsSanitizer.sanitize(
-        observation?.colorEvidenceText ?? '',
-      ).trim();
-      if (colorEvidence.isNotEmpty) {
-        lines.add('iOS 颜色证据 $colorEvidence');
-      }
-      final prerollReport = _iosPrerollReport(iosMount);
-      if (prerollReport.isNotEmpty) {
-        lines.add('iOS 预播放报告 $prerollReport');
-      }
-      layerSummary = lines.join('\n');
+      layerSummary = layer != null
+          ? 'iOS 原生${DiagnosticsSanitizer.sanitize(layer.report)}$reshaping'
+          : 'iOS 原生图层证据未确认$reshaping';
     } else if (windowsOutput != null) {
       layerSummary =
           'Windows D3D11 交换链 · 渲染目标 ${windowsOutput.target ?? '未确认'}';
@@ -3841,7 +3803,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         windowsGeometry.detach();
         await output.close();
       } else {
-        if (output is IosVideoOutput) output.dispose();
+        if (output is IosVideoOutput) {
+          iosGeometry
+            ..detach()
+            ..reset();
+          output.dispose();
+        }
         await player?.dispose();
       }
     }
@@ -4234,7 +4201,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               _iosMount = attemptMount;
               _iosPrerollSession = session;
               _iosPrerollOwner = _playOwner;
-              unawaited(LoggerUtils.recordEdrStage('准备打开 EDR 输出'));
+
               outputEpoch.value++;
               await _createVideoController(
                 dataSource,
@@ -4273,7 +4240,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                   _iosPrerollPageActive &&
                   !_iosAudioInterrupted &&
                   !_iosPrerollPausedByUser;
-              unawaited(LoggerUtils.recordEdrStage('等待轨道和首帧色彩确认'));
+
               try {
                 await mount.waitForFrame(
                   output,
@@ -4292,22 +4259,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 if (rejected && usedVideoToolbox && !softwareRetried) {
                   softwareRetried = true;
                   effectiveHwdec = 'no';
-                  unawaited(
-                    LoggerUtils.recordEdrStage(
-                      'VideoToolbox 位深不足 10 位，尝试 EDR 受控高精度软件解码',
-                    ),
-                  );
-                  final prerollReport = _iosPrerollReport(mount);
-                  unawaited(
-                    LoggerUtils.recordPlaybackFailure(
-                      [
-                        'VideoToolbox 位深不足，重试软件解码',
+                  if (_reportContext case final context?) {
+                    context
+                      ..recordFallback(
+                        .surfaceRejected,
+                        detail: 'VideoToolbox 位深不足，重试 EDR 软件解码',
+                      )
+                      ..lastOutputEvidence = DiagnosticsSanitizer.sanitize(
                         mount.observation.report,
-                        if (prerollReport.isNotEmpty) prerollReport,
-                      ].join('\n'),
-                      group: _reportContext,
-                    ),
-                  );
+                      );
+                    unawaited(LoggerUtils.recordPlaybackFailure(context));
+                  }
                   await _releaseOutput();
                   if (!current()) return;
                   continue;
@@ -4315,11 +4277,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 rethrow;
               }
               if (!current()) return;
-              unawaited(
-                LoggerUtils.recordEdrStage(
-                  _iosEdrStageWithPreroll('首帧色彩确认通过', mount),
-                ),
-              );
               outputEpoch.value++;
               break;
             }

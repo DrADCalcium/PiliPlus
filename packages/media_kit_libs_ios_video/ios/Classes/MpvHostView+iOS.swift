@@ -13,17 +13,7 @@ private final class VideoMetalLayer: CAMetalLayer {
   // Incremented whenever the layer is rebound or leaves the foreground so a
   // late presented callback from the old swapchain cannot confirm a new one.
   private var generation = 0
-  // 当前代次 reset 时的单调时钟，以及首次取得 drawable、首次确认呈现的
-  // 毫秒偏移；受 `lock` 保护，缺证据时保持 nil，reset 时清除。
-  private var resetTime = CACurrentMediaTime()
-  private var firstDrawableMs: Double?
-  private var firstPresentedMs: Double?
-  // 脱敏诊断计数，受 `lock` 保护，`resetPresentation()` 时归零。
-  private var drawableAcquiredCount = 0
-  private var drawableNilCount = 0
-  private var presentedCallbackCount = 0
-  private var droppedCallbackCount = 0
-  private var staleCallbackCount = 0
+  private var drawableAcquired = false
 
   /// 对交换链 drawable 的弱引用，避免诊断记录本身持有或耗尽交换链。
   private final class WeakDrawable {
@@ -40,46 +30,10 @@ private final class VideoMetalLayer: CAMetalLayer {
   private var recentDrawables: [WeakDrawable] = []
 
   private static let maxRecentDrawables = 3
-  private static let maxCount = Int.max - 1
-
-  private static func bump(_ value: Int) -> Int {
-    value < maxCount ? value + 1 : maxCount
-  }
-
-  struct Counters {
-    var drawableAcquired: Int
-    var drawableNil: Int
-    var presentedCallbacks: Int
-    var droppedCallbacks: Int
-    var staleCallbacks: Int
-    var generation: Int
-  }
 
   struct PresentationSample {
     var presented: Bool
-    var drawableLiveCount: Int
-    var positivePresentedTimeCount: Int
-    var presentationSource: String
-    var counters: Counters
-    var firstDrawableMs: Double?
-    var firstPresentedMs: Double?
-  }
-
-  /// 从当前代次 reset 起算的毫秒数；只做数值运算，调用时须持有 `lock`。
-  private static func milliseconds(from start: CFTimeInterval, to end: CFTimeInterval) -> Double {
-    let elapsed = (end - start) * 1000
-    guard elapsed.isFinite, elapsed > 0 else { return 0 }
-    return elapsed
-  }
-
-  private func countersLocked() -> Counters {
-    Counters(
-      drawableAcquired: drawableAcquiredCount,
-      drawableNil: drawableNilCount,
-      presentedCallbacks: presentedCallbackCount,
-      droppedCallbacks: droppedCallbackCount,
-      staleCallbacks: staleCallbackCount,
-      generation: generation)
+    var drawableAcquired: Bool
   }
 
   /// 清理已释放的弱引用并返回当前仍存活的 drawable，调用时须持有 `lock`。
@@ -101,68 +55,33 @@ private final class VideoMetalLayer: CAMetalLayer {
     lock.lock()
     let startGeneration = generation
     let live = liveDrawablesLocked()
-    let liveCount = live.count
-    let needsFirstPresented = firstPresentedMs == nil
     lock.unlock()
 
-    var positiveTimestamps = 0
-    for (drawable, initialTime) in live {
-      // Reusing an object that still reports its old time is not a new frame.
+    let hasNewTimestamp = live.contains { record in
+      let (drawable, initialTime) = record
       let time = drawable.presentedTime
-      if time.isFinite && time > 0 && time > initialTime { positiveTimestamps += 1 }
+      return time.isFinite && time > 0 && time > initialTime
     }
-    let observedAt =
-      positiveTimestamps > 0 && needsFirstPresented ? CACurrentMediaTime() : 0
 
     lock.lock()
     let sameGeneration = generation == startGeneration
-    if sameGeneration && positiveTimestamps > 0 {
+    if sameGeneration && hasNewTimestamp {
       timestampConfirmed = true
-      if firstPresentedMs == nil {
-        firstPresentedMs = Self.milliseconds(from: resetTime, to: observedAt)
-      }
     }
-    let timestampPresented = sameGeneration && timestampConfirmed
-    let counters = countersLocked()
-    let callbackPresented = sameGeneration && presented
-    let currentLiveCount = sameGeneration ? liveCount : liveDrawablesLocked().count
-    let currentFirstDrawableMs = firstDrawableMs
-    let currentFirstPresentedMs = firstPresentedMs
+    let sample = PresentationSample(
+      presented: sameGeneration && (presented || timestampConfirmed),
+      drawableAcquired: drawableAcquired)
     lock.unlock()
-
-    let source: String
-    if callbackPresented {
-      source = "callback"
-    } else if timestampPresented {
-      source = "timestamp"
-    } else {
-      source = "none"
-    }
-    return PresentationSample(
-      presented: callbackPresented || timestampPresented,
-      drawableLiveCount: currentLiveCount,
-      positivePresentedTimeCount: timestampPresented ? positiveTimestamps : 0,
-      presentationSource: source,
-      counters: counters,
-      firstDrawableMs: currentFirstDrawableMs,
-      firstPresentedMs: currentFirstPresentedMs)
+    return sample
   }
 
   func resetPresentation() {
-    let now = CACurrentMediaTime()
     lock.lock()
     presented = false
     timestampConfirmed = false
-    generation = Self.bump(generation)
-    resetTime = now
-    firstDrawableMs = nil
-    firstPresentedMs = nil
+    generation &+= 1
+    drawableAcquired = false
     recentDrawables.removeAll()
-    drawableAcquiredCount = 0
-    drawableNilCount = 0
-    presentedCallbackCount = 0
-    droppedCallbackCount = 0
-    staleCallbackCount = 0
     lock.unlock()
   }
 
@@ -172,24 +91,12 @@ private final class VideoMetalLayer: CAMetalLayer {
     lock.lock()
     let acquiredGeneration = generation
     let needsEvidence = !presented && !timestampConfirmed
-    let needsFirstDrawable = firstDrawableMs == nil
     lock.unlock()
-    guard let drawable = super.nextDrawable() else {
-      lock.lock()
-      if generation == acquiredGeneration {
-        drawableNilCount = Self.bump(drawableNilCount)
-      }
-      lock.unlock()
-      return nil
-    }
-    let acquiredAt = needsFirstDrawable ? CACurrentMediaTime() : 0
+    guard let drawable = super.nextDrawable() else { return nil }
     let record = needsEvidence ? WeakDrawable(drawable) : nil
     lock.lock()
     if generation == acquiredGeneration {
-      drawableAcquiredCount = Self.bump(drawableAcquiredCount)
-      if firstDrawableMs == nil && needsFirstDrawable {
-        firstDrawableMs = Self.milliseconds(from: resetTime, to: acquiredAt)
-      }
+      drawableAcquired = true
       if let record {
         recentDrawables.removeAll { $0.value == nil || $0.value === drawable }
         recentDrawables.append(record)
@@ -205,17 +112,8 @@ private final class VideoMetalLayer: CAMetalLayer {
         let time = frame.presentedTime
         let shown = time.isFinite && time > 0 && time > initialTime
         self.lock.lock()
-        if self.generation != acquiredGeneration {
-          self.staleCallbackCount = Self.bump(self.staleCallbackCount)
-        } else if shown {
+        if self.generation == acquiredGeneration && shown {
           self.presented = true
-          self.presentedCallbackCount = Self.bump(self.presentedCallbackCount)
-          if self.firstPresentedMs == nil {
-            self.firstPresentedMs = Self.milliseconds(
-              from: self.resetTime, to: CACurrentMediaTime())
-          }
-        } else {
-          self.droppedCallbackCount = Self.bump(self.droppedCallbackCount)
         }
         self.lock.unlock()
       }
@@ -261,9 +159,6 @@ final class MpvHostView: UIView {
   /// The EDR state `metalLayer` had when it was last committed from the
   /// main thread. Main only.
   private(set) var committedEdr: String?
-
-  /// Number of main-thread EDR enable commits performed for this view.
-  private(set) var edrCommitCount = 0
 
   /// 本视图自己写入 `metalLayer.edrMetadata` 的对象、模式和峰值；只用它
   /// 清理自己写入的元数据，不碰外部元数据。对象存成 AnyObject?，避免
@@ -380,12 +275,6 @@ final class MpvHostView: UIView {
     (layer as? VideoMetalLayer)?.resetPresentation()
   }
 
-  /// Kept for existing callers; the presented latch belongs to the same
-  /// swapchain lifetime as the EDR commit.
-  func resetCommittedEdr() {
-    resetLayerEvidence()
-  }
-
   /// Current native layer facts. A presented frame, a 10-bit-or-higher layer
   /// format, an EDR-aware colorspace and `wantsExtendedDynamicRangeContent`
   /// are reported separately so Dart never infers HDR from a single flag.
@@ -394,66 +283,30 @@ final class MpvHostView: UIView {
     let space = metal.colorspace?.name.map { $0 as String } ?? "none"
     let screen = window?.windowScene?.screen
     let sample = (layer as? VideoMetalLayer)?.presentationSample
-    let counters = sample?.counters
-    // 这里没有命令缓冲区访问权，无法观察命令提交或 GPU 完成；不伪造这两个
-    // 字段，`commandSubmitted` / `gpuCompleted` 缺省即表示未知。
     var values: [String: Any] = [
       "presented": sample?.presented == true && window != nil && bounds.width > 0 && bounds.height > 0,
       "inWindow": window != nil && screen != nil && bounds.width > 0 && bounds.height > 0,
       "pixelFormat": Self.pixelFormatName(metal.pixelFormat),
-      "pixelFormatRaw": Int(metal.pixelFormat.rawValue),
       "wantsExtendedDynamicRangeContent": false,
       "hasEdrMetadata": false,
-      "isOpaque": metal.isOpaque,
       "colorspace": space,
-      "drawableAcquiredCount": counters?.drawableAcquired ?? 0,
-      "drawableNilCount": counters?.drawableNil ?? 0,
-      "presentedCallbackCount": counters?.presentedCallbacks ?? 0,
-      "droppedCallbackCount": counters?.droppedCallbacks ?? 0,
-      "staleCallbackCount": counters?.staleCallbacks ?? 0,
-      "drawableLiveCount": sample?.drawableLiveCount ?? 0,
-      "positivePresentedTimeCount": sample?.positivePresentedTimeCount ?? 0,
-      "presentationSource": sample?.presentationSource ?? "none",
-      "layerGeneration": counters?.generation ?? 0,
+      "drawableAcquired": sample?.drawableAcquired == true,
       "boundsWidth": Double(bounds.width),
       "boundsHeight": Double(bounds.height),
       "drawableWidth": Double(metal.drawableSize.width),
       "drawableHeight": Double(metal.drawableSize.height),
-      "contentsScale": Double(metal.contentsScale),
-      "edrCommitCount": edrCommitCount,
     ]
     if let bits = Self.bitsPerComponent(metal.pixelFormat) {
       values["bitsPerComponent"] = bits
     }
-    if let firstDrawableMs = sample?.firstDrawableMs {
-      values["firstDrawableMs"] = firstDrawableMs
-    }
-    if let firstPresentedMs = sample?.firstPresentedMs {
-      values["firstPresentedMs"] = firstPresentedMs
-    }
-    var metadataMode = "unavailable"
     if #available(iOS 16.0, *) {
       values["wantsExtendedDynamicRangeContent"] = metal.wantsExtendedDynamicRangeContent
       values["hasEdrMetadata"] = metal.edrMetadata != nil
-      if CAEDRMetadata.isAvailable {
-        if hasOwnEdrMetadataOnLayer, let target = ownTarget {
-          switch target {
-          case .pq(let peak):
-            metadataMode = "system-pq"
-            values["metadataPeak"] = peak
-          case .hlg:
-            metadataMode = "system-hlg"
-          }
-        } else {
-          metadataMode = metal.edrMetadata == nil ? "none" : "external"
-        }
-      }
       if let screen {
         values["edrHeadroom"] = Double(screen.currentEDRHeadroom)
         values["potentialHeadroom"] = Double(screen.potentialEDRHeadroom)
       }
     }
-    values["metadataMode"] = metadataMode
     return values
   }
 
@@ -499,7 +352,7 @@ final class MpvHostView: UIView {
   ///
   /// 无参重评只核对开关和已有元数据是否仍有效，不创建新对象，也不重置
   /// 首帧证据或图层代次。
-  func commitEdrState(systemMapping: Bool? = nil, metadataPeak: Double? = nil) {
+  func commitEdrState(metadataPeak: Double? = nil) {
     guard Thread.isMainThread else { return }
     guard #available(iOS 16.0, *) else { return }
     guard attachedHandle != nil, window != nil, shouldEnableEdr else {
@@ -508,10 +361,10 @@ final class MpvHostView: UIView {
     }
     enableEdrIfNeeded()
     // 常规显示刷新只验证已应用的映射，实际峰值由当前播放会话采样提供。
-    if systemMapping == nil && ownTarget == nil { return }
+    if metadataPeak == nil && ownTarget == nil { return }
     let target = systemMetadataTarget(peak: metadataPeak)
-    if let systemMapping {
-      applySystemMetadata(systemMapping ? target : nil)
+    if metadataPeak != nil {
+      applySystemMetadata(target)
     } else if target != ownTarget {
       applySystemMetadata(nil)
     }
@@ -531,7 +384,6 @@ final class MpvHostView: UIView {
     metalLayer.wantsExtendedDynamicRangeContent = true
     CATransaction.commit()
     committedEdr = Self.edrState(of: metalLayer)
-    edrCommitCount = min(edrCommitCount + 1, Int.max - 1)
   }
 
   /// Turns off EDR when it is currently on, inside a transaction. Main only.

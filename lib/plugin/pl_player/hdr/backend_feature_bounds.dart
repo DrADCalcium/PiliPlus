@@ -145,19 +145,14 @@ final class BackendFeatureBounds {
     return '系统播放器不支持画面旋转';
   }
 
-  bool get supportsZoomPan =>
-      hasVideoLayer &&
-      (backend == PlaybackBackend.texture ||
-          backend == PlaybackBackend.windowsNative);
+  bool get supportsZoomPan => hasVideoLayer && backend.isMpv;
 
   String? get zoomPanBlockedReason {
     if (supportsZoomPan) return null;
     if (!hasVideoLayer) {
       return audioOnly ? '纯音频播放没有视频画面' : '当前没有可用的视频画面';
     }
-    return backend == PlaybackBackend.iosMpvEdr
-        ? 'iOS HDR 原生输出暂不支持画面缩放和平移'
-        : '系统播放器暂不支持画面缩放和平移';
+    return '系统播放器暂不支持画面缩放和平移';
   }
 
   // 音频

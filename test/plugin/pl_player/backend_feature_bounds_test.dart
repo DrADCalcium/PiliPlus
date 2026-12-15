@@ -37,7 +37,8 @@ void main() {
     expect(bounds.effectiveFit(VideoFitType.fill), VideoFitType.contain);
     expect(bounds.supportsFlip, isTrue);
     expect(bounds.supportsRotation, isTrue);
-    expect(bounds.supportsZoomPan, isFalse);
+    expect(bounds.supportsZoomPan, isTrue);
+    expect(bounds.zoomPanBlockedReason, isNull);
     expect(bounds.supportsGainBoost, isTrue);
     expect(bounds.audioNormalization.supported, isFalse);
     expect(bounds.audioNormalization.reason, isNotEmpty);
@@ -49,6 +50,15 @@ void main() {
     expect(bounds.screenshot.reason, isNotEmpty);
     expect(bounds.webpExport().supported, isFalse);
     expect(bounds.webpExport(sourceHdr: true).supported, isFalse);
+  });
+
+  test('iOS mpv 纯音频或未绑定视频层时禁用缩放和平移', () {
+    final bounds = BackendFeatureBounds.resolve(
+      backend: PlaybackBackend.iosMpvEdr,
+      audioOnly: true,
+    );
+    expect(bounds.supportsZoomPan, isFalse);
+    expect(bounds.zoomPanBlockedReason, contains('纯音频'));
   });
 
   test('iOS mpv EDR 恢复 SDR 后着色器可重新应用', () {

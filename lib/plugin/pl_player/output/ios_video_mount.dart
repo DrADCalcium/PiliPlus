@@ -81,52 +81,14 @@ final class IosVideoMount {
   String? _lastForegroundScreenName;
   IosHdrSurface? _surface;
   IosVideoOutput? _output;
-  IosPreroll? _preroll;
   Timer? _supervision;
   IosOutputEvaluation _observation = IosOutputEvaluation.unknown;
   OutputStage stage = OutputStage.mounting;
   bool _probingComposition = false;
-  bool _prerollMaskSwitched = false;
-  int? _prerollDrawableBeforeSwitch;
-  String? _prerollSampleBeforeSwitch;
-  int? _prerollConfiguredMs;
-  int? _prerollDrawableMs;
-  int? _prerollAdvanceMs;
-  int? _prerollPresentedMs;
-  int? _prerollRestoreMs;
-  String? _prerollExtensionReason;
-
   IosOutputEvaluation get observation => _observation;
 
-  /// 预播放推进约 600ms 后仍无原生呈现时，切到近黑边框合成对照。
+  /// 预播放推进后仍无原生呈现时，启用近黑合成边框。
   bool get probingComposition => _probingComposition;
-
-  /// 供外层记录的首帧预播放诊断：助手报告、遮罩是否切换及切换前采样。
-  String get prerollReport {
-    final helper = _preroll?.report.trim();
-    final switched = _prerollMaskSwitched ? '是' : '否';
-    final sample = _prerollMaskSwitched
-        ? 'drawable 获取 ${_prerollDrawableBeforeSwitch ?? '未记录'}'
-              '${_prerollSampleBeforeSwitch == null || _prerollSampleBeforeSwitch!.isEmpty ? '' : '（$_prerollSampleBeforeSwitch）'}'
-        : '未切换';
-    String ms(int? value) => value == null ? '未记录' : '${value}ms';
-    final extension = _prerollExtensionReason == null
-        ? '未触发'
-        : '触发=超过原${IosPreroll.maxAdvance.inMilliseconds}ms '
-              '原因=$_prerollExtensionReason '
-              '延长到=${_preroll?.advanceLimit.inMilliseconds}ms';
-    return [
-      '预播放 ${helper == null || helper.isEmpty ? '无报告' : helper}',
-      '遮罩切换 $switched',
-      '切换前采样 $sample',
-      '相对VO毫秒时间线 配置完成=${ms(_prerollConfiguredMs)} '
-          '首个drawable=${ms(_prerollDrawableMs)} '
-          '首次实际推进=${ms(_prerollAdvanceMs)} '
-          '呈现=${ms(_prerollPresentedMs)} '
-          '恢复=${ms(_prerollRestoreMs)}',
-      '观察延长 $extension',
-    ].join('\n');
-  }
 
   /// True when the latest captured failure was a VideoToolbox output that
   /// dropped below 10-bit (for example an 8-bit BGRA fallback). Upper layers
@@ -231,20 +193,11 @@ final class IosVideoMount {
     required bool Function() canAdvance,
   }) async {
     final player = output.player;
-    _preroll = preroll;
     _probingComposition = false;
-    _prerollMaskSwitched = false;
-    _prerollDrawableBeforeSwitch = null;
-    _prerollSampleBeforeSwitch = null;
-    _prerollConfiguredMs = null;
-    _prerollDrawableMs = null;
-    _prerollAdvanceMs = null;
-    _prerollPresentedMs = null;
-    _prerollRestoreMs = null;
-    _prerollExtensionReason = null;
     final advancing = Stopwatch();
     var attempted = false;
     var succeeded = false;
+
     try {
       final loading = Stopwatch()..start();
       while (!_cancelled) {
@@ -277,7 +230,6 @@ final class IosVideoMount {
       const fatalGrace = Duration(milliseconds: 1200);
       const progressToleranceSeconds = 0.01;
       final rendering = Stopwatch()..start();
-      final wall = Stopwatch()..start();
       final readyWait = Stopwatch();
       final fatalSince = Stopwatch();
       double? baselineTime;
@@ -291,12 +243,11 @@ final class IosVideoMount {
           _setObservation(_observation.markUnsafe(reason, fatal: true));
           throw TimeoutException(reason);
         }
-        final sample = await surface.inspect().timeout(
+        final layer = await surface.inspect().timeout(
           remaining,
           onTimeout: () => null,
         );
         if (_cancelled) return;
-        final layer = sample?.layer;
         if (layer == null && rendering.elapsed >= totalObservation) {
           continue;
         }
@@ -304,32 +255,21 @@ final class IosVideoMount {
           player,
           layer,
           mode: dolbyMode,
-          colorSample: sample?.colors,
+          sampleProgress: true,
         );
         if (_cancelled) return;
         _setObservation(evaluation);
         if (_cancelled) return;
 
-        final elapsedMs = wall.elapsedMilliseconds;
         final voReady =
             evaluation.currentVo == 'gpu-next' && evaluation.voConfigured;
         final layerReady = _layerInWindowWithValidSize(layer);
-        final hasDrawable =
-            layer?.presented == true ||
-            (layer?.drawableAcquiredCount ?? 0) > 0 ||
-            (layer?.drawableLiveCount ?? 0) > 0;
-        if (voReady) _prerollConfiguredMs ??= elapsedMs;
-        if (hasDrawable) _prerollDrawableMs ??= elapsedMs;
-        if (voReady && layerReady && layer?.presented == true) {
-          _prerollPresentedMs ??= elapsedMs;
-        }
-
         final displayActive = _displayActive;
         final advanceAllowed = canAdvance();
         final seeking = _playbackYes(evaluation, 'seeking');
         final cachePaused = _playbackYes(evaluation, 'paused-for-cache');
         final waitingDrawable =
-            layer?.drawableAcquiredCount == 0 && !hasDrawable;
+            layer?.drawableAcquired == false && layer?.presented != true;
 
         if (evaluation.fatal || evaluation.hardwareBitDepthRejected) {
           // 新输出可能短暂报告 8 位回退，先复核一小段时间再中止。
@@ -360,7 +300,6 @@ final class IosVideoMount {
               nowFrame > baselineFrame;
           if ((timeAdvanced || frameAdvanced) && progressAt == null) {
             progressAt = advancing.elapsed;
-            _prerollAdvanceMs = elapsedMs;
           }
         }
 
@@ -384,7 +323,6 @@ final class IosVideoMount {
             rendering.stop();
             await preroll.finish(restore: true);
             if (_cancelled) return;
-            _prerollRestoreMs = wall.elapsedMilliseconds;
             rendering.start();
             continue;
           }
@@ -401,32 +339,12 @@ final class IosVideoMount {
         }
 
         if (preroll.started &&
-            !_prerollMaskSwitched &&
+            !_probingComposition &&
             advancing.elapsed >= probeDelay &&
             evaluation.framePresented != true) {
-          _prerollMaskSwitched = true;
-          _prerollDrawableBeforeSwitch = layer?.drawableAcquiredCount;
-          _prerollSampleBeforeSwitch =
-              '回调 ${layer?.presentedCallbackCount ?? "?"}';
           _probingComposition = true;
           _notify();
           if (_cancelled) return;
-        }
-
-        if (preroll.started &&
-            !evaluation.fatal &&
-            _prerollExtensionReason == null &&
-            progressAt == null &&
-            preroll.advanceLimit > IosPreroll.maxAdvance &&
-            advancing.elapsed >= IosPreroll.maxAdvance &&
-            advancing.elapsed < preroll.advanceLimit) {
-          _prerollExtensionReason = waitingDrawable
-              ? '尚无有效进展，等待drawable'
-              : seeking
-              ? '尚无有效进展，仍在定位'
-              : cachePaused
-              ? '尚无有效进展，等待缓存'
-              : '尚无有效进展';
         }
 
         var canBegin = false;
@@ -612,7 +530,6 @@ final class IosVideoMount {
         : IosReshapingStatus.unchecked,
     hardwareBitDepthRejected: false,
     playbackEvidence: previous.playbackEvidence,
-    colorEvidence: previous.colorEvidence,
   );
 
   Future<void> _inspect() async {
@@ -632,13 +549,12 @@ final class IosVideoMount {
     _checking = true;
     final generation = _checkGeneration;
     try {
-      final sample = await surface.inspect();
+      final layer = await surface.inspect();
       if (_cancelled || _failed || generation != _checkGeneration) return;
       final evaluation = evaluateIosOutput(
         output.player,
-        sample?.layer,
+        layer,
         mode: dolbyMode,
-        colorSample: sample?.colors,
       );
       if (_cancelled || _failed || generation != _checkGeneration) return;
       if (evaluation.safe) {

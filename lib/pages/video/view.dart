@@ -49,6 +49,7 @@ import 'package:PiliPlus/pages/video/view_point/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/pages/video/widgets/intro_layout.dart';
 import 'package:PiliPlus/pages/video/widgets/ios_video_mask.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
@@ -1334,7 +1335,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                 if (!presented)
                   const ColoredBox(
                     color: Colors.black,
-                    child: Center(child: CircularProgressIndicator()),
+                    child: PlayerBuffering(),
                   )
                 else if (showControls)
                   controls(),
@@ -1360,7 +1361,12 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                   ),
                 ),
                 if (!mount.presented)
-                  IosVideoMask(probe: mount.probingComposition)
+                  IosVideoMask(
+                    probe: mount.probingComposition,
+                    buffered: controller.isBuffering.value
+                        ? controller.buffered.value
+                        : null,
+                  )
                 else if (showControls)
                   controls(),
               ],

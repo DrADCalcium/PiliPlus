@@ -15,32 +15,17 @@ final class IosLayerEvidence {
     required this.presented,
     required this.inWindow,
     required this.pixelFormat,
-    required this.pixelFormatRaw,
     required this.bitsPerComponent,
     required this.colorspace,
     required this.wantsExtendedDynamicRangeContent,
     required this.hasEdrMetadata,
     required this.edrHeadroom,
     required this.potentialHeadroom,
-    this.drawableAcquiredCount,
-    this.drawableNilCount,
-    this.drawableLiveCount,
-    this.presentedCallbackCount,
-    this.positivePresentedTimeCount,
-    this.staleCallbackCount,
-    this.presentationSource,
-    this.droppedCallbackCount,
-    this.layerGeneration,
+    this.drawableAcquired,
     this.boundsWidth,
     this.boundsHeight,
     this.drawableWidth,
     this.drawableHeight,
-    this.contentsScale,
-    this.edrCommitCount,
-    this.firstDrawableMs,
-    this.firstPresentedMs,
-    this.metadataPeak,
-    this.metadataMode,
   });
 
   factory IosLayerEvidence.fromMap(Object? raw) {
@@ -64,16 +49,10 @@ final class IosLayerEvidence {
       return value != null && value >= 0 ? value : null;
     }
 
-    double? metadataPeak(String key) {
-      final value = number(key);
-      return value != null && value >= 203 && value <= 10000 ? value : null;
-    }
-
     return IosLayerEvidence(
       presented: read<bool>('presented') == true,
       inWindow: read<bool>('inWindow') == true,
       pixelFormat: read<String>('pixelFormat'),
-      pixelFormatRaw: integer('pixelFormatRaw'),
       bitsPerComponent: integer('bitsPerComponent'),
       colorspace: read<String>('colorspace'),
       wantsExtendedDynamicRangeContent:
@@ -81,132 +60,37 @@ final class IosLayerEvidence {
       hasEdrMetadata: read<bool>('hasEdrMetadata') == true,
       edrHeadroom: nonNegative('edrHeadroom'),
       potentialHeadroom: nonNegative('potentialHeadroom'),
-      drawableAcquiredCount: integer('drawableAcquiredCount'),
-      drawableNilCount: integer('drawableNilCount'),
-      drawableLiveCount: integer('drawableLiveCount'),
-      presentedCallbackCount: integer('presentedCallbackCount'),
-      positivePresentedTimeCount: integer('positivePresentedTimeCount'),
-      staleCallbackCount: integer('staleCallbackCount'),
-      presentationSource: _presentationSource(
-        read<String>('presentationSource'),
-      ),
-      droppedCallbackCount: integer('droppedCallbackCount'),
-      layerGeneration: integer('layerGeneration'),
+      drawableAcquired: read<bool>('drawableAcquired'),
       boundsWidth: number('boundsWidth'),
       boundsHeight: number('boundsHeight'),
       drawableWidth: number('drawableWidth'),
       drawableHeight: number('drawableHeight'),
-      contentsScale: number('contentsScale'),
-      edrCommitCount: integer('edrCommitCount'),
-      firstDrawableMs: nonNegative('firstDrawableMs'),
-      firstPresentedMs: nonNegative('firstPresentedMs'),
-      metadataPeak: metadataPeak('metadataPeak'),
-      metadataMode: _metadataMode(read<String>('metadataMode')),
     );
   }
 
   final bool presented;
   final bool inWindow;
   final String? pixelFormat;
-  final int? pixelFormatRaw;
   final int? bitsPerComponent;
   final String? colorspace;
   final bool wantsExtendedDynamicRangeContent;
   final bool hasEdrMetadata;
   final double? edrHeadroom;
   final double? potentialHeadroom;
-  final int? drawableAcquiredCount;
-  final int? drawableNilCount;
-  final int? drawableLiveCount;
-  final int? presentedCallbackCount;
-  final int? positivePresentedTimeCount;
-  final int? staleCallbackCount;
-  final String? presentationSource;
-  final int? droppedCallbackCount;
-  final int? layerGeneration;
+  final bool? drawableAcquired;
   final double? boundsWidth;
   final double? boundsHeight;
   final double? drawableWidth;
   final double? drawableHeight;
-  final double? contentsScale;
-  final int? edrCommitCount;
-  final double? firstDrawableMs;
-  final double? firstPresentedMs;
-  final double? metadataPeak;
-  final String? metadataMode;
 
   bool get highPrecision => bitsPerComponent != null && bitsPerComponent! >= 10;
 
-  String get report {
-    final edr = wantsExtendedDynamicRangeContent ? '是' : '否';
-    final headroom = potentialHeadroom?.toStringAsFixed(2) ?? '未知';
-    final currentHeadroom = edrHeadroom?.toStringAsFixed(2) ?? '未知';
-    final metadata = hasEdrMetadata ? '有' : '无';
-    final stats = <String>[
-      if (drawableAcquiredCount != null || drawableNilCount != null)
-        'drawable 获取 ${drawableAcquiredCount ?? "?"}/nil ${drawableNilCount ?? "?"}',
-      if (drawableLiveCount != null) 'drawable 存活 $drawableLiveCount',
-      if (presentedCallbackCount != null || droppedCallbackCount != null)
-        '回调 ${presentedCallbackCount ?? "?"}/丢弃 ${droppedCallbackCount ?? "?"}',
-      if (positivePresentedTimeCount != null)
-        '呈现时间戳 $positivePresentedTimeCount',
-      if (staleCallbackCount != null) '陈旧回调 $staleCallbackCount',
-      if (presentationSource != null) '呈现来源 $presentationSource',
-      if (layerGeneration != null) '代次 $layerGeneration',
-      if (firstDrawableMs != null)
-        '首个 drawable ${_formatMetric(firstDrawableMs)}ms',
-      if (firstPresentedMs != null) '首次呈现 ${_formatMetric(firstPresentedMs)}ms',
-      if (boundsWidth != null || boundsHeight != null)
-        '窗口尺寸 ${_formatMetric(boundsWidth)}×${_formatMetric(boundsHeight)}',
-      if (drawableWidth != null || drawableHeight != null)
-        'drawable 尺寸 ${_formatMetric(drawableWidth)}×${_formatMetric(drawableHeight)}',
-      if (contentsScale != null) '缩放 ${_formatMetric(contentsScale)}',
-      if (edrCommitCount != null) 'EDR 提交 $edrCommitCount',
-      if (metadataPeak != null) '元数据峰值 ${_formatMetric(metadataPeak)} nit',
-      if (metadataMode != null) '元数据模式 $metadataMode',
-      'EDR 元数据 $metadata',
-    ];
-    return [
-      '图层 ${pixelFormat ?? "未确认"} ${bitsPerComponent ?? "?"}bit',
-      colorspace ?? '未知',
-      'EDR $edr',
-      '实时余量 $currentHeadroom · 潜在余量 $headroom（余量为倍率，非尼特）',
-      '已呈现帧 ${presented && inWindow ? "是" : "否"}',
-      ...stats,
-      'Metal 指令提交/GPU 完成 不可观测',
-    ].join(' · ');
-  }
-}
-
-const _presentationSources = {'callback', 'timestamp', 'none'};
-const _metadataModes = {
-  'system-pq',
-  'system-hlg',
-  'external',
-  'none',
-  'unavailable',
-};
-
-String? _metadataMode(String? value) {
-  final normalized = value?.trim().toLowerCase();
-  if (normalized == null || !_metadataModes.contains(normalized)) {
-    return null;
-  }
-  return normalized;
-}
-
-String? _presentationSource(String? value) {
-  final normalized = value?.trim().toLowerCase();
-  if (normalized == null || !_presentationSources.contains(normalized)) {
-    return null;
-  }
-  return normalized;
-}
-
-String _formatMetric(double? value) {
-  if (value == null) return '?';
-  if (value == value.roundToDouble()) return value.round().toString();
-  return value.toStringAsFixed(1);
+  String get report => [
+    '图层 ${pixelFormat ?? "未确认"} ${bitsPerComponent ?? "?"}bit',
+    colorspace ?? '色彩空间未知',
+    'EDR ${wantsExtendedDynamicRangeContent ? "是" : "否"}',
+    '已呈现帧 ${presented && inWindow ? "是" : "否"}',
+  ].join(' · ');
 }
 
 /// Whether a Dolby Vision dynamic reshaping check was applicable and what it
@@ -260,7 +144,6 @@ final class IosOutputEvaluation {
     this.voConfigured = false,
     this.hardwareBitDepthRejected = false,
     this.playbackEvidence = const {},
-    this.colorEvidence = const {},
   });
 
   static const unknown = IosOutputEvaluation(
@@ -310,8 +193,6 @@ final class IosOutputEvaluation {
   /// Unknown, missing or non-finite values are omitted instead of guessed.
   final Map<String, String> playbackEvidence;
 
-  /// 白名单内的颜色相关属性，只保留合法数值或枚举，未知与异常文本省略。
-  final Map<String, String> colorEvidence;
   bool? get reshapingVerified => reshapingStatus.verifiedValue;
 
   /// True only when VideoToolbox hardware decoding was rejected because its
@@ -354,7 +235,6 @@ final class IosOutputEvaluation {
         voConfigured: voConfigured,
         hardwareBitDepthRejected: hardwareBitDepthRejected,
         playbackEvidence: playbackEvidence,
-        colorEvidence: colorEvidence,
       );
 
   String get _decoderText => decoder == null
@@ -362,18 +242,6 @@ final class IosOutputEvaluation {
       : decoder == 'no'
       ? '软件解码 (no)'
       : decoder!;
-
-  String get _playbackText => playbackEvidence.isEmpty
-      ? '未确认'
-      : playbackEvidence.entries
-            .map((entry) => '${entry.key}=${entry.value}')
-            .join(' · ');
-
-  String get colorEvidenceText => colorEvidence.isEmpty
-      ? '未确认'
-      : colorEvidence.entries
-            .map((entry) => '${entry.key}=${entry.value}')
-            .join(' · ');
 
   String get report => [
     '已确认输出 ${confirmed.label}${safe ? '' : '（未安全输出）'}',
@@ -391,8 +259,6 @@ final class IosOutputEvaluation {
     'current-vo=${currentVo ?? "未确认"} · '
         'vo-configured=${voConfigured ? "yes" : "no"}',
     '解码 $_decoderText · 动态重塑 ${reshapingStatus.label}',
-    '播放推进 $_playbackText',
-    '颜色证据 $colorEvidenceText',
     if (layer != null) layer!.report,
     if (failure != null) '原因 $failure',
   ].join('\n');
@@ -401,110 +267,29 @@ final class IosOutputEvaluation {
 String? _nonEmpty(String value) => value.isEmpty ? null : value;
 
 const _playbackEvidenceKeys = <String>[
-  'pause',
   'paused-for-cache',
   'time-pos',
   'estimated-frame-number',
-  'vo-drop-frame-count',
-  'frame-drop-count',
-  'vo-delayed-frame-count',
   'seeking',
-  'core-idle',
 ];
 
 const _yesNoEvidenceValues = {'yes', 'no'};
-const _yesNoPlaybackEvidenceKeys = {'seeking', 'core-idle'};
+const _yesNoPlaybackEvidenceKeys = {'seeking', 'paused-for-cache'};
 
 /// Keep only finite numbers and yes/no answers from whitelisted mpv
 /// properties; anything unrecognised stays unknown.
 String? _playbackEvidenceValue(String raw) {
   final value = raw.trim();
   if (value.isEmpty || value.length > 24) return null;
-  final lower = value.toLowerCase();
-  if (lower == 'yes' || lower == 'no') return lower;
   final number = double.tryParse(value);
   if (number != null && number.isFinite) return value;
   return null;
 }
 
-const _colorEvidenceKeys = <String>[
-  'video-params/max-luma',
-  'video-params/max-cll',
-  'video-params/max-fall',
-  'video-params/colorlevels',
-  'video-out-params/max-luma',
-  'video-out-params/max-cll',
-  'video-out-params/max-fall',
-  'video-out-params/colorlevels',
-  'video-target-params/max-luma',
-  'video-target-params/max-cll',
-  'video-target-params/max-fall',
-  'video-target-params/colorlevels',
-  'options/target-peak',
-  'options/tone-mapping',
-  'options/gamut-mapping-mode',
-];
-
-const _colorLevelsEvidenceValues = {'auto', 'limited', 'full', 'tv', 'pc'};
-const _toneMappingEvidenceValues = {
-  'auto',
-  'clip',
-  'mobius',
-  'reinhard',
-  'hable',
-  'gamma',
-  'linear',
-  'spline',
-  'bt.2390',
-  'bt.2446a',
-  'st2094-40',
-  'st2094-10',
-};
-const _gamutMappingEvidenceValues = {
-  'auto',
-  'clip',
-  'perceptual',
-  'relative',
-  'saturation',
-  'absolute',
-  'desaturate',
-  'darken',
-  'warn',
-  'linear',
-};
-
 String? _enumEvidenceValue(String raw, Set<String> allowed) {
   final value = raw.trim().toLowerCase();
   if (value.length > 24) return null;
   return allowed.contains(value) ? value : null;
-}
-
-String? _boundedPositiveEvidenceNumber(String raw) {
-  final value = raw.trim();
-  if (value.isEmpty || value.length > 24) return null;
-  final number = double.tryParse(value);
-  if (number == null || !number.isFinite || number <= 0 || number > 10000) {
-    return null;
-  }
-  return value;
-}
-
-String? _colorEvidenceValue(String key, String raw) {
-  if (key.endsWith('/colorlevels')) {
-    return _enumEvidenceValue(raw, _colorLevelsEvidenceValues);
-  }
-  if (key == 'options/target-peak') {
-    final value = raw.trim().toLowerCase();
-    if (value == 'auto') return 'auto';
-    return _boundedPositiveEvidenceNumber(raw);
-  }
-  if (key == 'options/tone-mapping') {
-    return _enumEvidenceValue(raw, _toneMappingEvidenceValues);
-  }
-  if (key == 'options/gamut-mapping-mode') {
-    return _enumEvidenceValue(raw, _gamutMappingEvidenceValues);
-  }
-  return _boundedPositiveEvidenceNumber(raw);
 }
 
 int? _lowestKnownBits(int? a, int? b) {
@@ -645,14 +430,7 @@ String _notPresentedFailure({
       (layer.drawableWidth != null && layer.drawableWidth! <= 0) ||
       (layer.drawableHeight != null && layer.drawableHeight! <= 0);
   if (!layer.inWindow || boundsInvalid || drawableInvalid) {
-    final details = <String>[
-      if (layer.boundsWidth != null || layer.boundsHeight != null)
-        'bounds ${_formatMetric(layer.boundsWidth)}×${_formatMetric(layer.boundsHeight)}',
-      if (layer.drawableWidth != null || layer.drawableHeight != null)
-        'drawable ${_formatMetric(layer.drawableWidth)}×${_formatMetric(layer.drawableHeight)}',
-    ];
-    return '原生视频图层不在窗口或尺寸无效'
-        '${details.isEmpty ? '' : '（${details.join('，')}）'}';
+    return '原生视频图层不在窗口或尺寸无效';
   }
   if (currentVo != 'gpu-next') {
     return 'VO 未就绪(current-vo=${currentVo.isEmpty ? "未确认" : currentVo})';
@@ -661,53 +439,7 @@ String _notPresentedFailure({
     return '视频输出未配置'
         '(vo-configured=${voConfiguredRaw.isEmpty ? "未确认" : voConfiguredRaw})';
   }
-  final acquired = layer.drawableAcquiredCount;
-  final nilCount = layer.drawableNilCount;
-  final presentedCallbacks = layer.presentedCallbackCount;
-  final dropped = layer.droppedCallbackCount;
-  if (acquired != null && acquired > 0) {
-    if (presentedCallbacks == null || presentedCallbacks == 0) {
-      final extras = <String>[
-        if (nilCount != null && nilCount > 0) 'drawable nil=$nilCount次',
-        if (layer.drawableLiveCount != null)
-          '存活 drawable=${layer.drawableLiveCount}次',
-        if (layer.staleCallbackCount != null && layer.staleCallbackCount! > 0)
-          '陈旧回调=${layer.staleCallbackCount}次',
-        if (layer.presentationSource != null)
-          '呈现来源=${layer.presentationSource}',
-        if (dropped != null && dropped > 0) '丢弃回调=$dropped次',
-      ];
-      return '已获取 drawable($acquired次)但未收到呈现回调'
-          '${extras.isEmpty ? '' : '（${extras.join('，')}）'}';
-    }
-    final extras = <String>[
-      '呈现回调=$presentedCallbacks次',
-      if (dropped != null) '丢弃回调=$dropped次',
-    ];
-    return '已获取 drawable($acquired次)但当前帧未呈现'
-        '（${extras.join('，')}）';
-  }
-  if (nilCount != null && nilCount > 0) {
-    return '尚未获取 drawable(nil=$nilCount次)';
-  }
-  if (acquired != null) {
-    return '尚未获取 drawable(获取=$acquired次'
-        '${nilCount != null ? '，nil=$nilCount次' : ''})';
-  }
-  return '尚未呈现可确认的视频帧（未收到呈现回调）';
-}
-
-Map<String, String> _readColorEvidence(NativePlayer player) {
-  final evidence = <String, String>{};
-  for (final key in _colorEvidenceKeys) {
-    try {
-      final value = _colorEvidenceValue(key, player.getProperty(key));
-      if (value != null) evidence[key] = value;
-    } on Object {
-      // 旧版输出可能没有某一项可选属性。
-    }
-  }
-  return evidence;
+  return layer.drawableAcquired == false ? '尚未获取视频 drawable' : '尚未呈现可确认的视频帧';
 }
 
 /// Decide whether the currently bound iOS output is safe to reveal. All
@@ -717,7 +449,7 @@ IosOutputEvaluation evaluateIosOutput(
   NativePlayer player,
   IosLayerEvidence? layer, {
   DolbyPlayback? mode,
-  Map<String, String>? colorSample,
+  bool sampleProgress = false,
 }) {
   String read(String key) {
     try {
@@ -754,21 +486,21 @@ IosOutputEvaluation evaluateIosOutput(
   final voConfiguredRaw = read('vo-configured');
   final configured = voConfiguredRaw == 'yes';
   final playbackEvidence = <String, String>{};
-  for (final key in _playbackEvidenceKeys) {
-    final raw = read(key);
-    final value = _yesNoPlaybackEvidenceKeys.contains(key)
-        ? _enumEvidenceValue(raw, _yesNoEvidenceValues)
-        : _playbackEvidenceValue(raw);
-    if (value != null) playbackEvidence[key] = value;
+  if (sampleProgress) {
+    for (final key in _playbackEvidenceKeys) {
+      final raw = read(key);
+      final value = _yesNoPlaybackEvidenceKeys.contains(key)
+          ? _enumEvidenceValue(raw, _yesNoEvidenceValues)
+          : _playbackEvidenceValue(raw);
+      if (value != null) playbackEvidence[key] = value;
+    }
   }
-  final colorEvidence = colorSample ?? _readColorEvidence(player);
   final dolbyDynamic = mode != null && !mode.useBaseLayer;
   var dynamicStatus = dolbyDynamic
       ? IosReshapingStatus.unchecked
       : IosReshapingStatus.notApplicable;
   // I/P/B is optional decoder metadata. Only the native presented boolean is
-  // the frame evidence, even for VideoToolbox; drawable acquisition counts or
-  // timestamp counters never substitute for it.
+  // the frame evidence, even for VideoToolbox.
   final presented =
       layer != null &&
       layer.inWindow &&
@@ -811,7 +543,6 @@ IosOutputEvaluation evaluateIosOutput(
       reshapingStatus: status,
       hardwareBitDepthRejected: hardwareRejected,
       playbackEvidence: playbackEvidence,
-      colorEvidence: colorEvidence,
     );
   }
 
@@ -1296,27 +1027,18 @@ final class IosHdrSurface {
     }
   }
 
-  // 同一次采样用于设置图层元数据与报告，避免重复查询 mpv。
-  Future<({IosLayerEvidence layer, Map<String, String> colors})?>
-  inspect() async {
+  Future<IosLayerEvidence?> inspect() async {
     if (_cancelled || _handle == null) return null;
-    final colors = _readColorEvidence(_player);
-    final mapping = _mapping.metadataArguments(colors);
+    final peak = _mapping.metadataPeak(_player.getProperty);
     try {
       final raw = await _channel
           .invokeMapMethod<String, Object?>('outputEvidence', {
             'handle': _handle,
-            ...mapping,
+            'metadataPeak': peak,
           })
           .timeout(_timeout);
       if (_cancelled) return null;
-      final layer = IosLayerEvidence.fromMap(raw);
-      colors['mapping'] = _mapping.useMpv ? 'mpv' : 'system';
-      if (layer.metadataMode == 'system-pq' &&
-          mapping['peakSource'] is String) {
-        colors['peakSource'] = mapping['peakSource']! as String;
-      }
-      return (layer: layer, colors: colors);
+      return IosLayerEvidence.fromMap(raw);
     } on Exception catch (error) {
       if (!_cancelled && !_evidenceErrorReported) {
         _evidenceErrorReported = true;

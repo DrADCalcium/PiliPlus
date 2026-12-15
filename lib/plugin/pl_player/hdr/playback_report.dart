@@ -208,7 +208,9 @@ final class PlaybackReportContext {
       addressPhase: failure.addressPhase,
       backend: failure.backend,
       outputKind: failure.outputKind,
-      candidateLabel: _cleanReportText(failure.candidateLabel, max: 80),
+      candidateLabel:
+          _cleanReportText(failure.candidateLabel, max: 80) ??
+          _activeCandidateLabel,
       detail: _cleanReportText(failure.detail),
     );
     _failedAttempts.add(sanitized);

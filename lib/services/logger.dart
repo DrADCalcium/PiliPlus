@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/playback_report.dart';
 import 'package:PiliPlus/utils/json_file_handler.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -20,26 +21,9 @@ final logger = Logger(
 
 abstract final class LoggerUtils {
   static const _playbackKey = 'iosPlaybackFailures.v1';
-  static const _stageKey = 'iosLastEdrStage.v1';
   static const _playbackLimit = 8;
   static const _playbackEntryLimit = 4096;
-  static WeakReference<Object>? _playbackFailureGroup;
-
-  static String? get lastEdrStage => Platform.isIOS && Pref.enableLog
-      ? GStorage.localCache.get(_stageKey) as String?
-      : null;
-
-  static Future<void> recordEdrStage(String stage) async {
-    try {
-      if (!Platform.isIOS || !Pref.enableLog) return;
-      await GStorage.localCache.put(
-        _stageKey,
-        '${DateTime.now().toIso8601String()} ${DiagnosticsSanitizer.sanitize(stage)}',
-      );
-    } catch (_) {
-      // Playback must remain independent of diagnostic storage.
-    }
-  }
+  static WeakReference<PlaybackReportContext>? _latestPlaybackContext;
 
   static List<String> get playbackFailures {
     if (!Platform.isIOS || !Pref.enableLog) return const [];
@@ -49,63 +33,58 @@ abstract final class LoggerUtils {
         : const [];
   }
 
+  static String playbackDiagnostic(
+    PlaybackReportContext context, {
+    String? terminal,
+  }) {
+    final attempts = context.failedAttempts;
+    return DiagnosticsSanitizer.sanitize(
+      [
+        if (context.requestedQuality case final quality?) '请求档位 $quality',
+        for (final attempt in attempts) attempt.exportText,
+        for (final fallback in context.fallbackReasons)
+          if (!attempts.any(
+            (a) =>
+                a.fallbackReason == fallback.reason &&
+                a.detail == fallback.detail,
+          ))
+            '回退 ${fallback.exportText}',
+        ?context.lastOutputEvidence,
+        if (terminal != null) '最终失败 $terminal',
+      ].join('\n'),
+    );
+  }
+
   // Handled playback failures never reach the uncaught exception logger.
   // Keep a bounded, local history independent of the live player.
   static Future<void> recordPlaybackFailure(
-    String text, {
-    Object? group,
+    PlaybackReportContext context, {
+    String? terminal,
   }) async {
     try {
       if (!Platform.isIOS || !Pref.enableLog) return;
-      final safe = DiagnosticsSanitizer.sanitize(text);
-      final entries = [...playbackFailures];
-      if (group != null &&
-          identical(_playbackFailureGroup?.target, group) &&
-          entries.isNotEmpty) {
-        entries[0] = _mergePlaybackEntry(entries.first, safe);
-      } else {
-        final timestamp = DateTime.now().toIso8601String();
-        entries.insert(0, _mergePlaybackEntry(timestamp, safe));
-      }
-      // Hive 先更新内存，再异步落盘。分组也必须在让出执行权前更新。
-      final write = GStorage.localCache.put(
-        _playbackKey,
-        entries.take(_playbackLimit).toList(),
-      );
-      WeakReference<Object>? nextGroup;
-      if (group != null) {
-        try {
-          nextGroup = WeakReference<Object>(group);
-        } catch (_) {
-          nextGroup = null;
-        }
-      }
-      _playbackFailureGroup = nextGroup;
+      final safe = playbackDiagnostic(context, terminal: terminal);
+      final entries = playbackFailures;
+      final grouped =
+          entries.isNotEmpty &&
+          identical(_latestPlaybackContext?.target, context);
+      final timestamp = grouped
+          ? entries.first.split('\n').first
+          : DateTime.now().toIso8601String();
+      final entry = '$timestamp\n$safe';
+      // Keep the latest evidence and terminal reason if the report is truncated.
+      final bounded = entry.length <= _playbackEntryLimit
+          ? entry
+          : '$timestamp\n…\n${entry.substring(entry.length - _playbackEntryLimit + timestamp.length + 3)}';
+      final write = GStorage.localCache.put(_playbackKey, [
+        bounded,
+        ...entries.skip(grouped ? 1 : 0).take(_playbackLimit - 1),
+      ]);
+      _latestPlaybackContext = WeakReference(context);
       await write;
     } catch (_) {
       // Logging must never interrupt recovery.
     }
-  }
-
-  static String _mergePlaybackEntry(String previous, String next) {
-    final lines = <String>{...previous.split('\n')};
-    final additions = next.split('\n').where((line) => line.isNotEmpty);
-    lines.addAll(additions);
-    if (additions.isNotEmpty) {
-      // 末行是最新结论，即使前文已有同样的文字也将它置于末尾。
-      final summary = additions.last;
-      lines
-        ..remove(summary)
-        ..add(summary);
-    }
-    final merged = lines.join('\n');
-    if (merged.length <= _playbackEntryLimit) return merged;
-    const marker = '\n…（合并记录中间内容已截断）…\n';
-    const keep = _playbackEntryLimit - marker.length;
-    const headLength = keep * 2 ~/ 3;
-    const tailLength = keep - headLength;
-    return '${merged.substring(0, headLength)}$marker'
-        '${merged.substring(merged.length - tailLength)}';
   }
 
   static File? _logFile;
@@ -125,8 +104,11 @@ abstract final class LoggerUtils {
   static Future<bool> clearLogs() async {
     try {
       if (Platform.isIOS) {
-        _playbackFailureGroup = null;
-        await GStorage.localCache.deleteAll([_playbackKey, _stageKey]);
+        _latestPlaybackContext = null;
+        await GStorage.localCache.deleteAll([
+          _playbackKey,
+          'iosLastEdrStage.v1',
+        ]);
       }
       if (Pref.enableLog) {
         await JsonFileHandler.add(

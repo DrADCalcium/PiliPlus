@@ -189,9 +189,6 @@ class _LogsPageState extends State<LogsPage> {
       }
     }
     if (Platform.isIOS) {
-      if (LoggerUtils.lastEdrStage case final stage?) {
-        buffer.writeln('最近一次 EDR 播放阶段 $stage');
-      }
       final failures = LoggerUtils.playbackFailures;
       buffer.writeln('播放故障记录共 ${failures.length} 条（最新在前）');
       for (final failure in failures) {
