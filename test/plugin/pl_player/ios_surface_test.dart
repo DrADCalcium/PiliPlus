@@ -450,7 +450,7 @@ void main() {
   });
 
   test(
-    'default system mapping sends measured peak without fixed attach peak',
+    'default mpv mapping sets a fixed peak and disables system metadata',
     () async {
       _setHdrFields(player);
       player.fields.addAll({
@@ -464,22 +464,26 @@ void main() {
         'awaitVideoOutput' => {'started': true, 'failed': false},
         'outputEvidence' => {
           ..._hdrLayer(presented: false),
-          'metadataPeak': 1600,
-          'metadataMode': 'system-pq',
+          'metadataMode': 'none',
         },
         _ => null,
       };
       expect(await surface.attach(42, hwdec: 'videotoolbox'), isTrue);
       final attach = calls.firstWhere((call) => call.method == 'attach');
       final options = (attach.arguments as Map)['options'] as List<dynamic>;
+      expect(_hasOption(options, 'target-colorspace-hint-mode'), isFalse);
+      expect(options, contains(equals(['target-peak', '600'])));
+      expect(options, contains(equals(['tone-mapping', 'spline'])));
+      expect(options, contains(equals(['gamut-mapping-mode', 'perceptual'])));
       expect(
         options,
-        contains(equals(['target-colorspace-hint-mode', 'source'])),
+        contains(
+          equals([
+            'target-gamut',
+            '0.680,0.320,0.265,0.690,0.150,0.060,0.3127,0.3290',
+          ]),
+        ),
       );
-      expect(_hasOption(options, 'target-peak'), isFalse);
-      expect(_hasOption(options, 'tone-mapping'), isFalse);
-      expect(_hasOption(options, 'gamut-mapping-mode'), isFalse);
-      expect(_hasOption(options, 'target-gamut'), isFalse);
       expect(options, contains(equals(['hdr-compute-peak', 'auto'])));
 
       final sample = await surface.inspect();
@@ -489,13 +493,12 @@ void main() {
       );
       final args = evidence.arguments as Map;
       expect(args['handle'], player.handle);
-      expect(args['systemMapping'], isTrue);
-      expect(args['metadataPeak'], 1600.0);
-      expect(args['peakSource'], 'video-out-params/max-cll');
-      expect(sample!.layer.metadataMode, 'system-pq');
-      expect(sample.layer.metadataPeak, 1600);
-      expect(sample.colors['mapping'], 'system');
-      expect(sample.colors['peakSource'], 'video-out-params/max-cll');
+      expect(args['systemMapping'], isFalse);
+      expect(args.containsKey('metadataPeak'), isFalse);
+      expect(args.containsKey('peakSource'), isFalse);
+      expect(sample!.layer.metadataMode, 'none');
+      expect(sample.colors['mapping'], 'mpv');
+      expect(sample.colors.containsKey('peakSource'), isFalse);
       expect(errors, isEmpty);
     },
   );

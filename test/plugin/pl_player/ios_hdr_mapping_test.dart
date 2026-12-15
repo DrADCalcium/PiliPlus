@@ -17,7 +17,7 @@ void main() {
     });
 
     test('对照路径只追加四项实验参数，不设置 trc 或改动 vf', () {
-      final options = const IosHdrMapping(useMpv: true).options;
+      final options = const IosHdrMapping().options;
       expect(options, [
         ['target-peak', '600'],
         ['tone-mapping', 'spline'],
@@ -31,14 +31,6 @@ void main() {
       expect(keys.contains('target-colorspace-hint-mode'), isFalse);
       expect(keys.contains('trc'), isFalse);
       expect(keys.contains('vf'), isFalse);
-    });
-
-    test('默认构造的 useMpv 跟随环境常量', () {
-      const mapping = IosHdrMapping();
-      expect(
-        mapping.useMpv,
-        const bool.fromEnvironment('IOS_HDR_MPV_MAPPING'),
-      );
     });
 
     test('两路 metadataArguments 返回结构互斥', () {

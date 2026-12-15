@@ -19,10 +19,6 @@ on:
         description: Use the Intel macOS 26 runner when Apple Silicon is busy
         type: boolean
         default: false
-      mpv_mapping:
-        description: Compare experimental mpv highlight mapping with the default iOS mapping
-        type: boolean
-        default: false
       simulator:
         description: Check SDR, audio and separate video players in the iOS Simulator
         type: boolean
@@ -65,7 +61,7 @@ jobs:
 
       - name: Build iOS
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --dart-define=IOS_HDR_MPV_MAPPING=${{ inputs.mpv_mapping && 'true' || 'false' }} --no-pub
+          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
           bash tool/check_ios_player.sh build/ios/iphoneos/Runner.app
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...

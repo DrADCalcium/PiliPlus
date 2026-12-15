@@ -1,11 +1,8 @@
 /// iOS HDR 播放的映射参数策略。
 ///
-/// 默认走系统映射路径，只在原有参数后追加色彩空间提示；
-/// `useMpv` 为 true 时走实验性的 mpv 映射参数，仅用于对照，不代表实测结论。
+/// 此回退分支默认使用 mpv 映射。
 final class IosHdrMapping {
-  const IosHdrMapping({
-    this.useMpv = const bool.fromEnvironment('IOS_HDR_MPV_MAPPING'),
-  });
+  const IosHdrMapping({this.useMpv = true});
 
   final bool useMpv;
 
