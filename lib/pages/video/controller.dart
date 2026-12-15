@@ -2956,6 +2956,7 @@ class VideoDetailController extends GetxController
     int? initializedPlayback;
     await playerInit(
       autoplay: play,
+      retryIosSelection: manual,
       onInitSuccess: () {
         initializedPlayback = _playbackId;
       },
@@ -3375,6 +3376,7 @@ class VideoDetailController extends GetxController
     required Duration? seekTo,
     required bool shouldPlay,
     required bool retryRecovery,
+    required bool retrySelection,
     required VoidCallback onAttemptInit,
   }) async {
     final previousCancel = _iosAttemptCancel;
@@ -3437,7 +3439,9 @@ class VideoDetailController extends GetxController
           label: attempt.label,
         ),
     ];
-    final ticket = retryRecovery
+    final ticket = retrySelection
+        ? _iosRecovery.retrySelection(candidates)
+        : retryRecovery
         ? _iosRecovery.retry(candidates: candidates)
         : _iosRecovery.startChain(candidates);
     if (ticket == null) {
@@ -4222,7 +4226,7 @@ class VideoDetailController extends GetxController
     }
     defaultST = playedTime = position;
     _autoPlay.value = true;
-    await playerInit(autoplay: ctx.wasPlaying, retryIosRecovery: true);
+    await playerInit(autoplay: ctx.wasPlaying, retryIosSelection: true);
   }
 
   /// 用户显式重试或在失败弹窗重新选档后，允许重新尝试。
@@ -4247,6 +4251,9 @@ class VideoDetailController extends GetxController
     await playerInit(autoplay: shouldPlay, retryIosRecovery: true);
   }
 
+  bool get canRetryCurrentQuality =>
+      Platform.isIOS && _iosRecovery.isTerminal && !_isControlledVerification;
+
   Future<bool> selectVideoQuality(int quality) async {
     if (_isControlledVerification) {
       SmartDialog.showToast('请先退出验证');
@@ -4254,7 +4261,7 @@ class VideoDetailController extends GetxController
     }
     final previousQa = currentVideoQa.value;
     if (previousQa == null) return false;
-    if (previousQa.code == quality) return true;
+    if (previousQa.code == quality && !canRetryCurrentQuality) return true;
     final content = cid.value;
     final hasPendingBaseline =
         _manualQualityBaseline != null &&
@@ -4321,6 +4328,7 @@ class VideoDetailController extends GetxController
     bool autoFullScreenFlag = false,
     VoidCallback? onInitSuccess,
     bool retryIosRecovery = false,
+    bool retryIosSelection = false,
     bool Function()? shouldContinue,
   }) async {
     final verification = _localVerification;
@@ -4514,6 +4522,7 @@ class VideoDetailController extends GetxController
         seekTo: seek,
         shouldPlay: shouldPlay,
         retryRecovery: retryIosRecovery,
+        retrySelection: retryIosSelection,
         onAttemptInit: () {
           if (!current()) return;
           videoState.value = true;

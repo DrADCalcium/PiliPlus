@@ -1112,7 +1112,7 @@ class HeaderControlState extends State<HeaderControl>
                     return ListTile(
                       dense: true,
                       onTap: () async {
-                        if (isCurr) {
+                        if (isCurr && !videoDetailCtr.canRetryCurrentQuality) {
                           return;
                         }
                         Get.back();

@@ -12,6 +12,25 @@ private final class VideoMetalLayer: CAMetalLayer {
   // Incremented whenever the layer is rebound or leaves the foreground so a
   // late presented callback from the old swapchain cannot confirm a new one.
   private var generation = 0
+  // 脱敏诊断计数，受 `lock` 保护，`resetPresentation()` 时归零。
+  private var drawableAcquiredCount = 0
+  private var drawableNilCount = 0
+  private var presentedCallbackCount = 0
+  private var droppedCallbackCount = 0
+
+  private static let maxCount = Int.max - 1
+
+  private static func bump(_ value: Int) -> Int {
+    value < maxCount ? value + 1 : maxCount
+  }
+
+  struct Counters {
+    var drawableAcquired: Int
+    var drawableNil: Int
+    var presentedCallbacks: Int
+    var droppedCallbacks: Int
+    var generation: Int
+  }
 
   var hasPresentedFrame: Bool {
     lock.lock()
@@ -19,25 +38,49 @@ private final class VideoMetalLayer: CAMetalLayer {
     return presented
   }
 
+  var counters: Counters {
+    lock.lock()
+    defer { lock.unlock() }
+    return Counters(
+      drawableAcquired: drawableAcquiredCount,
+      drawableNil: drawableNilCount,
+      presentedCallbacks: presentedCallbackCount,
+      droppedCallbacks: droppedCallbackCount,
+      generation: generation)
+  }
+
   func resetPresentation() {
     lock.lock()
     presented = false
-    generation += 1
+    generation = Self.bump(generation)
+    drawableAcquiredCount = 0
+    drawableNilCount = 0
+    presentedCallbackCount = 0
+    droppedCallbackCount = 0
     lock.unlock()
   }
 
   override func nextDrawable() -> CAMetalDrawable? {
-    guard let drawable = super.nextDrawable() else { return nil }
+    guard let drawable = super.nextDrawable() else {
+      lock.lock()
+      drawableNilCount = Self.bump(drawableNilCount)
+      lock.unlock()
+      return nil
+    }
     lock.lock()
+    drawableAcquiredCount = Self.bump(drawableAcquiredCount)
     let alreadyPresented = presented
     let currentGeneration = generation
     lock.unlock()
     if !alreadyPresented {
       drawable.addPresentedHandler { [weak self] frame in
-        guard let self, frame.presentedTime > 0 else { return }
+        guard let self else { return }
         self.lock.lock()
-        if self.generation == currentGeneration {
+        if frame.presentedTime > 0 && self.generation == currentGeneration {
           self.presented = true
+          self.presentedCallbackCount = Self.bump(self.presentedCallbackCount)
+        } else {
+          self.droppedCallbackCount = Self.bump(self.droppedCallbackCount)
         }
         self.lock.unlock()
       }
@@ -83,6 +126,29 @@ final class MpvHostView: UIView {
   /// The EDR state `metalLayer` had when it was last committed from the
   /// main thread. Main only.
   private(set) var committedEdr: String?
+
+  /// Number of main-thread EDR enable commits performed for this view.
+  private(set) var edrCommitCount = 0
+
+  /// Whether the layer's real pixel format and colorspace call for EDR.
+  var shouldEnableEdr: Bool {
+    guard let bits = Self.bitsPerComponent(metalLayer.pixelFormat), bits >= 10 else {
+      return false
+    }
+    let name = metalLayer.colorspace?.name.map { $0 as String } ?? "none"
+    return Self.isEdrColorspaceName(name)
+  }
+
+  private static func isEdrColorspaceName(_ name: String) -> Bool {
+    let lowered = name.lowercased()
+    if lowered.isEmpty || lowered == "none" || lowered.contains("sdr") { return false }
+    if lowered.contains("2100") || lowered.contains("pq") || lowered.contains("hlg")
+      || lowered.contains("extendedlinear") || lowered.contains("extended linear")
+    {
+      return true
+    }
+    return false
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -143,6 +209,7 @@ final class MpvHostView: UIView {
   /// Clears the cached EDR state and presented-frame evidence so the next
   /// frame and `commitEdrState()` confirm the current swapchain. Main only.
   func resetLayerEvidence() {
+    disableEdrIfNeeded()
     committedEdr = nil
     (layer as? VideoMetalLayer)?.resetPresentation()
   }
@@ -160,6 +227,7 @@ final class MpvHostView: UIView {
     let metal = metalLayer
     let space = metal.colorspace?.name.map { $0 as String } ?? "none"
     let screen = window?.windowScene?.screen
+    let counters = (layer as? VideoMetalLayer)?.counters
     var values: [String: Any] = [
       "presented": hasPresentedFrame,
       "inWindow": window != nil && screen != nil && bounds.width > 0 && bounds.height > 0,
@@ -169,6 +237,17 @@ final class MpvHostView: UIView {
       "hasEdrMetadata": false,
       "isOpaque": metal.isOpaque,
       "colorspace": space,
+      "drawableAcquiredCount": counters?.drawableAcquired ?? 0,
+      "drawableNilCount": counters?.drawableNil ?? 0,
+      "presentedCallbackCount": counters?.presentedCallbacks ?? 0,
+      "droppedCallbackCount": counters?.droppedCallbacks ?? 0,
+      "layerGeneration": counters?.generation ?? 0,
+      "boundsWidth": Double(bounds.width),
+      "boundsHeight": Double(bounds.height),
+      "drawableWidth": Double(metal.drawableSize.width),
+      "drawableHeight": Double(metal.drawableSize.height),
+      "contentsScale": Double(metal.contentsScale),
+      "edrCommitCount": edrCommitCount,
     ]
     if let bits = Self.bitsPerComponent(metal.pixelFormat) {
       values["bitsPerComponent"] = bits
@@ -215,28 +294,53 @@ final class MpvHostView: UIView {
     }
   }
 
-  /// Re-commits, from the main thread, the EDR flag of `metalLayer` when its
-  /// EDR state changed since the last call. Main only.
+  /// Re-commits, from the main thread, the EDR flag of `metalLayer` to match
+  /// the layer's current format and colorspace. Main only.
   ///
-  /// MoltenVK sets the layer's colorspace, EDR metadata and
-  /// `wantsExtendedDynamicRangeContent` when mpv's VO thread creates the
-  /// swapchain. Toggling the flag in two main-thread transactions ensures
-  /// Core Animation commits the updated EDR state.
+  /// MoltenVK's iOS build never sets `wantsExtendedDynamicRangeContent` even
+  /// after it configures a 10-bit layer with an HDR colorspace, so the main
+  /// thread enables it explicitly once the view is attached and in a window.
+  /// Turning it off when the layer falls back to SDR or leaves the window
+  /// keeps Core Animation from holding stale EDR state.
   func commitEdrState() {
+    guard Thread.isMainThread else { return }
     guard #available(iOS 16.0, *) else { return }
+    if attachedHandle != nil && window != nil && shouldEnableEdr {
+      enableEdrIfNeeded()
+    } else {
+      disableEdrIfNeeded()
+    }
+  }
+
+  @available(iOS 16.0, *)
+  private func enableEdrIfNeeded() {
     let state = Self.edrState(of: metalLayer)
+    let alreadyWanted = metalLayer.wantsExtendedDynamicRangeContent
+    if alreadyWanted && committedEdr == state { return }
+    CATransaction.begin()
+    if alreadyWanted {
+      metalLayer.wantsExtendedDynamicRangeContent = false
+      CATransaction.commit()
+      CATransaction.begin()
+    }
+    metalLayer.wantsExtendedDynamicRangeContent = true
+    CATransaction.commit()
+    committedEdr = Self.edrState(of: metalLayer)
+    edrCommitCount = min(edrCommitCount + 1, Int.max - 1)
+  }
+
+  /// Turns off EDR when it is currently on, inside a transaction. Main only.
+  func disableEdrIfNeeded() {
+    guard Thread.isMainThread else { return }
+    guard #available(iOS 16.0, *) else { return }
     guard metalLayer.wantsExtendedDynamicRangeContent else {
-      committedEdr = state
+      committedEdr = nil
       return
     }
-    guard committedEdr != state else { return }
-    committedEdr = state
     CATransaction.begin()
     metalLayer.wantsExtendedDynamicRangeContent = false
     CATransaction.commit()
-    CATransaction.begin()
-    metalLayer.wantsExtendedDynamicRangeContent = true
-    CATransaction.commit()
+    committedEdr = nil
   }
 
   @available(iOS 16.0, *)

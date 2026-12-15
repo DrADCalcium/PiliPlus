@@ -8,6 +8,18 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+String _waitFailureReason(
+  IosOutputEvaluation evaluation, {
+  required bool timeout,
+}) {
+  final failure = evaluation.failure?.trim();
+  final hasFailure = failure != null && failure.isNotEmpty;
+  final headline = timeout
+      ? (hasFailure ? '等待首帧超时（5秒）：$failure' : '等待首帧超时（5秒）')
+      : (hasFailure ? failure : '不安全的色彩输出');
+  return headline;
+}
+
 /// One platform view per open attempt. It must stay in the tree while the
 /// loading mask is replaced by controls, including a paused first frame.
 final class IosVideoMount {
@@ -48,6 +60,12 @@ final class IosVideoMount {
   OutputStage stage = OutputStage.mounting;
 
   IosOutputEvaluation get observation => _observation;
+
+  /// True when the latest captured failure was a VideoToolbox output that
+  /// dropped below 10-bit (for example an 8-bit BGRA fallback). Upper layers
+  /// can use this to retry with controlled high-precision software decoding.
+  bool get hardwareBitDepthRejected => _observation.hardwareBitDepthRejected;
+
   bool get presented =>
       !_cancelled &&
       !_failed &&
@@ -119,7 +137,11 @@ final class IosVideoMount {
     throw StateError('Host cancelled');
   }
 
-  Future<IosVideoOutput> bind(NativePlayer player, String? hwdec) async {
+  Future<IosVideoOutput> bind(
+    NativePlayer player,
+    String? hwdec, {
+    String? vf,
+  }) async {
     final id = await _created.future;
     if (_cancelled || id == null) throw StateError('Host cancelled');
     final surface = _surface = IosHdrSurface(
@@ -128,7 +150,7 @@ final class IosVideoMount {
         if (!_cancelled) onFailure('原生视频图层配置失败');
       },
     );
-    if (!await surface.attach(id, hwdec: hwdec) || _cancelled) {
+    if (!await surface.attach(id, hwdec: hwdec, vf: vf) || _cancelled) {
       await surface.detach();
       throw StateError('Surface rejected');
     }
@@ -181,7 +203,7 @@ final class IosVideoMount {
         // colour negotiation settles; recheck briefly before aborting.
         if (!fatalSince.isRunning) fatalSince.start();
         if (fatalSince.elapsed > const Duration(milliseconds: 1200)) {
-          final reason = evaluation.failure ?? '不安全的色彩输出';
+          final reason = _waitFailureReason(evaluation, timeout: false);
           _setObservation(evaluation.markUnsafe(reason, fatal: true));
           throw StateError(reason);
         }
@@ -191,7 +213,7 @@ final class IosVideoMount {
           ..reset();
       }
       if (rendering.elapsed > const Duration(seconds: 5)) {
-        final reason = evaluation.failure ?? '未呈现可确认的视频帧';
+        final reason = _waitFailureReason(evaluation, timeout: true);
         _setObservation(evaluation.markUnsafe(reason, fatal: true));
         throw TimeoutException(reason);
       }
@@ -317,10 +339,20 @@ final class IosVideoMount {
     decoder: previous.decoder,
     sourcePixelFormat: previous.sourcePixelFormat,
     filterPixelFormat: previous.filterPixelFormat,
+    sourceHwPixelFormat: previous.sourceHwPixelFormat,
+    filterHwPixelFormat: previous.filterHwPixelFormat,
+    sourceColormatrix: previous.sourceColormatrix,
+    filterColormatrix: previous.filterColormatrix,
+    currentVo: previous.currentVo,
+    voConfigured: previous.voConfigured,
     sourceBitDepth: previous.sourceBitDepth,
     filterBitDepth: previous.filterBitDepth,
     layer: null,
-    reshapingVerified: null,
+    reshapingStatus:
+        previous.reshapingStatus == IosReshapingStatus.notApplicable
+        ? IosReshapingStatus.notApplicable
+        : IosReshapingStatus.unchecked,
+    hardwareBitDepthRejected: false,
   );
 
   Future<void> _inspect() async {

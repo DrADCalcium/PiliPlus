@@ -582,6 +582,27 @@ class RecoveryLedger {
     return startChain(candidates ?? _candidates);
   }
 
+  /// 用户显式重新选择画质或轨道：只清理本次候选对应的失败记录并开启新链。
+  ///
+  /// 仅移除 [candidates] 命中的失败记录及这些轨道已占用的续期、备用地址计数，
+  /// 其他未选中候选的失败记录保持不变。不重置能力版本、待观察能力和自动
+  /// 能力重置计数，避免反复手动选择放大自动恢复预算。新链内仍按顺序淘汰每个
+  /// 候选；自动恢复路径不应调用本方法，仍使用 [startChain] 防循环。
+  RecoveryTicket? retrySelection(List<RecoveryCandidate> candidates) {
+    if (_contentId == null) {
+      throw StateError('调用 retrySelection 前需要先调用 beginContent');
+    }
+    for (final candidate in candidates) {
+      final key = keyFor(candidate);
+      _records.remove(key);
+      final scope = _TrackScope(key.contentId, key.track);
+      _renewals.remove(scope);
+      _addressSwitches.remove(scope);
+    }
+    _downgradeNotified = false;
+    return startChain(candidates);
+  }
+
   /// 生成候选在当前内容与能力版本下的失败记录标识。
   RecoveryKey keyFor(RecoveryCandidate candidate) {
     final content = _contentId;

@@ -21,11 +21,28 @@ final class IosLayerEvidence {
     required this.hasEdrMetadata,
     required this.edrHeadroom,
     required this.potentialHeadroom,
+    this.drawableAcquiredCount,
+    this.drawableNilCount,
+    this.presentedCallbackCount,
+    this.droppedCallbackCount,
+    this.layerGeneration,
+    this.boundsWidth,
+    this.boundsHeight,
+    this.drawableWidth,
+    this.drawableHeight,
+    this.contentsScale,
+    this.edrCommitCount,
   });
 
   factory IosLayerEvidence.fromMap(Object? raw) {
     final map = raw is Map ? raw : const {};
     T? read<T>(String key) => map[key] is T ? map[key] as T : null;
+    int? integer(String key) {
+      final value = map[key];
+      if (value is! num || !value.isFinite) return null;
+      return value.toInt();
+    }
+
     double? number(String key) {
       final value = map[key];
       if (value is! num) return null;
@@ -37,14 +54,25 @@ final class IosLayerEvidence {
       presented: read<bool>('presented') == true,
       inWindow: read<bool>('inWindow') == true,
       pixelFormat: read<String>('pixelFormat'),
-      pixelFormatRaw: read<num>('pixelFormatRaw')?.toInt(),
-      bitsPerComponent: read<num>('bitsPerComponent')?.toInt(),
+      pixelFormatRaw: integer('pixelFormatRaw'),
+      bitsPerComponent: integer('bitsPerComponent'),
       colorspace: read<String>('colorspace'),
       wantsExtendedDynamicRangeContent:
           read<bool>('wantsExtendedDynamicRangeContent') == true,
       hasEdrMetadata: read<bool>('hasEdrMetadata') == true,
       edrHeadroom: number('edrHeadroom'),
       potentialHeadroom: number('potentialHeadroom'),
+      drawableAcquiredCount: integer('drawableAcquiredCount'),
+      drawableNilCount: integer('drawableNilCount'),
+      presentedCallbackCount: integer('presentedCallbackCount'),
+      droppedCallbackCount: integer('droppedCallbackCount'),
+      layerGeneration: integer('layerGeneration'),
+      boundsWidth: number('boundsWidth'),
+      boundsHeight: number('boundsHeight'),
+      drawableWidth: number('drawableWidth'),
+      drawableHeight: number('drawableHeight'),
+      contentsScale: number('contentsScale'),
+      edrCommitCount: integer('edrCommitCount'),
     );
   }
 
@@ -58,18 +86,74 @@ final class IosLayerEvidence {
   final bool hasEdrMetadata;
   final double? edrHeadroom;
   final double? potentialHeadroom;
+  final int? drawableAcquiredCount;
+  final int? drawableNilCount;
+  final int? presentedCallbackCount;
+  final int? droppedCallbackCount;
+  final int? layerGeneration;
+  final double? boundsWidth;
+  final double? boundsHeight;
+  final double? drawableWidth;
+  final double? drawableHeight;
+  final double? contentsScale;
+  final int? edrCommitCount;
 
-  bool get highPrecision =>
-      bitsPerComponent != null && bitsPerComponent! >= 10;
+  bool get highPrecision => bitsPerComponent != null && bitsPerComponent! >= 10;
 
   String get report {
     final edr = wantsExtendedDynamicRangeContent ? '是' : '否';
     final headroom = potentialHeadroom?.toStringAsFixed(2) ?? '未知';
-    return '图层 ${pixelFormat ?? "未确认"} '
-        '${bitsPerComponent ?? "?"}bit · ${colorspace ?? "未知"} · '
-        'EDR $edr · 潜在余量 $headroom · '
-        '已呈现帧 ${presented && inWindow ? "是" : "否"}';
+    final stats = <String>[
+      if (drawableAcquiredCount != null || drawableNilCount != null)
+        'drawable 获取 ${drawableAcquiredCount ?? "?"}/nil ${drawableNilCount ?? "?"}',
+      if (presentedCallbackCount != null || droppedCallbackCount != null)
+        '回调 ${presentedCallbackCount ?? "?"}/丢弃 ${droppedCallbackCount ?? "?"}',
+      if (layerGeneration != null) '代次 $layerGeneration',
+      if (boundsWidth != null || boundsHeight != null)
+        '窗口尺寸 ${_formatMetric(boundsWidth)}×${_formatMetric(boundsHeight)}',
+      if (drawableWidth != null || drawableHeight != null)
+        'drawable 尺寸 ${_formatMetric(drawableWidth)}×${_formatMetric(drawableHeight)}',
+      if (contentsScale != null) '缩放 ${_formatMetric(contentsScale)}',
+      if (edrCommitCount != null) 'EDR 提交 $edrCommitCount',
+    ];
+    return [
+      '图层 ${pixelFormat ?? "未确认"} ${bitsPerComponent ?? "?"}bit',
+      colorspace ?? '未知',
+      'EDR $edr',
+      '潜在余量 $headroom',
+      '已呈现帧 ${presented && inWindow ? "是" : "否"}',
+      ...stats,
+    ].join(' · ');
   }
+}
+
+String _formatMetric(double? value) {
+  if (value == null) return '?';
+  if (value == value.roundToDouble()) return value.round().toString();
+  return value.toStringAsFixed(1);
+}
+
+/// Whether a Dolby Vision dynamic reshaping check was applicable and what it
+/// proved. It is kept separate from [IosOutputEvaluation.reshapingVerified]
+/// so callers that only read the nullable bool keep their old semantics:
+/// unsafe/not-yet-checked dynamic output still exposes null, never true.
+enum IosReshapingStatus {
+  notApplicable('不适用'),
+  unchecked('未检查'),
+  verified('已验证'),
+  unconfirmed('未确认');
+
+  const IosReshapingStatus(this.label);
+  final String label;
+
+  bool? get verifiedValue => switch (this) {
+    verified => true,
+    unconfirmed => false,
+    notApplicable || unchecked => null,
+  };
+
+  @override
+  String toString() => label;
 }
 
 /// Colour and decoder evidence for one current video frame.
@@ -91,7 +175,14 @@ final class IosOutputEvaluation {
     required this.sourceBitDepth,
     required this.filterBitDepth,
     required this.layer,
-    required this.reshapingVerified,
+    this.reshapingStatus = IosReshapingStatus.notApplicable,
+    this.sourceHwPixelFormat,
+    this.filterHwPixelFormat,
+    this.sourceColormatrix,
+    this.filterColormatrix,
+    this.currentVo,
+    this.voConfigured = false,
+    this.hardwareBitDepthRejected = false,
   });
 
   static const unknown = IosOutputEvaluation(
@@ -111,7 +202,6 @@ final class IosOutputEvaluation {
     sourceBitDepth: null,
     filterBitDepth: null,
     layer: null,
-    reshapingVerified: null,
   );
 
   final bool safe;
@@ -127,10 +217,25 @@ final class IosOutputEvaluation {
   final String? decoder;
   final String? sourcePixelFormat;
   final String? filterPixelFormat;
+  final String? sourceHwPixelFormat;
+  final String? filterHwPixelFormat;
+  final String? sourceColormatrix;
+  final String? filterColormatrix;
+  final String? currentVo;
+  final bool voConfigured;
   final int? sourceBitDepth;
   final int? filterBitDepth;
   final IosLayerEvidence? layer;
-  final bool? reshapingVerified;
+  final IosReshapingStatus reshapingStatus;
+  bool? get reshapingVerified => reshapingStatus.verifiedValue;
+
+  /// True only when VideoToolbox hardware decoding was rejected because its
+  /// output dropped below 10-bit (for example an 8-bit BGRA fallback). Upper
+  /// layers can use this to retry with controlled high-precision software
+  /// decoding without treating every output failure as a bit-depth fallback.
+  final bool hardwareBitDepthRejected;
+
+  bool get isSoftwareDecoder => decoder == 'no';
 
   String get layerPixelFormat => layer?.pixelFormat ?? '';
   String get layerColorspace => layer?.colorspace ?? '';
@@ -155,20 +260,38 @@ final class IosOutputEvaluation {
         sourceBitDepth: sourceBitDepth,
         filterBitDepth: filterBitDepth,
         layer: layer,
-        reshapingVerified: reshapingVerified,
+        reshapingStatus: reshapingStatus,
+        sourceHwPixelFormat: sourceHwPixelFormat,
+        filterHwPixelFormat: filterHwPixelFormat,
+        sourceColormatrix: sourceColormatrix,
+        filterColormatrix: filterColormatrix,
+        currentVo: currentVo,
+        voConfigured: voConfigured,
+        hardwareBitDepthRejected: hardwareBitDepthRejected,
       );
+
+  String get _decoderText => decoder == null
+      ? '未确认'
+      : decoder == 'no'
+      ? '软件解码 (no)'
+      : decoder!;
 
   String get report => [
     '已确认输出 ${confirmed.label}${safe ? '' : '（未安全输出）'}',
     '源 ${sourcePrimaries ?? "未确认"} / ${sourceGamma ?? "未确认"} · '
-        '${sourcePixelFormat ?? "未确认"} '
+        'pixelformat=${sourcePixelFormat ?? "未确认"} · '
+        'hw-pixelformat=${sourceHwPixelFormat ?? "未确认"} · '
+        'colormatrix=${sourceColormatrix ?? "未确认"} · '
         '${sourceBitDepth != null ? '${sourceBitDepth}bit' : "色深未知"}',
     '滤镜后 ${filterPrimaries ?? "未确认"} / ${filterGamma ?? "未确认"} · '
-        '${filterPixelFormat ?? "未确认"} '
+        'pixelformat=${filterPixelFormat ?? "未确认"} · '
+        'hw-pixelformat=${filterHwPixelFormat ?? "未确认"} · '
+        'colormatrix=${filterColormatrix ?? "未确认"} · '
         '${filterBitDepth != null ? '${filterBitDepth}bit' : "色深未知"}',
     '目标 ${targetPrimaries ?? "未确认"} / ${targetGamma ?? "未确认"}',
-    '解码 ${decoder ?? "未确认"} · 动态重塑 '
-        '${reshapingVerified == true ? "已验证" : reshapingVerified == false ? "未确认" : "不适用"}',
+    'current-vo=${currentVo ?? "未确认"} · '
+        'vo-configured=${voConfigured ? "yes" : "no"}',
+    '解码 $_decoderText · 动态重塑 ${reshapingStatus.label}',
     if (layer != null) layer!.report,
     if (failure != null) '原因 $failure',
   ].join('\n');
@@ -301,6 +424,65 @@ bool _hasReshapingPass(NativePlayer player) {
   return false;
 }
 
+String _notPresentedFailure({
+  required IosLayerEvidence? layer,
+  required String currentVo,
+  required String voConfiguredRaw,
+}) {
+  if (layer == null) return '原生视频图层未绑定';
+  final boundsInvalid =
+      (layer.boundsWidth != null && layer.boundsWidth! <= 0) ||
+      (layer.boundsHeight != null && layer.boundsHeight! <= 0);
+  final drawableInvalid =
+      (layer.drawableWidth != null && layer.drawableWidth! <= 0) ||
+      (layer.drawableHeight != null && layer.drawableHeight! <= 0);
+  if (!layer.inWindow || boundsInvalid || drawableInvalid) {
+    final details = <String>[
+      if (layer.boundsWidth != null || layer.boundsHeight != null)
+        'bounds ${_formatMetric(layer.boundsWidth)}×${_formatMetric(layer.boundsHeight)}',
+      if (layer.drawableWidth != null || layer.drawableHeight != null)
+        'drawable ${_formatMetric(layer.drawableWidth)}×${_formatMetric(layer.drawableHeight)}',
+    ];
+    return '原生视频图层不在窗口或尺寸无效'
+        '${details.isEmpty ? '' : '（${details.join('，')}）'}';
+  }
+  if (currentVo != 'gpu-next') {
+    return 'VO 未就绪(current-vo=${currentVo.isEmpty ? "未确认" : currentVo})';
+  }
+  if (voConfiguredRaw != 'yes') {
+    return '视频输出未配置'
+        '(vo-configured=${voConfiguredRaw.isEmpty ? "未确认" : voConfiguredRaw})';
+  }
+  final acquired = layer.drawableAcquiredCount;
+  final nilCount = layer.drawableNilCount;
+  final presentedCallbacks = layer.presentedCallbackCount;
+  final dropped = layer.droppedCallbackCount;
+  if (acquired != null && acquired > 0) {
+    if (presentedCallbacks == null || presentedCallbacks == 0) {
+      final extras = <String>[
+        if (nilCount != null && nilCount > 0) 'drawable nil=$nilCount次',
+        if (dropped != null && dropped > 0) '丢弃回调=$dropped次',
+      ];
+      return '已获取 drawable($acquired次)但未收到呈现回调'
+          '${extras.isEmpty ? '' : '（${extras.join('，')}）'}';
+    }
+    final extras = <String>[
+      '呈现回调=$presentedCallbacks次',
+      if (dropped != null) '丢弃回调=$dropped次',
+    ];
+    return '已获取 drawable($acquired次)但当前帧未呈现'
+        '（${extras.join('，')}）';
+  }
+  if (nilCount != null && nilCount > 0) {
+    return '尚未获取 drawable(nil=$nilCount次)';
+  }
+  if (acquired != null) {
+    return '尚未获取 drawable(获取=$acquired次'
+        '${nilCount != null ? '，nil=$nilCount次' : ''})';
+  }
+  return '尚未呈现可确认的视频帧（未收到呈现回调）';
+}
+
 /// Decide whether the currently bound iOS output is safe to reveal. All
 /// evidence comes from mpv's current properties and the native layer report;
 /// missing evidence stays unknown instead of being treated as success.
@@ -341,7 +523,12 @@ IosOutputEvaluation evaluateIosOutput(
     pixelFormatBitDepth(filterHwPixelFormat),
   );
   final currentVo = read('current-vo');
-  final configured = read('vo-configured') == 'yes';
+  final voConfiguredRaw = read('vo-configured');
+  final configured = voConfiguredRaw == 'yes';
+  final dolbyDynamic = mode != null && !mode.useBaseLayer;
+  var dynamicStatus = dolbyDynamic
+      ? IosReshapingStatus.unchecked
+      : IosReshapingStatus.notApplicable;
   // I/P/B is optional decoder metadata. The bound Metal drawable's
   // presentation callback is the frame evidence, even for VideoToolbox.
   final presented =
@@ -356,45 +543,38 @@ IosOutputEvaluation evaluateIosOutput(
     required bool fatal,
     required ConfirmedOutput confirmed,
     String? failure,
-    bool? reshaping,
-  }) => IosOutputEvaluation(
-    safe: safe,
-    fatal: fatal,
-    confirmed: confirmed,
-    failure: failure,
-    sourcePrimaries: sourcePrimaries,
-    sourceGamma: sourceGamma,
-    filterPrimaries: filterPrimaries,
-    filterGamma: filterGamma,
-    targetPrimaries: targetPrimaries,
-    targetGamma: targetGamma,
-    decoder: decoder,
-    sourcePixelFormat: sourcePixelFormat,
-    filterPixelFormat: filterPixelFormat,
-    sourceBitDepth: sourceBits,
-    filterBitDepth: filterBits,
-    layer: layer,
-    reshapingVerified: reshaping,
-  );
-
-  if (!presented) {
-    return result(
-      safe: false,
-      fatal: false,
-      confirmed: ConfirmedOutput.unknown,
-      failure: layer == null ? '原生视频图层未绑定' : '尚未呈现可确认的视频帧',
-    );
-  }
-  if (decoder == null) {
-    return result(
-      safe: false,
-      fatal: true,
-      confirmed: ConfirmedOutput.unknown,
-      failure: '解码器未确认',
+    IosReshapingStatus? reshapingStatus,
+    bool hardwareRejected = false,
+  }) {
+    final status = reshapingStatus ?? dynamicStatus;
+    return IosOutputEvaluation(
+      safe: safe,
+      fatal: fatal,
+      confirmed: confirmed,
+      failure: failure,
+      sourcePrimaries: sourcePrimaries,
+      sourceGamma: sourceGamma,
+      filterPrimaries: filterPrimaries,
+      filterGamma: filterGamma,
+      targetPrimaries: targetPrimaries,
+      targetGamma: targetGamma,
+      decoder: decoder,
+      sourcePixelFormat: sourcePixelFormat,
+      filterPixelFormat: filterPixelFormat,
+      sourceHwPixelFormat: sourceHwPixelFormat,
+      filterHwPixelFormat: filterHwPixelFormat,
+      sourceColormatrix: sourceColormatrix,
+      filterColormatrix: filterColormatrix,
+      currentVo: currentVo,
+      voConfigured: configured,
+      sourceBitDepth: sourceBits,
+      filterBitDepth: filterBits,
+      layer: layer,
+      reshapingStatus: status,
+      hardwareBitDepthRejected: hardwareRejected,
     );
   }
 
-  final dolbyDynamic = mode != null && !mode.useBaseLayer;
   final sourceHdr = sourceGamma == 'pq' || sourceGamma == 'hlg';
   final filterHdr = filterGamma == 'pq' || filterGamma == 'hlg';
   final targetHdr = targetGamma == 'pq' || targetGamma == 'hlg';
@@ -405,6 +585,34 @@ IosOutputEvaluation evaluateIosOutput(
       sourceColormatrix == 'dolbyvision' ||
       filterColormatrix == 'dolbyvision' ||
       mode != null;
+
+  // Track a measured precision loss even when the same frame never reaches
+  // the screen. A presentation timeout alone must not trigger software decode.
+  if (!presented) {
+    return result(
+      safe: false,
+      fatal: false,
+      confirmed: ConfirmedOutput.unknown,
+      hardwareRejected:
+          expectHdr &&
+          decoder?.contains('videotoolbox') == true &&
+          ((sourceBits != null && sourceBits < 10) ||
+              (filterBits != null && filterBits < 10)),
+      failure: _notPresentedFailure(
+        layer: layer,
+        currentVo: currentVo,
+        voConfiguredRaw: voConfiguredRaw,
+      ),
+    );
+  }
+  if (decoder == null) {
+    return result(
+      safe: false,
+      fatal: true,
+      confirmed: ConfirmedOutput.unknown,
+      failure: '解码器未确认',
+    );
+  }
 
   if (!expectHdr) {
     if (sourceGamma == null ||
@@ -454,7 +662,8 @@ IosOutputEvaluation evaluateIosOutput(
   }
 
   // Hardware VideoToolbox must keep 10-bit precision (P010 or better); a
-  // software decoder is also acceptable when its output stays 10-bit-or-more.
+  // software decoder (hwdec-current=no) is also acceptable when its output
+  // stays 10-bit-or-more. Requesting a format is never proof by itself.
   if (decoder.contains('videotoolbox')) {
     final hwFormat = sourceHwPixelFormat ?? sourcePixelFormat;
     final hwBits = pixelFormatBitDepth(hwFormat);
@@ -464,6 +673,7 @@ IosOutputEvaluation evaluateIosOutput(
         fatal: true,
         confirmed: ConfirmedOutput.unknown,
         failure: 'VideoToolbox 输出 $hwFormat 不是 10 位，已拒绝有损转换',
+        hardwareRejected: true,
       );
     }
   }
@@ -473,6 +683,7 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: true,
       confirmed: ConfirmedOutput.unknown,
       failure: '解码后色深为 $sourceBits 位，已拒绝有损转换',
+      hardwareRejected: decoder.contains('videotoolbox'),
     );
   }
   if (filterBits != null && filterBits < 10) {
@@ -481,6 +692,7 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: true,
       confirmed: ConfirmedOutput.unknown,
       failure: '滤镜后色深为 $filterBits 位，已拒绝有损转换',
+      hardwareRejected: decoder.contains('videotoolbox'),
     );
   }
   if (sourceBits == null || filterBits == null) {
@@ -513,41 +725,58 @@ IosOutputEvaluation evaluateIosOutput(
     );
   }
 
-  bool? reshaping;
   if (dolbyDynamic) {
     // The initialization segment's RPU flag only selected this candidate.
     // Reveal requires the current frame to retain the DV matrix through the
     // filter chain and a fresh libplacebo reshaping pass.
     if (sourceColormatrix != 'dolbyvision' ||
         filterColormatrix != 'dolbyvision') {
+      dynamicStatus = IosReshapingStatus.unconfirmed;
       return result(
         safe: false,
         fatal: false,
         confirmed: ConfirmedOutput.unknown,
-        failure: '杜比视界信号在滤镜后未保留',
+        failure:
+            '杜比视界信号在滤镜后未保留'
+            '（源 ${sourceColormatrix ?? "未确认"}，'
+            '滤镜后 ${filterColormatrix ?? "未确认"}）',
       );
     }
     if (!_hasReshapingPass(player)) {
+      dynamicStatus = IosReshapingStatus.unconfirmed;
       return result(
         safe: false,
         fatal: false,
         confirmed: ConfirmedOutput.unknown,
         failure: '未确认杜比视界动态重塑',
-        reshaping: false,
       );
     }
-    reshaping = true;
+    dynamicStatus = IosReshapingStatus.verified;
   } else if (mode != null && mode.useBaseLayer) {
     // A compatible layer must prove its real post-filter transfer function and
     // that Dolby Vision processing was actually disabled (plain BT.2020-NCL
-    // matrix, not the DV matrix).
-    if (filterGamma != mode.transfer ||
-        filterColormatrix != 'bt.2020-ncl') {
+    // matrix, not the DV matrix). Never fabricate a base-layer signal.
+    if (filterColormatrix == 'dolbyvision') {
       return result(
         safe: false,
         fatal: false,
         confirmed: ConfirmedOutput.unknown,
-        failure: '杜比视界兼容层信号与预期不符',
+        failure:
+            '杜比视界兼容层仍保留杜比视界矩阵，信号与预期不符'
+            '（需 ${mode.transfer}/bt.2020-ncl，'
+            '实际 ${filterGamma ?? "未确认"}/$filterColormatrix）',
+      );
+    }
+    if (filterGamma != mode.transfer || filterColormatrix != 'bt.2020-ncl') {
+      return result(
+        safe: false,
+        fatal: false,
+        confirmed: ConfirmedOutput.unknown,
+        failure:
+            '杜比视界兼容层信号与预期不符'
+            '（需 ${mode.transfer}/bt.2020-ncl，'
+            '实际 ${filterGamma ?? "未确认"}/'
+            '${filterColormatrix ?? "未确认"}）',
       );
     }
   }
@@ -558,7 +787,6 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: false,
       confirmed: ConfirmedOutput.unknown,
       failure: '渲染目标不是 HDR BT.2020',
-      reshaping: reshaping,
     );
   }
 
@@ -568,7 +796,6 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: false,
       confirmed: ConfirmedOutput.unknown,
       failure: '原生视频图层不在窗口内',
-      reshaping: reshaping,
     );
   }
   if (!layer.highPrecision) {
@@ -577,7 +804,6 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: true,
       confirmed: ConfirmedOutput.unknown,
       failure: '图层像素格式 ${layer.pixelFormat ?? "未知"} 不是 10 位以上',
-      reshaping: reshaping,
     );
   }
   if (!layer.wantsExtendedDynamicRangeContent) {
@@ -585,8 +811,7 @@ IosOutputEvaluation evaluateIosOutput(
       safe: false,
       fatal: false,
       confirmed: ConfirmedOutput.unknown,
-      failure: '图层未启用扩展动态范围',
-      reshaping: reshaping,
+      failure: '图层未启用扩展动态范围（EDR）',
     );
   }
   if (layer.potentialHeadroom == null || layer.potentialHeadroom! <= 1) {
@@ -595,7 +820,6 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: false,
       confirmed: ConfirmedOutput.unknown,
       failure: '当前屏幕 EDR 余量未确认',
-      reshaping: reshaping,
     );
   }
 
@@ -608,7 +832,6 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: false,
       confirmed: ConfirmedOutput.unknown,
       failure: '图层色域与渲染目标不一致：${layer.colorspace ?? "未知"}',
-      reshaping: reshaping,
     );
   }
   final directPq =
@@ -627,7 +850,6 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: false,
       confirmed: ConfirmedOutput.unknown,
       failure: '图层为扩展线性色彩空间，未确认实际线性转换，无法确认输出传递函数匹配：${layer.colorspace ?? "未知"}',
-      reshaping: reshaping,
     );
   }
   if (targetGamma == 'pq' && directPq && !directHlg) {
@@ -640,12 +862,11 @@ IosOutputEvaluation evaluateIosOutput(
       fatal: false,
       confirmed: ConfirmedOutput.unknown,
       failure: '图层传递函数与渲染目标不一致：${layer.colorspace ?? "未知"}',
-      reshaping: reshaping,
     );
   }
 
   final ConfirmedOutput confirmed;
-  if (dolbyDynamic && reshaping == true) {
+  if (dolbyDynamic && dynamicStatus == IosReshapingStatus.verified) {
     confirmed = ConfirmedOutput.edrMapped;
   } else if (targetGamma == 'pq') {
     confirmed = ConfirmedOutput.pqBt2020;
@@ -656,7 +877,6 @@ IosOutputEvaluation evaluateIosOutput(
     safe: true,
     fatal: false,
     confirmed: confirmed,
-    reshaping: reshaping,
   );
 }
 
@@ -699,7 +919,15 @@ final class IosHdrSurface {
 
   /// Call from onPlatformViewCreated. Success means only that mpv accepted
   /// the host. It does not confirm first frame, display headroom or HDR.
-  Future<bool> attach(int viewId, {required String? hwdec}) async {
+  ///
+  /// Request P010 only for VideoToolbox. Measured precision is checked separately.
+  /// [vf] is applied in the same pre-output option list so Dolby Vision
+  /// filter timing is in place before `vid=auto` enables the output.
+  Future<bool> attach(
+    int viewId, {
+    required String? hwdec,
+    String? vf,
+  }) async {
     if (_used || _cancelled) return false;
     _used = true;
     try {
@@ -714,6 +942,8 @@ final class IosHdrSurface {
       if (handle == 0) return false;
       _handle = handle;
       _player.release.add(detach);
+      final effectiveHwdec = hwdecOption(hwdec);
+      final effectiveVf = vf?.trim();
       await _channel
           .invokeMethod<void>('attach', {
             'handle': handle,
@@ -722,7 +952,11 @@ final class IosHdrSurface {
               ['gpu-api', 'vulkan'],
               ['gpu-context', 'moltenvk'],
               ['target-colorspace-hint', 'yes'],
-              ['hwdec', hwdecOption(hwdec)],
+              ['hwdec', effectiveHwdec],
+              if (effectiveHwdec.contains('videotoolbox'))
+                ['hwdec-image-format', 'p010'],
+              if (effectiveVf != null && effectiveVf.isNotEmpty)
+                ['vf', effectiveVf],
               // Restore the quality settings disabled by NativePlayer._create
               // for the texture renderer, before the plugin enables video.
               ['scale', 'lanczos'],

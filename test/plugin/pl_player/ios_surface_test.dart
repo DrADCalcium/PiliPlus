@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_surface.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -30,6 +33,52 @@ class _Player extends Fake implements NativePlayer {
     return 0x100000042;
   }
 }
+
+Map<String, Object?> _hdrLayer({bool presented = true}) => {
+  'presented': presented,
+  'inWindow': true,
+  'pixelFormat': 'rgb10a2Unorm',
+  'bitsPerComponent': 10,
+  'colorspace': 'kCGColorSpaceITUR_2100_PQ',
+  'wantsExtendedDynamicRangeContent': true,
+  'potentialHeadroom': 8.0,
+};
+
+void _setHdrFields(
+  _Player player, {
+  String hwdec = 'videotoolbox',
+  String sourceMatrix = 'bt.2020-ncl',
+  String filterMatrix = 'bt.2020-ncl',
+  String sourcePixelFormat = 'p010le',
+  String filterPixelFormat = 'p010le',
+  String sourceHwPixelFormat = 'p010le',
+  String filterHwPixelFormat = 'p010le',
+  String sourceGamma = 'pq',
+  String filterGamma = 'pq',
+  String targetGamma = 'pq',
+}) {
+  player.fields.addAll({
+    'current-vo': 'gpu-next',
+    'vo-configured': 'yes',
+    'hwdec-current': hwdec,
+    'video-params/primaries': 'bt.2020',
+    'video-params/gamma': sourceGamma,
+    'video-params/pixelformat': sourcePixelFormat,
+    'video-params/hw-pixelformat': sourceHwPixelFormat,
+    'video-params/colormatrix': sourceMatrix,
+    'video-out-params/primaries': 'bt.2020',
+    'video-out-params/gamma': filterGamma,
+    'video-out-params/pixelformat': filterPixelFormat,
+    'video-out-params/hw-pixelformat': filterHwPixelFormat,
+    'video-out-params/colormatrix': filterMatrix,
+    'video-target-params/primaries': 'bt.2020',
+    'video-target-params/gamma': targetGamma,
+  });
+}
+
+bool _hasOption(List<dynamic> options, String name) => options.any(
+  (option) => option is List && option.isNotEmpty && option[0] == name,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -69,8 +118,11 @@ void main() {
       'current-vo': 'gpu-next',
       'vo-configured': 'yes',
       'hwdec-current': 'videotoolbox',
-      for (final group in ['video-params', 'video-out-params', 'video-target-params'])
-        ...{'$group/primaries': 'bt.2020', '$group/gamma': 'pq'},
+      for (final group in [
+        'video-params',
+        'video-out-params',
+        'video-target-params',
+      ]) ...{'$group/primaries': 'bt.2020', '$group/gamma': 'pq'},
       'video-params/hw-pixelformat': 'p010le',
       'video-out-params/hw-pixelformat': 'p010le',
     });
@@ -112,7 +164,10 @@ void main() {
       expect(args['handle'], player.handle);
       expect(args['viewId'], 42);
       expect(args['options'], contains(equals(['gpu-context', 'moltenvk'])));
-      expect(args['options'], contains(equals(['target-colorspace-hint', 'yes'])));
+      expect(
+        args['options'],
+        contains(equals(['target-colorspace-hint', 'yes'])),
+      );
       expect(args['options'], contains(equals(['hwdec', 'videotoolbox'])));
       expect(args['options'], contains(equals(['dither', 'fruit'])));
       expect(args['options'], contains(equals(['hdr-compute-peak', 'auto'])));
@@ -212,5 +267,334 @@ void main() {
     expect(calls.last.method, 'detach');
     expect(player.release, isEmpty);
     expect(player.stream.params.hasListener, isFalse);
+  });
+
+  test('layer evidence parses bounded native statistics for report', () {
+    final evidence = IosLayerEvidence.fromMap({
+      ..._hdrLayer(presented: false),
+      'drawableAcquiredCount': 3,
+      'drawableNilCount': 1,
+      'presentedCallbackCount': 0,
+      'droppedCallbackCount': 2,
+      'layerGeneration': 7,
+      'boundsWidth': 390.5,
+      'boundsHeight': 844.0,
+      'drawableWidth': 1170.0,
+      'drawableHeight': 2532.0,
+      'contentsScale': 3.0,
+      'edrCommitCount': 2,
+    });
+    expect(evidence.drawableAcquiredCount, 3);
+    expect(evidence.drawableNilCount, 1);
+    expect(evidence.presentedCallbackCount, 0);
+    expect(evidence.droppedCallbackCount, 2);
+    expect(evidence.layerGeneration, 7);
+    expect(evidence.boundsWidth, 390.5);
+    expect(evidence.boundsHeight, 844.0);
+    expect(evidence.drawableWidth, 1170.0);
+    expect(evidence.drawableHeight, 2532.0);
+    expect(evidence.contentsScale, 3.0);
+    expect(evidence.edrCommitCount, 2);
+    expect(evidence.report, contains('drawable 获取 3/nil 1'));
+    expect(evidence.report, contains('回调 0/丢弃 2'));
+    expect(evidence.report, contains('代次 7'));
+    expect(evidence.report, contains('窗口尺寸 390.5×844'));
+    expect(evidence.report, contains('drawable 尺寸 1170×2532'));
+    expect(evidence.report, contains('缩放 3'));
+    expect(evidence.report, contains('EDR 提交 2'));
+
+    final old = IosLayerEvidence.fromMap({'presented': true, 'inWindow': true});
+    expect(old.drawableAcquiredCount, isNull);
+    expect(old.report, contains('已呈现帧 是'));
+
+    final malformed = IosLayerEvidence.fromMap({
+      'drawableAcquiredCount': 'not-a-number',
+      'boundsWidth': double.nan,
+      'contentsScale': double.infinity,
+    });
+    expect(malformed.drawableAcquiredCount, isNull);
+    expect(malformed.boundsWidth, isNull);
+    expect(malformed.contentsScale, isNull);
+  });
+
+  test('evaluateIosOutput exposes raw color evidence', () {
+    _setHdrFields(player);
+    final evaluation = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(evaluation.safe, isTrue);
+    expect(evaluation.sourceHwPixelFormat, 'p010le');
+    expect(evaluation.filterHwPixelFormat, 'p010le');
+    expect(evaluation.sourceColormatrix, 'bt.2020-ncl');
+    expect(evaluation.filterColormatrix, 'bt.2020-ncl');
+    expect(evaluation.currentVo, 'gpu-next');
+    expect(evaluation.voConfigured, isTrue);
+    expect(evaluation.reshapingVerified, isNull);
+    expect(evaluation.reshapingStatus, IosReshapingStatus.notApplicable);
+    expect(evaluation.report, contains('pixelformat=p010le'));
+    expect(evaluation.report, contains('hw-pixelformat=p010le'));
+    expect(evaluation.report, contains('colormatrix=bt.2020-ncl'));
+    expect(evaluation.report, contains('current-vo=gpu-next'));
+    expect(evaluation.report, contains('vo-configured=yes'));
+    expect(evaluation.report, contains('动态重塑 不适用'));
+  });
+
+  test('unchecked dynamic reshaping is distinct from not applicable', () {
+    _setHdrFields(player);
+    final unchecked = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer(presented: false)),
+      mode: DolbyPlayback.profile5,
+    );
+    expect(unchecked.safe, isFalse);
+    expect(unchecked.reshapingVerified, isNull);
+    expect(unchecked.reshapingStatus, IosReshapingStatus.unchecked);
+    expect(unchecked.report, contains('动态重塑 未检查'));
+  });
+
+  test('drawable acquisition is never accepted as a presented frame', () {
+    _setHdrFields(player);
+    final evaluation = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap({
+        ..._hdrLayer(presented: false),
+        'drawableAcquiredCount': 2,
+        'drawableNilCount': 0,
+        'presentedCallbackCount': 0,
+        'droppedCallbackCount': 1,
+        'layerGeneration': 1,
+        'boundsWidth': 390.5,
+        'boundsHeight': 844.0,
+        'drawableWidth': 1170.0,
+        'drawableHeight': 2532.0,
+        'contentsScale': 3.0,
+        'edrCommitCount': 1,
+      }),
+    );
+    expect(evaluation.safe, isFalse);
+    expect(evaluation.fatal, isFalse);
+    expect(evaluation.framePresented, isFalse);
+    expect(evaluation.failure, contains('drawable'));
+    expect(evaluation.failure, contains('未收到呈现回调'));
+
+    final nilDrawable = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap({
+        ..._hdrLayer(presented: false),
+        'drawableAcquiredCount': 0,
+        'drawableNilCount': 4,
+        'presentedCallbackCount': 0,
+      }),
+    );
+    expect(nilDrawable.safe, isFalse);
+    expect(nilDrawable.failure, contains('尚未获取 drawable'));
+    expect(nilDrawable.failure, contains('nil=4'));
+  });
+
+  test('attach requests P010 for VideoToolbox and forwards vf', () async {
+    expect(
+      await surface.attach(
+        42,
+        hwdec: 'videotoolbox',
+        vf: 'format=dolbyvision=yes',
+      ),
+      isTrue,
+    );
+    final options = (calls[1].arguments as Map)['options'] as List<dynamic>;
+    expect(options, contains(equals(['hwdec', 'videotoolbox'])));
+    expect(options, contains(equals(['hwdec-image-format', 'p010'])));
+    expect(options, contains(equals(['vf', 'format=dolbyvision=yes'])));
+    final formatIndex = options.indexWhere(
+      (option) =>
+          option is List &&
+          option.isNotEmpty &&
+          option[0] == 'hwdec-image-format',
+    );
+    final scaleIndex = options.indexWhere(
+      (option) => option is List && option.isNotEmpty && option[0] == 'scale',
+    );
+    expect(formatIndex, greaterThanOrEqualTo(0));
+    expect(formatIndex, lessThan(scaleIndex));
+  });
+
+  test('attach omits hwdec-image-format for software decoding', () async {
+    expect(
+      await surface.attach(
+        42,
+        hwdec: 'no',
+        vf: 'format=dolbyvision=no',
+      ),
+      isTrue,
+    );
+    final options = (calls[1].arguments as Map)['options'] as List<dynamic>;
+    expect(options, contains(equals(['hwdec', 'no'])));
+    expect(_hasOption(options, 'hwdec-image-format'), isFalse);
+    expect(options, contains(equals(['vf', 'format=dolbyvision=no'])));
+  });
+
+  test('8-bit hardware fallback is detected even without presentation', () {
+    final layer = IosLayerEvidence.fromMap({
+      ..._hdrLayer(presented: false),
+      'wantsExtendedDynamicRangeContent': false,
+    });
+    _setHdrFields(
+      player,
+      sourcePixelFormat: 'videotoolbox',
+      sourceHwPixelFormat: 'bgra',
+      filterPixelFormat: 'videotoolbox',
+      filterHwPixelFormat: 'bgra',
+    );
+    final failed = evaluateIosOutput(player, layer);
+    expect(failed.safe, isFalse);
+    expect(failed.hardwareBitDepthRejected, isTrue);
+    expect(
+      failed.markUnsafe('timeout', fatal: true).hardwareBitDepthRejected,
+      isTrue,
+    );
+    _setHdrFields(player);
+    final pending = evaluateIosOutput(player, layer);
+    expect(pending.safe, isFalse);
+    expect(pending.hardwareBitDepthRejected, isFalse);
+  });
+
+  test('software decoder is confirmed but still requires 10-bit depth', () {
+    _setHdrFields(
+      player,
+      hwdec: 'no',
+      sourcePixelFormat: 'yuv420p10le',
+      filterPixelFormat: 'yuv420p10le',
+      sourceHwPixelFormat: '',
+      filterHwPixelFormat: '',
+    );
+    final passing = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(passing.safe, isTrue);
+    expect(passing.isSoftwareDecoder, isTrue);
+    expect(passing.report, contains('软件解码 (no)'));
+
+    player.fields['video-params/pixelformat'] = 'yuv420p';
+    player.fields['video-out-params/pixelformat'] = 'yuv420p';
+    final eightBit = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(eightBit.safe, isFalse);
+    expect(eightBit.fatal, isTrue);
+    expect(eightBit.hardwareBitDepthRejected, isFalse);
+    expect(eightBit.failure, contains('8'));
+    expect(eightBit.failure, contains('有损转换'));
+
+    player.fields['video-params/pixelformat'] = 'yuv420p10le';
+    player.fields['video-out-params/pixelformat'] = 'yuv420p10le';
+    player.fields['hwdec-current'] = '';
+    final unknownDecoder = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(unknownDecoder.safe, isFalse);
+    expect(unknownDecoder.fatal, isTrue);
+    expect(unknownDecoder.failure, '解码器未确认');
+  });
+
+  test('VideoToolbox 8-bit BGRA fallback is rejected by hardware', () {
+    _setHdrFields(
+      player,
+      sourcePixelFormat: 'bgra',
+      sourceHwPixelFormat: 'bgra',
+    );
+    final evaluation = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(evaluation.safe, isFalse);
+    expect(evaluation.fatal, isTrue);
+    expect(evaluation.hardwareBitDepthRejected, isTrue);
+    expect(evaluation.failure, contains('VideoToolbox'));
+    expect(evaluation.failure, contains('bgra'));
+    expect(
+      evaluation.markUnsafe('test', fatal: true).hardwareBitDepthRejected,
+      isTrue,
+    );
+  });
+
+  test('Profile 5 dynamic mode requires DV matrix and fresh reshaping', () {
+    _setHdrFields(
+      player,
+      sourceMatrix: 'dolbyvision',
+      filterMatrix: 'dolbyvision',
+    );
+    final missingPass = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+      mode: DolbyPlayback.profile5,
+    );
+    expect(missingPass.safe, isFalse);
+    expect(missingPass.fatal, isFalse);
+    expect(missingPass.reshapingVerified, isFalse);
+    expect(missingPass.reshapingStatus, IosReshapingStatus.unconfirmed);
+    expect(missingPass.failure, contains('重塑'));
+    expect(missingPass.report, contains('动态重塑 未确认'));
+
+    player.fields['vo-passes'] = jsonEncode({
+      'fresh': [
+        {'desc': 'convert, reshaping, dither'},
+      ],
+    });
+    final passing = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+      mode: DolbyPlayback.profile5,
+    );
+    expect(passing.safe, isTrue);
+    expect(passing.reshapingVerified, isTrue);
+    expect(passing.reshapingStatus, IosReshapingStatus.verified);
+    expect(passing.confirmed, ConfirmedOutput.edrMapped);
+    expect(passing.report, contains('动态重塑 已验证'));
+  });
+
+  test('Profile 8.4 base layer requires HLG and BT.2020-NCL matrix', () {
+    _setHdrFields(
+      player,
+      sourceGamma: 'pq',
+      filterGamma: 'hlg',
+      targetGamma: 'hlg',
+      sourceMatrix: 'bt.2020-ncl',
+      filterMatrix: 'bt.2020-ncl',
+    );
+    final layerMap = {
+      ..._hdrLayer(),
+      'colorspace': 'kCGColorSpaceITUR_2100_HLG',
+    };
+    final passing = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(layerMap),
+      mode: DolbyPlayback.hlg,
+    );
+    expect(passing.safe, isTrue);
+    expect(passing.reshapingVerified, isNull);
+    expect(passing.reshapingStatus, IosReshapingStatus.notApplicable);
+    expect(passing.confirmed, ConfirmedOutput.hlg);
+
+    player.fields['video-out-params/colormatrix'] = 'dolbyvision';
+    final dvMatrix = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(layerMap),
+      mode: DolbyPlayback.hlg,
+    );
+    expect(dvMatrix.safe, isFalse);
+    expect(dvMatrix.failure, contains('兼容层'));
+
+    player.fields['video-out-params/colormatrix'] = 'bt.2020-ncl';
+    player.fields['video-out-params/gamma'] = 'pq';
+    final wrongGamma = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(layerMap),
+      mode: DolbyPlayback.hlg,
+    );
+    expect(wrongGamma.safe, isFalse);
+    expect(wrongGamma.failure, contains('兼容层'));
   });
 }

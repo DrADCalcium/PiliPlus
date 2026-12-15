@@ -48,6 +48,7 @@ import 'package:PiliPlus/pages/video/reply/view.dart';
 import 'package:PiliPlus/pages/video/view_point/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/pages/video/widgets/intro_layout.dart';
+import 'package:PiliPlus/pages/video/widgets/ios_video_mask.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
@@ -1359,10 +1360,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                   ),
                 ),
                 if (!mount.presented)
-                  const ColoredBox(
-                    color: Colors.black,
-                    child: Center(child: CircularProgressIndicator()),
-                  )
+                  const IosVideoMask()
                 else if (showControls)
                   controls(),
               ],

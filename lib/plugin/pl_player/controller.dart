@@ -2325,8 +2325,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     String? primaries,
     String? gamma,
     String? pixelFormat,
-    int? bits,
-  ) {
+    int? bits, {
+    String? hwPixelFormat,
+  }) {
     final parts = <String>[];
     final p = _reportValue(primaries);
     if (p.isNotEmpty) parts.add(p);
@@ -2334,8 +2335,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (g.isNotEmpty) parts.add(g);
     final format = _reportValue(pixelFormat);
     if (format.isNotEmpty) parts.add(format);
+    final hwFormat = _reportValue(hwPixelFormat);
+    if (hwFormat.isNotEmpty) parts.add('hw-pixelformat $hwFormat');
     if (bits != null) parts.add('$bits bit');
     return parts.isEmpty ? null : parts.join(' / ');
+  }
+
+  String? _reportDecoderLabel(String? value) {
+    final cleaned = _reportValue(value, max: 48);
+    if (cleaned.isEmpty) return null;
+    return cleaned == 'no' ? '软件解码 (no)' : cleaned;
   }
 
   String _reportFlag(bool? value) => switch (value) {
@@ -2716,12 +2725,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       boundOutput?.sourceGamma,
       boundOutput?.sourcePixelFormat,
       boundOutput?.sourceBitDepth,
+      hwPixelFormat: observation?.sourceHwPixelFormat,
     );
     final filterColor = _reportColorText(
       boundOutput?.filterPrimaries,
       boundOutput?.filterGamma,
       boundOutput?.filterPixelFormat,
       boundOutput?.filterBitDepth,
+      hwPixelFormat: observation?.filterHwPixelFormat,
     );
     final targetColor = _reportColorText(
       boundOutput?.targetPrimaries,
@@ -2729,14 +2740,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       null,
       null,
     );
-    final decoder = _reportValue(boundOutput?.decoder, max: 48);
-    final decoderText = decoder.isEmpty ? null : decoder;
+    final decoderText = _reportDecoderLabel(boundOutput?.decoder);
     final framePresented = boundOutput?.framePresented;
     final reshapingVerified = boundOutput?.reshapingVerified;
+    final reshapingStatus = iosMount != null
+        ? observation?.reshapingStatus
+        : null;
 
     String? layerSummary;
     if (iosMount != null) {
       final layer = observation?.layer;
+      final reshaping =
+          reshapingStatus != null &&
+              reshapingStatus != IosReshapingStatus.notApplicable
+          ? ' · 动态重塑 ${reshapingStatus.label}'
+          : '';
       if (layer != null) {
         final pixelFormat = _reportValue(layer.pixelFormat, max: 48);
         final colorspace = _reportValue(layer.colorspace, max: 64);
@@ -2745,9 +2763,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             '${layer.bitsPerComponent ?? '?'}bit · '
             '${colorspace.isEmpty ? '未确认' : colorspace} · '
             'EDR ${_reportFlag(layer.wantsExtendedDynamicRangeContent)} · '
-            '已呈现 ${layer.presented && layer.inWindow ? '是' : '否'}';
+            '已呈现 ${layer.presented && layer.inWindow ? '是' : '否'}'
+            '$reshaping';
       } else {
-        layerSummary = 'iOS 原生图层证据未确认';
+        layerSummary = 'iOS 原生图层证据未确认$reshaping';
       }
     } else if (windowsOutput != null) {
       layerSummary =
@@ -2984,7 +3003,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             : "重塑待确认"}',
       if (mode != null)
         '滤镜后 ${property('video-out-params/gamma')} / ${property('video-out-params/colormatrix')}',
-      '渲染 ${property('current-vo')} · ${property('hwdec-current')}',
+      '渲染 ${property('current-vo')} · '
+          '${_reportDecoderLabel(player.getProperty('hwdec-current')) ?? '未确认'}',
       if (output != null) ...[
         'DXGI ${output.display['colorSpace'] ?? "未知"} · ${output.display['bitsPerColor'] ?? "?"} bpc',
         'D3D11 → ${output.target ?? "待确认"} · ${property('video-target-params/primaries')} / ${property('video-target-params/gamma')}',
@@ -4047,70 +4067,118 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             }
             return;
           }
+          var effectiveHwdec = hwdec;
           if (attemptCandidate.output == VideoOutputKind.iosEdr) {
             if (videoOwner == null) throw StateError('Missing video page');
-            _iosMount = IosVideoMount(
-              videoOwner,
-              session,
-              (reason) {
-                if (!current()) return;
-                _outputFailure = reason;
-                _dolbyFallbackReason = reason;
-                final failure = _classifyRecoveryFailure(null, reason);
-                _recordPlaybackFailure(reason, failure: failure);
-                final player = _videoPlayerController;
-                _rememberRecoveryPlaybackState(
-                  position: player?.state.position,
-                  playing:
-                      player?.state.playing == true ||
-                      _wantsPlaybackContinue,
-                );
-                _notifyRecoveryFailure(
-                  dataSource,
-                  reason,
-                  failure,
-                  legacyNative: true,
-                );
-                if (current()) unawaited(stopHdrOutput());
-              },
-              onChanged: () {
-                if (!current()) return;
-                final observed = _iosMount?.observation;
-                final observedReason = observed?.failure;
-                if (observed?.safe != true &&
-                    observedReason != null &&
-                    (observedReason.contains('屏幕') ||
-                        observedReason.contains('显示能力') ||
-                        observedReason.contains('应用回到前台'))) {
-                  _recordPlaybackFallback(
-                    PlaybackFallbackReason.displayChanged,
-                    detail: observedReason,
+            var softwareRetried = false;
+            while (true) {
+              _iosMount = IosVideoMount(
+                videoOwner,
+                session,
+                (reason) {
+                  if (!current()) return;
+                  _outputFailure = reason;
+                  _dolbyFallbackReason = reason;
+                  final failure = _classifyRecoveryFailure(null, reason);
+                  _recordPlaybackFailure(reason, failure: failure);
+                  final player = _videoPlayerController;
+                  _rememberRecoveryPlaybackState(
+                    position: player?.state.position,
+                    playing:
+                        player?.state.playing == true ||
+                        _wantsPlaybackContinue,
                   );
+                  _notifyRecoveryFailure(
+                    dataSource,
+                    reason,
+                    failure,
+                    legacyNative: true,
+                  );
+                  if (current()) unawaited(stopHdrOutput());
+                },
+                onChanged: () {
+                  if (!current()) return;
+                  final observed = _iosMount?.observation;
+                  final observedReason = observed?.failure;
+                  if (observed?.safe != true &&
+                      observedReason != null &&
+                      (observedReason.contains('屏幕') ||
+                          observedReason.contains('显示能力') ||
+                          observedReason.contains('应用回到前台'))) {
+                    _recordPlaybackFallback(
+                      PlaybackFallbackReason.displayChanged,
+                      detail: observedReason,
+                    );
+                  }
+                  outputEpoch.value++;
+                  _scheduleShaderSync();
+                },
+                display: iosDisplay,
+                dolbyMode: attemptCandidate.dolbyMode,
+              );
+              unawaited(LoggerUtils.recordEdrStage('准备打开 EDR 输出'));
+              outputEpoch.value++;
+              await _createVideoController(
+                dataSource,
+                seekTo,
+                volume,
+                rotate,
+                attemptCandidate,
+                current,
+                hwdec: effectiveHwdec,
+              );
+              if (!current()) return;
+              final output = _videoController;
+              if (output is! IosVideoOutput) {
+                throw StateError('iOS EDR 输出未就绪');
+              }
+              final mount = _iosMount;
+              if (mount == null) throw StateError('Missing iOS video mount');
+              unawaited(LoggerUtils.recordEdrStage('等待轨道和首帧色彩确认'));
+              try {
+                await mount.waitForFrame(output);
+              } catch (_) {
+                if (!current()) return;
+                // Only a measured VideoToolbox bit-depth rejection may retry
+                // once with software decoding; the retry is still fully
+                // verified by waitForFrame before anything is revealed.
+                final rejected = mount.hardwareBitDepthRejected;
+                final usedVideoToolbox = IosHdrSurface.hwdecOption(
+                  effectiveHwdec,
+                ).contains('videotoolbox');
+                if (rejected && usedVideoToolbox && !softwareRetried) {
+                  softwareRetried = true;
+                  effectiveHwdec = 'no';
+                  unawaited(
+                    LoggerUtils.recordEdrStage(
+                      'VideoToolbox 位深不足 10 位，尝试 EDR 受控高精度软件解码',
+                    ),
+                  );
+                  unawaited(LoggerUtils.recordPlaybackFailure(
+                    'VideoToolbox 位深不足，重试软件解码\n${mount.observation.report}',
+                  ));
+                  await _releaseOutput();
+                  if (!current()) return;
+                  continue;
                 }
-                outputEpoch.value++;
-                _scheduleShaderSync();
-              },
-              display: iosDisplay,
-              dolbyMode: attemptCandidate.dolbyMode,
+                rethrow;
+              }
+              if (!current()) return;
+              unawaited(LoggerUtils.recordEdrStage('首帧色彩确认通过'));
+              outputEpoch.value++;
+              break;
+            }
+          } else {
+            await _createVideoController(
+              dataSource,
+              seekTo,
+              volume,
+              rotate,
+              attemptCandidate,
+              current,
+              hwdec: effectiveHwdec,
             );
-            unawaited(LoggerUtils.recordEdrStage('准备打开 EDR 输出'));
-            outputEpoch.value++;
-          }
-          await _createVideoController(
-            dataSource,
-            seekTo,
-            volume,
-            rotate,
-            attemptCandidate,
-            current,
-          );
-          if (!current()) return;
-          if (_videoController case final IosVideoOutput output) {
-            unawaited(LoggerUtils.recordEdrStage('等待轨道和首帧色彩确认'));
-            await _iosMount!.waitForFrame(output);
             if (!current()) return;
-            unawaited(LoggerUtils.recordEdrStage('首帧色彩确认通过'));
-            outputEpoch.value++;
           }
           if (_videoController case final WindowsOutput output) {
             final failure = await output.checkOutput(
@@ -4431,8 +4499,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Future<Player> _initPlayer(
     MpvOutputHost host,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    required String? hwdec,
+  }) async {
     assert(_videoPlayerController == null);
     final opt = {
       'video-sync': Pref.videoSync,
@@ -4493,8 +4562,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Volume? volume,
     int? rotate,
     PlaybackCandidate candidate,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    required String? hwdec,
+  }) async {
     isBuffering.value = false;
     playerStatus = .paused;
     _completionReported = false;
@@ -4511,7 +4581,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         return;
       }
       try {
-        player = await _initPlayer(host, current);
+        player = await _initPlayer(host, current, hwdec: hwdec);
       } catch (_) {
         await host.abort();
         rethrow;

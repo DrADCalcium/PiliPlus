@@ -145,7 +145,10 @@ extension MpvSurfacePlugin {
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.displayRefreshScheduled = false
-      for view in self.attachedViews { view.updateDrawableSize() }
+      for view in self.attachedViews {
+        view.updateDrawableSize()
+        view.commitEdrState()
+      }
       _ = self.currentScreenInfo()
       self.updateDisplayRefresh()
       self.restoreSuspendedVideoIfReady(reason: "显示上下文刷新")

@@ -424,6 +424,7 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
       result(attachedViews.contains { $0.attachedHandle == handleValue && $0.hasPresentedFrame })
     case "outputEvidence":
       let view = attachedViews.first { $0.attachedHandle == handleValue }
+      view?.commitEdrState()
       result(view?.layerEvidence)
     #endif
     case "awaitVideoOutput":
@@ -641,6 +642,9 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
     for case let view as MpvHostView in views.objectEnumerator()?.allObjects ?? []
     where view.attachedHandle == handleValue {
       view.attachedHandle = nil
+      #if os(iOS)
+        view.disableEdrIfNeeded()
+      #endif
       cleared.append(view)
     }
     updateDisplayRefresh()
