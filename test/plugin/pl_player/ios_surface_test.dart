@@ -20,6 +20,7 @@ class _Events extends Fake implements PlayerStream {
 class _Player extends Fake implements NativePlayer {
   final fields = <String, String>{};
   final writes = <String>[];
+  final seeks = <Duration>[];
   @override
   String getProperty(String key) => fields[key] ?? '';
 
@@ -30,7 +31,9 @@ class _Player extends Fake implements NativePlayer {
   }
 
   @override
-  Future<void> seek(Duration duration, {bool synchronized = true}) async {}
+  Future<void> seek(Duration duration, {bool synchronized = true}) async {
+    seeks.add(duration);
+  }
 
   @override
   final _Events stream = _Events();
@@ -446,6 +449,57 @@ void main() {
     expect(options, contains(equals(['vf', 'format=dolbyvision=no'])));
   });
 
+  test(
+    'default system mapping sends measured peak without fixed attach peak',
+    () async {
+      _setHdrFields(player);
+      player.fields.addAll({
+        'video-target-params/max-luma': '1000',
+        'video-out-params/max-cll': '1600',
+        'video-params/max-luma': '500',
+        'video-target-params/max-fall': '9000',
+      });
+      respond = (call) async => switch (call.method) {
+        'eligibility' => {'eligible': true},
+        'awaitVideoOutput' => {'started': true, 'failed': false},
+        'outputEvidence' => {
+          ..._hdrLayer(presented: false),
+          'metadataPeak': 1600,
+          'metadataMode': 'system-pq',
+        },
+        _ => null,
+      };
+      expect(await surface.attach(42, hwdec: 'videotoolbox'), isTrue);
+      final attach = calls.firstWhere((call) => call.method == 'attach');
+      final options = (attach.arguments as Map)['options'] as List<dynamic>;
+      expect(
+        options,
+        contains(equals(['target-colorspace-hint-mode', 'source'])),
+      );
+      expect(_hasOption(options, 'target-peak'), isFalse);
+      expect(_hasOption(options, 'tone-mapping'), isFalse);
+      expect(_hasOption(options, 'gamut-mapping-mode'), isFalse);
+      expect(_hasOption(options, 'target-gamut'), isFalse);
+      expect(options, contains(equals(['hdr-compute-peak', 'auto'])));
+
+      final sample = await surface.inspect();
+      expect(sample, isNotNull);
+      final evidence = calls.lastWhere(
+        (call) => call.method == 'outputEvidence',
+      );
+      final args = evidence.arguments as Map;
+      expect(args['handle'], player.handle);
+      expect(args['systemMapping'], isTrue);
+      expect(args['metadataPeak'], 1600.0);
+      expect(args['peakSource'], 'video-out-params/max-cll');
+      expect(sample!.layer.metadataMode, 'system-pq');
+      expect(sample.layer.metadataPeak, 1600);
+      expect(sample.colors['mapping'], 'system');
+      expect(sample.colors['peakSource'], 'video-out-params/max-cll');
+      expect(errors, isEmpty);
+    },
+  );
+
   test('8-bit hardware fallback is detected even without presentation', () {
     final layer = IosLayerEvidence.fromMap({
       ..._hdrLayer(presented: false),
@@ -640,6 +694,72 @@ void main() {
     expect(invalid.drawableLiveCount, isNull);
   });
 
+  test('layer evidence bounds timing and metadata fields', () {
+    final evidence = IosLayerEvidence.fromMap({
+      ..._hdrLayer(),
+      'firstDrawableMs': 125.5,
+      'firstPresentedMs': 480,
+      'metadataPeak': 1000,
+      'metadataMode': ' System-PQ ',
+    });
+    expect(evidence.firstDrawableMs, 125.5);
+    expect(evidence.firstPresentedMs, 480);
+    expect(evidence.metadataPeak, 1000);
+    expect(evidence.metadataMode, 'system-pq');
+    expect(evidence.report, contains('首个 drawable 125.5ms'));
+    expect(evidence.report, contains('首次呈现 480ms'));
+    expect(evidence.report, contains('元数据峰值 1000 nit'));
+    expect(evidence.report, contains('元数据模式 system-pq'));
+
+    final boundaries = IosLayerEvidence.fromMap({
+      ..._hdrLayer(),
+      'firstDrawableMs': 0,
+      'metadataPeak': 203,
+      'metadataMode': 'SYSTEM-HLG',
+    });
+    expect(boundaries.firstDrawableMs, 0);
+    expect(boundaries.metadataPeak, 203);
+    expect(boundaries.metadataMode, 'system-hlg');
+    expect(boundaries.report, contains('首个 drawable 0ms'));
+    expect(boundaries.report, contains('元数据峰值 203 nit'));
+
+    final upper = IosLayerEvidence.fromMap({'metadataPeak': 10000});
+    expect(upper.metadataPeak, 10000);
+    expect(upper.report, contains('元数据峰值 10000 nit'));
+
+    final malformed = IosLayerEvidence.fromMap({
+      ..._hdrLayer(),
+      'firstDrawableMs': -1,
+      'firstPresentedMs': double.infinity,
+      'metadataPeak': 202.9,
+      'metadataMode': 'guess',
+    });
+    expect(malformed.firstDrawableMs, isNull);
+    expect(malformed.firstPresentedMs, isNull);
+    expect(malformed.metadataPeak, isNull);
+    expect(malformed.metadataMode, isNull);
+    expect(malformed.report, isNot(contains('首个 drawable')));
+    expect(malformed.report, isNot(contains('首次呈现')));
+    expect(malformed.report, isNot(contains('元数据峰值')));
+    expect(malformed.report, isNot(contains('元数据模式')));
+
+    final tooHigh = IosLayerEvidence.fromMap({
+      'metadataPeak': 10000.1,
+      'metadataMode': '',
+    });
+    expect(tooHigh.metadataPeak, isNull);
+    expect(tooHigh.metadataMode, isNull);
+    expect(tooHigh.report, isNot(contains('元数据峰值')));
+    expect(tooHigh.report, isNot(contains('元数据模式')));
+
+    final nonNumeric = IosLayerEvidence.fromMap({
+      'metadataPeak': '1000',
+      'firstPresentedMs': double.nan,
+    });
+    expect(nonNumeric.metadataPeak, isNull);
+    expect(nonNumeric.firstPresentedMs, isNull);
+  });
+
   test('timestamp count never substitutes for native presented gate', () {
     _setHdrFields(player);
     final evaluation = evaluateIosOutput(
@@ -721,6 +841,102 @@ void main() {
     expect(
       IosOutputEvaluation.unknown.report,
       contains('播放推进 未确认'),
+    );
+  });
+
+  test('color evidence keeps whitelisted bounded values and markUnsafe', () {
+    _setHdrFields(player);
+    player.fields.addAll({
+      'video-params/max-luma': '1000',
+      'video-params/max-cll': '0',
+      'video-params/max-fall': '-5',
+      'video-params/colorlevels': 'bogus',
+      'video-out-params/max-luma': '',
+      'video-out-params/max-cll': '800.5',
+      'video-out-params/max-fall': 'Infinity',
+      'video-out-params/colorlevels': ' Full ',
+      'video-target-params/max-luma': '20000',
+      'video-target-params/max-cll': 'NaN',
+      'video-target-params/max-fall': '0.05',
+      'video-target-params/colorlevels': 'TV',
+      'options/target-peak': 'auto',
+      'options/tone-mapping': 'Spline',
+      'options/gamut-mapping-mode': 'perceptual',
+      'options/trc': 'pq',
+      'options/target-gamut': 'bt.2020',
+      'max-luma': '999',
+    });
+    final evaluation = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(evaluation.safe, isTrue);
+    expect(evaluation.colorEvidence, {
+      'video-params/max-luma': '1000',
+      'video-out-params/max-cll': '800.5',
+      'video-out-params/colorlevels': 'full',
+      'video-target-params/max-fall': '0.05',
+      'video-target-params/colorlevels': 'tv',
+      'options/target-peak': 'auto',
+      'options/tone-mapping': 'spline',
+      'options/gamut-mapping-mode': 'perceptual',
+    });
+    expect(evaluation.report, contains('颜色证据 '));
+    expect(evaluation.report, contains('video-params/max-luma=1000'));
+    expect(evaluation.report, contains('video-out-params/colorlevels=full'));
+    expect(evaluation.report, contains('options/target-peak=auto'));
+    expect(evaluation.report, contains('options/tone-mapping=spline'));
+    expect(
+      evaluation.report,
+      contains('options/gamut-mapping-mode=perceptual'),
+    );
+    expect(evaluation.report, isNot(contains('bogus')));
+    expect(evaluation.report, isNot(contains('20000')));
+    expect(evaluation.report, isNot(contains('options/trc')));
+    expect(evaluation.report, isNot(contains('options/target-gamut')));
+    expect(evaluation.report, isNot(contains('max-luma=999')));
+
+    final unsafe = evaluation.markUnsafe('等待超时');
+    expect(unsafe.safe, isFalse);
+    expect(unsafe.colorEvidence, evaluation.colorEvidence);
+    expect(unsafe.colorEvidence['video-out-params/colorlevels'], 'full');
+    expect(
+      unsafe.colorEvidence.containsKey('video-target-params/max-luma'),
+      isFalse,
+    );
+    expect(unsafe.colorEvidence.containsKey('options/trc'), isFalse);
+    expect(unsafe.report, contains('颜色证据 '));
+    expect(unsafe.report, contains('video-out-params/colorlevels=full'));
+    expect(unsafe.report, contains('原因 等待超时'));
+
+    player.fields.addAll({
+      'options/target-peak': '10000.1',
+      'options/tone-mapping': 'bogus',
+      'options/gamut-mapping-mode': 'guess',
+    });
+    final invalidOptions = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(invalidOptions.safe, isTrue);
+    expect(
+      invalidOptions.colorEvidence.containsKey('options/target-peak'),
+      isFalse,
+    );
+    expect(
+      invalidOptions.colorEvidence.containsKey('options/tone-mapping'),
+      isFalse,
+    );
+    expect(
+      invalidOptions.colorEvidence.containsKey('options/gamut-mapping-mode'),
+      isFalse,
+    );
+    expect(invalidOptions.colorEvidence['video-params/max-luma'], '1000');
+    expect(invalidOptions.report, isNot(contains('options/target-peak')));
+    expect(invalidOptions.report, isNot(contains('options/tone-mapping')));
+    expect(
+      invalidOptions.report,
+      isNot(contains('options/gamut-mapping-mode')),
     );
   });
 
@@ -845,4 +1061,174 @@ void main() {
       output?.dispose();
     }
   });
+
+  test(
+    'real-time preroll extends after unready start without early reveal or seek',
+    () async {
+      _setHdrFields(player);
+      player.fields.addAll({
+        'pause': 'yes',
+        'mute': 'no',
+        'vo-configured': 'no',
+        'seeking': 'yes',
+        'track-list/count': '2',
+        'time-pos': '44.200',
+        'estimated-frame-number': '1105',
+      });
+      late final IosVideoMount mount;
+      mount = IosVideoMount(Object(), 1, errors.add);
+      final clock = Stopwatch()..start();
+      Stopwatch? advancingSince;
+      var presented = false;
+      var pauseNoWhileUnready = false;
+      final unverifiedPresented = <bool>[];
+      respond = (call) async => switch (call.method) {
+        'eligibility' => {'eligible': true},
+        'awaitVideoOutput' => {'started': true, 'failed': false},
+        'outputEvidence' => () {
+          final unready =
+              player.fields['vo-configured'] != 'yes' ||
+              player.fields['seeking'] == 'yes';
+          if (unready && player.fields['pause'] == 'no') {
+            pauseNoWhileUnready = true;
+          }
+          if (clock.elapsedMilliseconds >= 300) {
+            player.fields['vo-configured'] = 'yes';
+          }
+          if (clock.elapsedMilliseconds >= 500) {
+            player.fields['seeking'] = 'no';
+          }
+          if (player.fields['pause'] == 'no' &&
+              player.fields['mute'] == 'yes') {
+            advancingSince ??= Stopwatch()..start();
+          }
+          if (advancingSince != null &&
+              advancingSince!.elapsedMilliseconds >= 1700) {
+            presented = true;
+          }
+          if (!presented) {
+            unverifiedPresented.add(mount.presented);
+          }
+          return {
+            ..._hdrLayer(presented: presented),
+            'drawableAcquiredCount': presented ? 2 : 0,
+            'drawableNilCount': 0,
+            'presentedCallbackCount': presented ? 1 : 0,
+            'droppedCallbackCount': 0,
+          };
+        }(),
+        _ => null,
+      };
+      IosVideoOutput? output;
+      try {
+        final view = (mount.buildView() as IgnorePointer).child as UiKitView;
+        view.onPlatformViewCreated!(42);
+        output = await mount.bind(player, 'videotoolbox');
+        final preroll = IosPreroll(
+          player,
+          isCurrent: () => true,
+          start: const Duration(milliseconds: 44200),
+          live: false,
+          advanceLimit: const Duration(milliseconds: 2800),
+        );
+        await mount.waitForFrame(
+          output,
+          preroll: preroll,
+          canAdvance: () => true,
+        );
+        expect(pauseNoWhileUnready, isFalse);
+        expect(unverifiedPresented, isNotEmpty);
+        expect(unverifiedPresented, everyElement(isFalse));
+        expect(
+          player.writes.where((write) => write == 'pause=no'),
+          hasLength(1),
+        );
+        expect(player.seeks, isEmpty);
+        expect(preroll.started, isFalse);
+        expect(player.fields['pause'], 'yes');
+        expect(player.fields['mute'], 'no');
+        expect(
+          player.writes.lastIndexOf('pause=yes'),
+          lessThan(player.writes.lastIndexOf('mute=no')),
+        );
+        expect(mount.prerollReport, contains('触发=超过原1500ms'));
+        expect(mount.prerollReport, contains('原因=尚无有效进展'));
+        expect(mount.prerollReport, contains('延长到=2800ms'));
+        expect(mount.presented, isTrue);
+        expect(errors, isEmpty);
+      } finally {
+        await mount.detach();
+        output?.dispose();
+      }
+    },
+  );
+
+  for (final scenario in ['取消会话', '撤回推进许可', '硬解位深不足']) {
+    test('首帧等待中$scenario，不能提前露出画面或重复推进', () async {
+      final rejected = scenario == '硬解位深不足';
+      final invalidate = scenario == '撤回推进许可';
+      _setHdrFields(player, sourceHwPixelFormat: rejected ? 'bgra' : 'p010le');
+      player.fields.addAll({
+        'pause': 'yes',
+        'mute': 'no',
+        'track-list/count': '2',
+        'time-pos': '44.200',
+      });
+      final mount = IosVideoMount(Object(), 1, errors.add);
+      var advanceAllowed = true;
+      var samples = 0;
+      respond = (call) async => switch (call.method) {
+        'eligibility' => {'eligible': true},
+        'awaitVideoOutput' => {'started': true, 'failed': false},
+        'outputEvidence' => () {
+          samples++;
+          if (rejected) {
+            if (samples >= 7) mount.cancel();
+          } else if (player.fields['pause'] == 'no') {
+            if (invalidate) {
+              advanceAllowed = false;
+            } else {
+              mount.cancel();
+            }
+          } else if (!advanceAllowed) {
+            mount.cancel();
+          }
+          return {..._hdrLayer(presented: false), 'drawableAcquiredCount': 2};
+        }(),
+        _ => null,
+      };
+      IosVideoOutput? output;
+      try {
+        final view = (mount.buildView() as IgnorePointer).child as UiKitView;
+        view.onPlatformViewCreated!(42);
+        output = await mount.bind(player, 'videotoolbox');
+        final preroll = IosPreroll(
+          player,
+          isCurrent: () => true,
+          start: const Duration(milliseconds: 44200),
+          live: false,
+        );
+        await mount.waitForFrame(
+          output,
+          preroll: preroll,
+          canAdvance: () => advanceAllowed,
+        );
+        expect(preroll.started, isFalse);
+        expect(player.fields['pause'], 'yes');
+        expect(player.fields['mute'], rejected || invalidate ? 'no' : 'yes');
+        expect(
+          player.writes.where((write) => write == 'pause=no'),
+          hasLength(rejected ? 0 : 1),
+        );
+        expect(player.seeks, isEmpty);
+        if (invalidate) expect(preroll.report, contains('已恢复原静音状态'));
+        expect(mount.hardwareBitDepthRejected, rejected);
+        expect(mount.presented, isFalse);
+        expect(errors, isEmpty);
+      } finally {
+        await mount.detach();
+        output?.dispose();
+      }
+    });
+  }
 }

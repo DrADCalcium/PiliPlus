@@ -21,6 +21,9 @@ final logger = Logger(
 abstract final class LoggerUtils {
   static const _playbackKey = 'iosPlaybackFailures.v1';
   static const _stageKey = 'iosLastEdrStage.v1';
+  static const _playbackLimit = 8;
+  static const _playbackEntryLimit = 4096;
+  static WeakReference<Object>? _playbackFailureGroup;
 
   static String? get lastEdrStage => Platform.isIOS && Pref.enableLog
       ? GStorage.localCache.get(_stageKey) as String?
@@ -48,18 +51,61 @@ abstract final class LoggerUtils {
 
   // Handled playback failures never reach the uncaught exception logger.
   // Keep a bounded, local history independent of the live player.
-  static Future<void> recordPlaybackFailure(String text) async {
+  static Future<void> recordPlaybackFailure(
+    String text, {
+    Object? group,
+  }) async {
     try {
       if (!Platform.isIOS || !Pref.enableLog) return;
       final safe = DiagnosticsSanitizer.sanitize(text);
-      final entries = [
-        '${DateTime.now().toIso8601String()}\n$safe',
-        ...playbackFailures,
-      ];
-      await GStorage.localCache.put(_playbackKey, entries.take(8).toList());
+      final entries = [...playbackFailures];
+      if (group != null &&
+          identical(_playbackFailureGroup?.target, group) &&
+          entries.isNotEmpty) {
+        entries[0] = _mergePlaybackEntry(entries.first, safe);
+      } else {
+        final timestamp = DateTime.now().toIso8601String();
+        entries.insert(0, _mergePlaybackEntry(timestamp, safe));
+      }
+      // Hive 先更新内存，再异步落盘。分组也必须在让出执行权前更新。
+      final write = GStorage.localCache.put(
+        _playbackKey,
+        entries.take(_playbackLimit).toList(),
+      );
+      WeakReference<Object>? nextGroup;
+      if (group != null) {
+        try {
+          nextGroup = WeakReference<Object>(group);
+        } catch (_) {
+          nextGroup = null;
+        }
+      }
+      _playbackFailureGroup = nextGroup;
+      await write;
     } catch (_) {
       // Logging must never interrupt recovery.
     }
+  }
+
+  static String _mergePlaybackEntry(String previous, String next) {
+    final lines = <String>{...previous.split('\n')};
+    final additions = next.split('\n').where((line) => line.isNotEmpty);
+    lines.addAll(additions);
+    if (additions.isNotEmpty) {
+      // 末行是最新结论，即使前文已有同样的文字也将它置于末尾。
+      final summary = additions.last;
+      lines
+        ..remove(summary)
+        ..add(summary);
+    }
+    final merged = lines.join('\n');
+    if (merged.length <= _playbackEntryLimit) return merged;
+    const marker = '\n…（合并记录中间内容已截断）…\n';
+    const keep = _playbackEntryLimit - marker.length;
+    const headLength = keep * 2 ~/ 3;
+    const tailLength = keep - headLength;
+    return '${merged.substring(0, headLength)}$marker'
+        '${merged.substring(merged.length - tailLength)}';
   }
 
   static File? _logFile;
@@ -79,6 +125,7 @@ abstract final class LoggerUtils {
   static Future<bool> clearLogs() async {
     try {
       if (Platform.isIOS) {
+        _playbackFailureGroup = null;
         await GStorage.localCache.deleteAll([_playbackKey, _stageKey]);
       }
       if (Pref.enableLog) {

@@ -1520,10 +1520,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   String _iosEdrStageWithPreroll(String stage, IosVideoMount? mount) {
     final report = _iosPrerollReport(mount);
-    final layer = mount?.observation.layer;
+    final observation = mount?.observation;
+    final layer = observation?.layer;
+    final colorEvidence = DiagnosticsSanitizer.sanitize(
+      observation?.colorEvidenceText ?? '',
+    ).trim();
     return [
       stage,
-      if (layer != null) layer.report,
+      if (layer != null) DiagnosticsSanitizer.sanitize(layer.report).trim(),
+      if (colorEvidence.isNotEmpty) '颜色证据 $colorEvidence',
       if (report.isNotEmpty) report,
     ].join('\n');
   }
@@ -1868,6 +1873,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             if (context.lastFailedAttempt case final failed?) failed.exportText,
             evidence,
           ].join('\n'),
+          group: context,
         ),
       );
     }
@@ -2489,7 +2495,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return '未确认';
   }
 
-  String _reportDisplayHeadroom(PlaybackBackend backend) {
+  String _reportDisplayHeadroom(
+    PlaybackBackend backend, {
+    IosVideoMount? mount,
+  }) {
+    final layer = mount?.observation.layer;
+    if (layer != null) {
+      final current = layer.edrHeadroom;
+      final potential = layer.potentialHeadroom;
+      if (current != null || potential != null) {
+        return 'EDR 当前 ${current?.toStringAsFixed(2) ?? '未确认'} / '
+            '潜在 ${potential?.toStringAsFixed(2) ?? '未确认'}'
+            '（图层实时倍率，非尼特）';
+      }
+    }
     final monitor = iosDisplay;
     if (monitor != null) {
       final info = monitor.value;
@@ -2498,7 +2517,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       final potential = info.potential;
       if (current == null && potential == null) return '未确认';
       return 'EDR 当前 ${current?.toStringAsFixed(2) ?? '未确认'} / '
-          '潜在 ${potential?.toStringAsFixed(2) ?? '未确认'}';
+          '潜在 ${potential?.toStringAsFixed(2) ?? '未确认'}'
+          '（显示监视器缓存）';
     }
     final controller = _reportOutputBound ? _videoController : null;
     if (controller is WindowsOutput) {
@@ -2659,7 +2679,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         backend == PlaybackBackend.avPlayerVerification ||
         _reportLocalVerification;
     final boundOutput = bound ? outputState : null;
-    final iosMount = bound ? _iosMount : null;
+    final iosMount =
+        bound &&
+            backend == PlaybackBackend.iosMpvEdr &&
+            _videoController is IosVideoOutput
+        ? _iosMount
+        : null;
     final observation = iosMount?.observation;
     final system = bound ? _system : null;
     final controller = bound ? _videoController : null;
@@ -2831,19 +2856,24 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               reshapingStatus != IosReshapingStatus.notApplicable
           ? ' · 动态重塑 ${reshapingStatus.label}'
           : '';
+      final lines = <String>[];
       if (layer != null) {
-        final pixelFormat = _reportValue(layer.pixelFormat, max: 48);
-        final colorspace = _reportValue(layer.colorspace, max: 64);
-        layerSummary =
-            'iOS 图层 ${pixelFormat.isEmpty ? '未确认' : pixelFormat} '
-            '${layer.bitsPerComponent ?? '?'}bit · '
-            '${colorspace.isEmpty ? '未确认' : colorspace} · '
-            'EDR ${_reportFlag(layer.wantsExtendedDynamicRangeContent)} · '
-            '已呈现 ${layer.presented && layer.inWindow ? '是' : '否'}'
-            '$reshaping';
+        final layerReport = DiagnosticsSanitizer.sanitize(layer.report).trim();
+        lines.add('iOS 原生$layerReport$reshaping');
       } else {
-        layerSummary = 'iOS 原生图层证据未确认$reshaping';
+        lines.add('iOS 原生图层证据未确认$reshaping');
       }
+      final colorEvidence = DiagnosticsSanitizer.sanitize(
+        observation?.colorEvidenceText ?? '',
+      ).trim();
+      if (colorEvidence.isNotEmpty) {
+        lines.add('iOS 颜色证据 $colorEvidence');
+      }
+      final prerollReport = _iosPrerollReport(iosMount);
+      if (prerollReport.isNotEmpty) {
+        lines.add('iOS 预播放报告 $prerollReport');
+      }
+      layerSummary = lines.join('\n');
     } else if (windowsOutput != null) {
       layerSummary =
           'Windows D3D11 交换链 · 渲染目标 ${windowsOutput.target ?? '未确认'}';
@@ -2857,7 +2887,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     final displaySummary = _reportDisplaySummary();
-    final displayHeadroom = _reportDisplayHeadroom(backend);
+    final displayHeadroom = _reportDisplayHeadroom(
+      backend,
+      mount: iosMount,
+    );
     final bounds = bound && backend == playbackBackend
         ? backendBounds
         : BackendFeatureBounds.resolve(
@@ -4153,11 +4186,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             if (videoOwner == null) throw StateError('Missing video page');
             var softwareRetried = false;
             while (true) {
-              _iosMount = IosVideoMount(
+              // 软解重试与上一次硬解共享会话编号，旧宿主的迟到通知必须丢弃。
+              late final IosVideoMount attemptMount;
+              attemptMount = IosVideoMount(
                 videoOwner,
                 session,
                 (reason) {
-                  if (!current()) return;
+                  if (!current() || !identical(_iosMount, attemptMount)) return;
                   _outputFailure = reason;
                   _dolbyFallbackReason = reason;
                   final failure = _classifyRecoveryFailure(null, reason);
@@ -4172,13 +4207,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                     failure,
                     legacyNative: true,
                   );
-                  if (current()) unawaited(stopHdrOutput());
+                  if (current() && identical(_iosMount, attemptMount)) {
+                    unawaited(stopHdrOutput());
+                  }
                 },
                 onChanged: () {
-                  if (!current()) return;
-                  final observed = _iosMount?.observation;
-                  final observedReason = observed?.failure;
-                  if (observed?.safe != true &&
+                  if (!current() || !identical(_iosMount, attemptMount)) return;
+                  final observed = attemptMount.observation;
+                  final observedReason = observed.failure;
+                  if (!observed.safe &&
                       observedReason != null &&
                       (observedReason.contains('屏幕') ||
                           observedReason.contains('显示能力') ||
@@ -4194,6 +4231,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 display: iosDisplay,
                 dolbyMode: attemptCandidate.dolbyMode,
               );
+              _iosMount = attemptMount;
               _iosPrerollSession = session;
               _iosPrerollOwner = _playOwner;
               unawaited(LoggerUtils.recordEdrStage('准备打开 EDR 输出'));
@@ -4212,8 +4250,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               if (output is! IosVideoOutput) {
                 throw StateError('iOS EDR 输出未就绪');
               }
-              final mount = _iosMount;
-              if (mount == null) throw StateError('Missing iOS video mount');
+              final mount = attemptMount;
+              if (!identical(_iosMount, mount)) return;
               final player = output.player;
               bool prerollAlive() =>
                   current() &&
@@ -4228,6 +4266,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 isCurrent: prerollAlive,
                 start: seekTo ?? Duration.zero,
                 live: isLive,
+                advanceLimit: const Duration(milliseconds: 2800),
               );
               bool canAdvance() =>
                   prerollAlive() &&
@@ -4266,6 +4305,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                         mount.observation.report,
                         if (prerollReport.isNotEmpty) prerollReport,
                       ].join('\n'),
+                      group: _reportContext,
                     ),
                   );
                   await _releaseOutput();

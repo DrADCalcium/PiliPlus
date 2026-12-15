@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/ios_hdr_mapping.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -36,6 +37,10 @@ final class IosLayerEvidence {
     this.drawableHeight,
     this.contentsScale,
     this.edrCommitCount,
+    this.firstDrawableMs,
+    this.firstPresentedMs,
+    this.metadataPeak,
+    this.metadataMode,
   });
 
   factory IosLayerEvidence.fromMap(Object? raw) {
@@ -54,6 +59,16 @@ final class IosLayerEvidence {
       return result.isFinite ? result : null;
     }
 
+    double? nonNegative(String key) {
+      final value = number(key);
+      return value != null && value >= 0 ? value : null;
+    }
+
+    double? metadataPeak(String key) {
+      final value = number(key);
+      return value != null && value >= 203 && value <= 10000 ? value : null;
+    }
+
     return IosLayerEvidence(
       presented: read<bool>('presented') == true,
       inWindow: read<bool>('inWindow') == true,
@@ -64,8 +79,8 @@ final class IosLayerEvidence {
       wantsExtendedDynamicRangeContent:
           read<bool>('wantsExtendedDynamicRangeContent') == true,
       hasEdrMetadata: read<bool>('hasEdrMetadata') == true,
-      edrHeadroom: number('edrHeadroom'),
-      potentialHeadroom: number('potentialHeadroom'),
+      edrHeadroom: nonNegative('edrHeadroom'),
+      potentialHeadroom: nonNegative('potentialHeadroom'),
       drawableAcquiredCount: integer('drawableAcquiredCount'),
       drawableNilCount: integer('drawableNilCount'),
       drawableLiveCount: integer('drawableLiveCount'),
@@ -83,6 +98,10 @@ final class IosLayerEvidence {
       drawableHeight: number('drawableHeight'),
       contentsScale: number('contentsScale'),
       edrCommitCount: integer('edrCommitCount'),
+      firstDrawableMs: nonNegative('firstDrawableMs'),
+      firstPresentedMs: nonNegative('firstPresentedMs'),
+      metadataPeak: metadataPeak('metadataPeak'),
+      metadataMode: _metadataMode(read<String>('metadataMode')),
     );
   }
 
@@ -111,12 +130,18 @@ final class IosLayerEvidence {
   final double? drawableHeight;
   final double? contentsScale;
   final int? edrCommitCount;
+  final double? firstDrawableMs;
+  final double? firstPresentedMs;
+  final double? metadataPeak;
+  final String? metadataMode;
 
   bool get highPrecision => bitsPerComponent != null && bitsPerComponent! >= 10;
 
   String get report {
     final edr = wantsExtendedDynamicRangeContent ? '是' : '否';
     final headroom = potentialHeadroom?.toStringAsFixed(2) ?? '未知';
+    final currentHeadroom = edrHeadroom?.toStringAsFixed(2) ?? '未知';
+    final metadata = hasEdrMetadata ? '有' : '无';
     final stats = <String>[
       if (drawableAcquiredCount != null || drawableNilCount != null)
         'drawable 获取 ${drawableAcquiredCount ?? "?"}/nil ${drawableNilCount ?? "?"}',
@@ -128,18 +153,24 @@ final class IosLayerEvidence {
       if (staleCallbackCount != null) '陈旧回调 $staleCallbackCount',
       if (presentationSource != null) '呈现来源 $presentationSource',
       if (layerGeneration != null) '代次 $layerGeneration',
+      if (firstDrawableMs != null)
+        '首个 drawable ${_formatMetric(firstDrawableMs)}ms',
+      if (firstPresentedMs != null) '首次呈现 ${_formatMetric(firstPresentedMs)}ms',
       if (boundsWidth != null || boundsHeight != null)
         '窗口尺寸 ${_formatMetric(boundsWidth)}×${_formatMetric(boundsHeight)}',
       if (drawableWidth != null || drawableHeight != null)
         'drawable 尺寸 ${_formatMetric(drawableWidth)}×${_formatMetric(drawableHeight)}',
       if (contentsScale != null) '缩放 ${_formatMetric(contentsScale)}',
       if (edrCommitCount != null) 'EDR 提交 $edrCommitCount',
+      if (metadataPeak != null) '元数据峰值 ${_formatMetric(metadataPeak)} nit',
+      if (metadataMode != null) '元数据模式 $metadataMode',
+      'EDR 元数据 $metadata',
     ];
     return [
       '图层 ${pixelFormat ?? "未确认"} ${bitsPerComponent ?? "?"}bit',
       colorspace ?? '未知',
       'EDR $edr',
-      '潜在余量 $headroom',
+      '实时余量 $currentHeadroom · 潜在余量 $headroom（余量为倍率，非尼特）',
       '已呈现帧 ${presented && inWindow ? "是" : "否"}',
       ...stats,
       'Metal 指令提交/GPU 完成 不可观测',
@@ -148,6 +179,21 @@ final class IosLayerEvidence {
 }
 
 const _presentationSources = {'callback', 'timestamp', 'none'};
+const _metadataModes = {
+  'system-pq',
+  'system-hlg',
+  'external',
+  'none',
+  'unavailable',
+};
+
+String? _metadataMode(String? value) {
+  final normalized = value?.trim().toLowerCase();
+  if (normalized == null || !_metadataModes.contains(normalized)) {
+    return null;
+  }
+  return normalized;
+}
 
 String? _presentationSource(String? value) {
   final normalized = value?.trim().toLowerCase();
@@ -214,6 +260,7 @@ final class IosOutputEvaluation {
     this.voConfigured = false,
     this.hardwareBitDepthRejected = false,
     this.playbackEvidence = const {},
+    this.colorEvidence = const {},
   });
 
   static const unknown = IosOutputEvaluation(
@@ -262,6 +309,9 @@ final class IosOutputEvaluation {
   /// Whitelisted mpv playback progression facts as bounded `名字=值` entries.
   /// Unknown, missing or non-finite values are omitted instead of guessed.
   final Map<String, String> playbackEvidence;
+
+  /// 白名单内的颜色相关属性，只保留合法数值或枚举，未知与异常文本省略。
+  final Map<String, String> colorEvidence;
   bool? get reshapingVerified => reshapingStatus.verifiedValue;
 
   /// True only when VideoToolbox hardware decoding was rejected because its
@@ -304,6 +354,7 @@ final class IosOutputEvaluation {
         voConfigured: voConfigured,
         hardwareBitDepthRejected: hardwareBitDepthRejected,
         playbackEvidence: playbackEvidence,
+        colorEvidence: colorEvidence,
       );
 
   String get _decoderText => decoder == null
@@ -315,6 +366,12 @@ final class IosOutputEvaluation {
   String get _playbackText => playbackEvidence.isEmpty
       ? '未确认'
       : playbackEvidence.entries
+            .map((entry) => '${entry.key}=${entry.value}')
+            .join(' · ');
+
+  String get colorEvidenceText => colorEvidence.isEmpty
+      ? '未确认'
+      : colorEvidence.entries
             .map((entry) => '${entry.key}=${entry.value}')
             .join(' · ');
 
@@ -335,6 +392,7 @@ final class IosOutputEvaluation {
         'vo-configured=${voConfigured ? "yes" : "no"}',
     '解码 $_decoderText · 动态重塑 ${reshapingStatus.label}',
     '播放推进 $_playbackText',
+    '颜色证据 $colorEvidenceText',
     if (layer != null) layer!.report,
     if (failure != null) '原因 $failure',
   ].join('\n');
@@ -350,7 +408,12 @@ const _playbackEvidenceKeys = <String>[
   'vo-drop-frame-count',
   'frame-drop-count',
   'vo-delayed-frame-count',
+  'seeking',
+  'core-idle',
 ];
+
+const _yesNoEvidenceValues = {'yes', 'no'};
+const _yesNoPlaybackEvidenceKeys = {'seeking', 'core-idle'};
 
 /// Keep only finite numbers and yes/no answers from whitelisted mpv
 /// properties; anything unrecognised stays unknown.
@@ -362,6 +425,86 @@ String? _playbackEvidenceValue(String raw) {
   final number = double.tryParse(value);
   if (number != null && number.isFinite) return value;
   return null;
+}
+
+const _colorEvidenceKeys = <String>[
+  'video-params/max-luma',
+  'video-params/max-cll',
+  'video-params/max-fall',
+  'video-params/colorlevels',
+  'video-out-params/max-luma',
+  'video-out-params/max-cll',
+  'video-out-params/max-fall',
+  'video-out-params/colorlevels',
+  'video-target-params/max-luma',
+  'video-target-params/max-cll',
+  'video-target-params/max-fall',
+  'video-target-params/colorlevels',
+  'options/target-peak',
+  'options/tone-mapping',
+  'options/gamut-mapping-mode',
+];
+
+const _colorLevelsEvidenceValues = {'auto', 'limited', 'full', 'tv', 'pc'};
+const _toneMappingEvidenceValues = {
+  'auto',
+  'clip',
+  'mobius',
+  'reinhard',
+  'hable',
+  'gamma',
+  'linear',
+  'spline',
+  'bt.2390',
+  'bt.2446a',
+  'st2094-40',
+  'st2094-10',
+};
+const _gamutMappingEvidenceValues = {
+  'auto',
+  'clip',
+  'perceptual',
+  'relative',
+  'saturation',
+  'absolute',
+  'desaturate',
+  'darken',
+  'warn',
+  'linear',
+};
+
+String? _enumEvidenceValue(String raw, Set<String> allowed) {
+  final value = raw.trim().toLowerCase();
+  if (value.length > 24) return null;
+  return allowed.contains(value) ? value : null;
+}
+
+String? _boundedPositiveEvidenceNumber(String raw) {
+  final value = raw.trim();
+  if (value.isEmpty || value.length > 24) return null;
+  final number = double.tryParse(value);
+  if (number == null || !number.isFinite || number <= 0 || number > 10000) {
+    return null;
+  }
+  return value;
+}
+
+String? _colorEvidenceValue(String key, String raw) {
+  if (key.endsWith('/colorlevels')) {
+    return _enumEvidenceValue(raw, _colorLevelsEvidenceValues);
+  }
+  if (key == 'options/target-peak') {
+    final value = raw.trim().toLowerCase();
+    if (value == 'auto') return 'auto';
+    return _boundedPositiveEvidenceNumber(raw);
+  }
+  if (key == 'options/tone-mapping') {
+    return _enumEvidenceValue(raw, _toneMappingEvidenceValues);
+  }
+  if (key == 'options/gamut-mapping-mode') {
+    return _enumEvidenceValue(raw, _gamutMappingEvidenceValues);
+  }
+  return _boundedPositiveEvidenceNumber(raw);
 }
 
 int? _lowestKnownBits(int? a, int? b) {
@@ -554,6 +697,19 @@ String _notPresentedFailure({
   return '尚未呈现可确认的视频帧（未收到呈现回调）';
 }
 
+Map<String, String> _readColorEvidence(NativePlayer player) {
+  final evidence = <String, String>{};
+  for (final key in _colorEvidenceKeys) {
+    try {
+      final value = _colorEvidenceValue(key, player.getProperty(key));
+      if (value != null) evidence[key] = value;
+    } on Object {
+      // 旧版输出可能没有某一项可选属性。
+    }
+  }
+  return evidence;
+}
+
 /// Decide whether the currently bound iOS output is safe to reveal. All
 /// evidence comes from mpv's current properties and the native layer report;
 /// missing evidence stays unknown instead of being treated as success.
@@ -561,6 +717,7 @@ IosOutputEvaluation evaluateIosOutput(
   NativePlayer player,
   IosLayerEvidence? layer, {
   DolbyPlayback? mode,
+  Map<String, String>? colorSample,
 }) {
   String read(String key) {
     try {
@@ -598,9 +755,13 @@ IosOutputEvaluation evaluateIosOutput(
   final configured = voConfiguredRaw == 'yes';
   final playbackEvidence = <String, String>{};
   for (final key in _playbackEvidenceKeys) {
-    final value = _playbackEvidenceValue(read(key));
+    final raw = read(key);
+    final value = _yesNoPlaybackEvidenceKeys.contains(key)
+        ? _enumEvidenceValue(raw, _yesNoEvidenceValues)
+        : _playbackEvidenceValue(raw);
     if (value != null) playbackEvidence[key] = value;
   }
+  final colorEvidence = colorSample ?? _readColorEvidence(player);
   final dolbyDynamic = mode != null && !mode.useBaseLayer;
   var dynamicStatus = dolbyDynamic
       ? IosReshapingStatus.unchecked
@@ -650,6 +811,7 @@ IosOutputEvaluation evaluateIosOutput(
       reshapingStatus: status,
       hardwareBitDepthRejected: hardwareRejected,
       playbackEvidence: playbackEvidence,
+      colorEvidence: colorEvidence,
     );
   }
 
@@ -963,6 +1125,8 @@ IosOutputEvaluation evaluateIosOutput(
 final class IosHdrSurface {
   IosHdrSurface(this._player, {required this.onError});
 
+  static const _mapping = IosHdrMapping();
+
   static const viewType = 'media_kit_hdr/surface-view';
   static const _channel = MethodChannel('media_kit_hdr/surface');
   static const _timeout = Duration(seconds: 5);
@@ -1030,6 +1194,7 @@ final class IosHdrSurface {
               ['gpu-api', 'vulkan'],
               ['gpu-context', 'moltenvk'],
               ['target-colorspace-hint', 'yes'],
+              ..._mapping.options,
               ['hwdec', effectiveHwdec],
               if (effectiveHwdec.contains('videotoolbox'))
                 ['hwdec-image-format', 'p010'],
@@ -1131,16 +1296,27 @@ final class IosHdrSurface {
     }
   }
 
-  Future<IosLayerEvidence?> layerEvidence() async {
+  // 同一次采样用于设置图层元数据与报告，避免重复查询 mpv。
+  Future<({IosLayerEvidence layer, Map<String, String> colors})?>
+  inspect() async {
     if (_cancelled || _handle == null) return null;
+    final colors = _readColorEvidence(_player);
+    final mapping = _mapping.metadataArguments(colors);
     try {
       final raw = await _channel
           .invokeMapMethod<String, Object?>('outputEvidence', {
             'handle': _handle,
+            ...mapping,
           })
           .timeout(_timeout);
       if (_cancelled) return null;
-      return IosLayerEvidence.fromMap(raw);
+      final layer = IosLayerEvidence.fromMap(raw);
+      colors['mapping'] = _mapping.useMpv ? 'mpv' : 'system';
+      if (layer.metadataMode == 'system-pq' &&
+          mapping['peakSource'] is String) {
+        colors['peakSource'] = mapping['peakSource']! as String;
+      }
+      return (layer: layer, colors: colors);
     } on Exception catch (error) {
       if (!_cancelled && !_evidenceErrorReported) {
         _evidenceErrorReported = true;

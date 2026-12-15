@@ -2326,6 +2326,7 @@ class VideoDetailController extends GetxController
   int _iosRecoveryAttemptSeq = 0;
   Completer<void>? _iosAttemptCancel;
   int _iosTerminalRunId = -1;
+  DialogRoute<void>? _iosFailureDialogRoute;
   // 同一 DashSource 的续期状态只随该数据源存活，不跨会话保存或共享真实地址。
   final Expando<_DashRenewalState> _dashRenewalStates =
       Expando<_DashRenewalState>();
@@ -2393,6 +2394,7 @@ class VideoDetailController extends GetxController
 
   void _cancelIosRecovery({String reason = '已取消'}) {
     ++_iosRecoveryRunId;
+    _dismissIosFailureDialog();
     _iosRecoveryContext?.report.freezeOpenDuration();
     _iosRecoveryContext = null;
     _activeIosRecovery = null;
@@ -3384,6 +3386,7 @@ class VideoDetailController extends GetxController
       previousCancel.complete();
     }
     _iosRecoveryContext?.report.freezeOpenDuration();
+    _dismissIosFailureDialog();
     // 新请求开始前先释放旧打开，避免旧会话的串行关闭阻塞新打开。
     plPlayerController.cancelOpening(videoPlayerKey);
     final run = ++_iosRecoveryRunId;
@@ -4102,6 +4105,16 @@ class VideoDetailController extends GetxController
     );
   }
 
+  void _dismissIosFailureDialog() {
+    final route = _iosFailureDialogRoute;
+    _iosFailureDialogRoute = null;
+    if (route == null) return;
+    // 取消也可能发生在页面销毁或导航过程中。只移除本次捕获的弹窗。
+    scheduleMicrotask(() {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
   void _handleIosRecoveryExhausted(
     _IosRecoveryContext ctx,
     int run,
@@ -4133,17 +4146,33 @@ class VideoDetailController extends GetxController
       ?ctx.report.lastOutputEvidence,
       text,
     ].join('\n'));
-    unawaited(LoggerUtils.recordPlaybackFailure(diagnostic));
+    unawaited(
+      LoggerUtils.recordPlaybackFailure(diagnostic, group: ctx.report),
+    );
     bool stillCurrent() =>
         !isClosed &&
         identical(ctx, _iosRecoveryContext) &&
         _iosRecoveryRunId == run &&
         _iosRecoveryContentMatches(ctx);
+    if (!stillCurrent()) return;
     final context = Get.context;
-    if (context != null && !isClosed) {
-      showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
+    if (context == null || !context.mounted) {
+      SmartDialog.showToast('$text，请重试或选择其他画质');
+      return;
+    }
+    _dismissIosFailureDialog();
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: (dialogContext) {
+        void closeDialog() {
+          if (ModalRoute.of(dialogContext)?.isCurrent == true) {
+            Navigator.of(dialogContext).pop();
+          }
+        }
+
+        return AlertDialog(
           title: const Text('播放失败'),
           scrollable: true,
           content: Text(
@@ -4156,28 +4185,34 @@ class VideoDetailController extends GetxController
             ),
             TextButton(
               onPressed: () {
-                Navigator.of(dialogContext).pop();
+                closeDialog();
                 if (stillCurrent()) unawaited(retryIosPlayback());
               },
               child: const Text('重试'),
             ),
             TextButton(
               onPressed: () {
-                Navigator.of(dialogContext).pop();
+                closeDialog();
                 if (stillCurrent()) unawaited(_chooseRecoveryQuality(ctx, run));
               },
               child: const Text('选择其他画质'),
             ),
             TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
+              onPressed: closeDialog,
               child: const Text('关闭'),
             ),
           ],
-        ),
-      );
-    } else {
-      SmartDialog.showToast('$text，请重试或选择其他画质');
-    }
+        );
+      },
+    );
+    _iosFailureDialogRoute = route;
+    unawaited(
+      navigator.push<void>(route).whenComplete(() {
+        if (identical(_iosFailureDialogRoute, route)) {
+          _iosFailureDialogRoute = null;
+        }
+      }),
+    );
   }
 
   // A failed output may already have unmounted the player's header.
