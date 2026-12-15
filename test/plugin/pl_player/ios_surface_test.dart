@@ -4,7 +4,10 @@ import 'dart:convert';
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_surface.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -16,8 +19,18 @@ class _Events extends Fake implements PlayerStream {
 
 class _Player extends Fake implements NativePlayer {
   final fields = <String, String>{};
+  final writes = <String>[];
   @override
   String getProperty(String key) => fields[key] ?? '';
+
+  @override
+  void setProperty(String key, String value) {
+    fields[key] = value;
+    writes.add('$key=$value');
+  }
+
+  @override
+  Future<void> seek(Duration duration, {bool synchronized = true}) async {}
 
   @override
   final _Events stream = _Events();
@@ -596,5 +609,240 @@ void main() {
     );
     expect(wrongGamma.safe, isFalse);
     expect(wrongGamma.failure, contains('兼容层'));
+  });
+
+  test('layer evidence reports new diagnostics and keeps presented gate', () {
+    final evidence = IosLayerEvidence.fromMap({
+      ..._hdrLayer(presented: false),
+      'drawableAcquiredCount': 2,
+      'drawableNilCount': 0,
+      'drawableLiveCount': 1,
+      'presentedCallbackCount': 0,
+      'positivePresentedTimeCount': 3,
+      'staleCallbackCount': 1,
+      'presentationSource': 'timestamp',
+    });
+    expect(evidence.drawableLiveCount, 1);
+    expect(evidence.positivePresentedTimeCount, 3);
+    expect(evidence.staleCallbackCount, 1);
+    expect(evidence.presentationSource, 'timestamp');
+    expect(evidence.report, contains('drawable 存活 1'));
+    expect(evidence.report, contains('呈现时间戳 3'));
+    expect(evidence.report, contains('陈旧回调 1'));
+    expect(evidence.report, contains('呈现来源 timestamp'));
+    expect(evidence.report, contains('Metal 指令提交/GPU 完成 不可观测'));
+
+    final invalid = IosLayerEvidence.fromMap({
+      'presentationSource': 'guess',
+      'drawableLiveCount': double.infinity,
+    });
+    expect(invalid.presentationSource, isNull);
+    expect(invalid.drawableLiveCount, isNull);
+  });
+
+  test('timestamp count never substitutes for native presented gate', () {
+    _setHdrFields(player);
+    final evaluation = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap({
+        ..._hdrLayer(presented: false),
+        'drawableAcquiredCount': 2,
+        'drawableLiveCount': 1,
+        'presentedCallbackCount': 0,
+        'positivePresentedTimeCount': 5,
+        'staleCallbackCount': 2,
+        'presentationSource': 'timestamp',
+      }),
+    );
+    expect(evaluation.safe, isFalse);
+    expect(evaluation.framePresented, isFalse);
+    expect(evaluation.failure, contains('未收到呈现回调'));
+    expect(evaluation.report, contains('呈现时间戳 5'));
+  });
+
+  test('evaluation report collects whitelisted mpv playback evidence', () {
+    _setHdrFields(player);
+    player.fields.addAll({
+      'pause': 'no',
+      'paused-for-cache': 'no',
+      'time-pos': '12.5',
+      'estimated-frame-number': '300',
+      'vo-drop-frame-count': '0',
+      'frame-drop-count': '1',
+      'vo-delayed-frame-count': '2',
+      'cache-buffering-state': '99',
+      'unlisted-property': 'yes',
+    });
+    final evaluation = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(evaluation.safe, isTrue);
+    expect(evaluation.playbackEvidence['pause'], 'no');
+    expect(evaluation.playbackEvidence['time-pos'], '12.5');
+    expect(evaluation.playbackEvidence['estimated-frame-number'], '300');
+    expect(evaluation.playbackEvidence['vo-drop-frame-count'], '0');
+    expect(evaluation.playbackEvidence['frame-drop-count'], '1');
+    expect(evaluation.playbackEvidence['vo-delayed-frame-count'], '2');
+    expect(
+      evaluation.playbackEvidence.containsKey('cache-buffering-state'),
+      isFalse,
+    );
+    expect(
+      evaluation.playbackEvidence.containsKey('unlisted-property'),
+      isFalse,
+    );
+    expect(evaluation.report, contains('pause=no'));
+    expect(evaluation.report, contains('time-pos=12.5'));
+    expect(evaluation.report, contains('vo-delayed-frame-count=2'));
+
+    final unsafe = evaluation.markUnsafe('timeout');
+    expect(unsafe.safe, isFalse);
+    expect(unsafe.playbackEvidence, evaluation.playbackEvidence);
+    expect(unsafe.report, contains('time-pos=12.5'));
+  });
+
+  test('playback evidence tolerates unknown and non-finite values', () {
+    _setHdrFields(player);
+    player.fields.addAll({
+      'pause': 'maybe',
+      'time-pos': 'nan',
+      'estimated-frame-number': 'inf',
+      'frame-drop-count': '-1',
+    });
+    final evaluation = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+    );
+    expect(evaluation.playbackEvidence, {'frame-drop-count': '-1'});
+    expect(evaluation.report, contains('frame-drop-count=-1'));
+    expect(evaluation.report, isNot(contains('pause=maybe')));
+    expect(evaluation.report, isNot(contains('time-pos=nan')));
+    expect(
+      IosOutputEvaluation.unknown.report,
+      contains('播放推进 未确认'),
+    );
+  });
+
+  test('Profile 8.4 dynamic mode requires fresh reshaping and callback', () {
+    _setHdrFields(
+      player,
+      sourceMatrix: 'dolbyvision',
+      filterMatrix: 'dolbyvision',
+    );
+    final missingPass = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+      mode: DolbyPlayback.profile84,
+    );
+    expect(missingPass.safe, isFalse);
+    expect(missingPass.fatal, isFalse);
+    expect(missingPass.reshapingVerified, isFalse);
+    expect(missingPass.reshapingStatus, IosReshapingStatus.unconfirmed);
+    expect(missingPass.failure, contains('重塑'));
+
+    player.fields['vo-passes'] = jsonEncode({
+      'stale': [
+        {'desc': 'convert, reshaping, dither'},
+      ],
+    });
+    final stalePass = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+      mode: DolbyPlayback.profile84,
+    );
+    expect(stalePass.safe, isFalse);
+    expect(stalePass.reshapingVerified, isFalse);
+
+    player.fields['vo-passes'] = jsonEncode({
+      'fresh': [
+        {'desc': 'convert, reshaping, dither'},
+      ],
+    });
+    final missingCallback = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer(presented: false)),
+      mode: DolbyPlayback.profile84,
+    );
+    expect(missingCallback.safe, isFalse);
+    expect(missingCallback.framePresented, isFalse);
+    expect(missingCallback.reshapingStatus, IosReshapingStatus.unchecked);
+
+    final passing = evaluateIosOutput(
+      player,
+      IosLayerEvidence.fromMap(_hdrLayer()),
+      mode: DolbyPlayback.profile84,
+    );
+    expect(passing.safe, isTrue);
+    expect(passing.reshapingVerified, isTrue);
+    expect(passing.reshapingStatus, IosReshapingStatus.verified);
+    expect(passing.confirmed, ConfirmedOutput.edrMapped);
+    expect(passing.report, contains('播放推进 未确认'));
+  });
+
+  test('real-time first frame waits for mute and presented evidence', () async {
+    _setHdrFields(player);
+    player.fields.addAll({
+      'pause': 'yes',
+      'mute': 'no',
+      'track-list/count': '2',
+    });
+    late final IosVideoMount mount;
+    mount = IosVideoMount(Object(), 1, errors.add);
+    var presented = false;
+    final unverifiedPresented = <bool>[];
+    respond = (call) async => switch (call.method) {
+      'eligibility' => {'eligible': true},
+      'awaitVideoOutput' => {'started': true, 'failed': false},
+      'outputEvidence' => () {
+        if (!presented &&
+            player.fields['pause'] == 'no' &&
+            player.fields['mute'] == 'yes') {
+          presented = true;
+        }
+        if (!presented) {
+          unverifiedPresented.add(mount.presented);
+        }
+        return {
+          ..._hdrLayer(presented: presented),
+          'drawableAcquiredCount': 2,
+          'drawableNilCount': 0,
+          'presentedCallbackCount': presented ? 1 : 0,
+          'droppedCallbackCount': 0,
+        };
+      }(),
+      _ => null,
+    };
+    IosVideoOutput? output;
+    try {
+      final view = (mount.buildView() as IgnorePointer).child as UiKitView;
+      view.onPlatformViewCreated!(42);
+      output = await mount.bind(player, 'videotoolbox');
+      final preroll = IosPreroll(
+        player,
+        isCurrent: () => true,
+        start: Duration.zero,
+        live: false,
+      );
+      await mount.waitForFrame(
+        output,
+        preroll: preroll,
+        canAdvance: () => true,
+      );
+      final muteIndex = player.writes.indexOf('mute=yes');
+      final unpauseIndex = player.writes.indexOf('pause=no');
+      expect(muteIndex, greaterThanOrEqualTo(0));
+      expect(unpauseIndex, greaterThan(muteIndex));
+      expect(unverifiedPresented, isNotEmpty);
+      expect(unverifiedPresented, everyElement(isFalse));
+      expect(player.fields['pause'], 'yes');
+      expect(player.fields['mute'], 'no');
+      expect(preroll.started, isFalse);
+      expect(mount.presented, isTrue);
+      expect(errors, isEmpty);
+    } finally {
+      await mount.detach();
+      output?.dispose();
+    }
   });
 }

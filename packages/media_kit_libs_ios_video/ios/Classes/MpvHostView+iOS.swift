@@ -9,6 +9,7 @@ import UIKit
 private final class VideoMetalLayer: CAMetalLayer {
   private let lock = NSLock()
   private var presented = false
+  private var timestampConfirmed = false
   // Incremented whenever the layer is rebound or leaves the foreground so a
   // late presented callback from the old swapchain cannot confirm a new one.
   private var generation = 0
@@ -17,7 +18,23 @@ private final class VideoMetalLayer: CAMetalLayer {
   private var drawableNilCount = 0
   private var presentedCallbackCount = 0
   private var droppedCallbackCount = 0
+  private var staleCallbackCount = 0
 
+  /// 对交换链 drawable 的弱引用，避免诊断记录本身持有或耗尽交换链。
+  private final class WeakDrawable {
+    weak var value: CAMetalDrawable?
+    let initialTime: CFTimeInterval
+
+    init(_ value: CAMetalDrawable) {
+      self.value = value
+      initialTime = value.presentedTime
+    }
+  }
+
+  /// 仅记录当前 generation 最近取得的 drawable 弱引用，受 `lock` 保护。
+  private var recentDrawables: [WeakDrawable] = []
+
+  private static let maxRecentDrawables = 3
   private static let maxCount = Int.max - 1
 
   private static func bump(_ value: Int) -> Int {
@@ -29,54 +46,135 @@ private final class VideoMetalLayer: CAMetalLayer {
     var drawableNil: Int
     var presentedCallbacks: Int
     var droppedCallbacks: Int
+    var staleCallbacks: Int
     var generation: Int
   }
 
-  var hasPresentedFrame: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return presented
+  struct PresentationSample {
+    var presented: Bool
+    var drawableLiveCount: Int
+    var positivePresentedTimeCount: Int
+    var presentationSource: String
+    var counters: Counters
   }
 
-  var counters: Counters {
-    lock.lock()
-    defer { lock.unlock() }
-    return Counters(
+  private func countersLocked() -> Counters {
+    Counters(
       drawableAcquired: drawableAcquiredCount,
       drawableNil: drawableNilCount,
       presentedCallbacks: presentedCallbackCount,
       droppedCallbacks: droppedCallbackCount,
+      staleCallbacks: staleCallbackCount,
       generation: generation)
+  }
+
+  /// 清理已释放的弱引用并返回当前仍存活的 drawable，调用时须持有 `lock`。
+  private func liveDrawablesLocked() -> [(CAMetalDrawable, CFTimeInterval)] {
+    recentDrawables.removeAll { $0.value == nil }
+    return recentDrawables.compactMap { record in
+      guard let drawable = record.value else { return nil }
+      return (drawable, record.initialTime)
+    }
+  }
+
+  var hasPresentedFrame: Bool {
+    presentationSample.presented
+  }
+
+  /// 在锁外读取仍存活 drawable 的 `presentedTime`，随后复查 generation，
+  /// 避免把旧交换链的时间戳误算到当前 generation。
+  var presentationSample: PresentationSample {
+    lock.lock()
+    let startGeneration = generation
+    let live = liveDrawablesLocked()
+    let liveCount = live.count
+    lock.unlock()
+
+    var positiveTimestamps = 0
+    for (drawable, initialTime) in live {
+      // Reusing an object that still reports its old time is not a new frame.
+      let time = drawable.presentedTime
+      if time.isFinite && time > 0 && time > initialTime { positiveTimestamps += 1 }
+    }
+
+    lock.lock()
+    let sameGeneration = generation == startGeneration
+    if sameGeneration && positiveTimestamps > 0 {
+      timestampConfirmed = true
+    }
+    let timestampPresented = sameGeneration && timestampConfirmed
+    let counters = countersLocked()
+    let callbackPresented = sameGeneration && presented
+    let currentLiveCount = sameGeneration ? liveCount : liveDrawablesLocked().count
+    lock.unlock()
+
+    let source: String
+    if callbackPresented {
+      source = "callback"
+    } else if timestampPresented {
+      source = "timestamp"
+    } else {
+      source = "none"
+    }
+    return PresentationSample(
+      presented: callbackPresented || timestampPresented,
+      drawableLiveCount: currentLiveCount,
+      positivePresentedTimeCount: timestampPresented ? positiveTimestamps : 0,
+      presentationSource: source,
+      counters: counters)
   }
 
   func resetPresentation() {
     lock.lock()
     presented = false
+    timestampConfirmed = false
     generation = Self.bump(generation)
+    recentDrawables.removeAll()
     drawableAcquiredCount = 0
     drawableNilCount = 0
     presentedCallbackCount = 0
     droppedCallbackCount = 0
+    staleCallbackCount = 0
     lock.unlock()
   }
 
   override func nextDrawable() -> CAMetalDrawable? {
+    // 在可能阻塞的 `super.nextDrawable()` 之前捕获 generation，防止阻塞期间
+    // 发生 reset 后把新取得的 drawable 记到旧代次或反过来。
+    lock.lock()
+    let acquiredGeneration = generation
+    let needsEvidence = !presented && !timestampConfirmed
+    lock.unlock()
     guard let drawable = super.nextDrawable() else {
       lock.lock()
-      drawableNilCount = Self.bump(drawableNilCount)
+      if generation == acquiredGeneration {
+        drawableNilCount = Self.bump(drawableNilCount)
+      }
       lock.unlock()
       return nil
     }
+    let record = needsEvidence ? WeakDrawable(drawable) : nil
     lock.lock()
-    drawableAcquiredCount = Self.bump(drawableAcquiredCount)
-    let alreadyPresented = presented
-    let currentGeneration = generation
+    if generation == acquiredGeneration {
+      drawableAcquiredCount = Self.bump(drawableAcquiredCount)
+      if let record {
+        recentDrawables.removeAll { $0.value == nil || $0.value === drawable }
+        recentDrawables.append(record)
+        if recentDrawables.count > Self.maxRecentDrawables {
+          recentDrawables.removeFirst(recentDrawables.count - Self.maxRecentDrawables)
+        }
+      }
+    }
     lock.unlock()
-    if !alreadyPresented {
+    if let initialTime = record?.initialTime {
       drawable.addPresentedHandler { [weak self] frame in
         guard let self else { return }
+        let time = frame.presentedTime
+        let shown = time.isFinite && time > 0 && time > initialTime
         self.lock.lock()
-        if frame.presentedTime > 0 && self.generation == currentGeneration {
+        if self.generation != acquiredGeneration {
+          self.staleCallbackCount = Self.bump(self.staleCallbackCount)
+        } else if shown {
           self.presented = true
           self.presentedCallbackCount = Self.bump(self.presentedCallbackCount)
         } else {
@@ -227,9 +325,12 @@ final class MpvHostView: UIView {
     let metal = metalLayer
     let space = metal.colorspace?.name.map { $0 as String } ?? "none"
     let screen = window?.windowScene?.screen
-    let counters = (layer as? VideoMetalLayer)?.counters
+    let sample = (layer as? VideoMetalLayer)?.presentationSample
+    let counters = sample?.counters
+    // 这里没有命令缓冲区访问权，无法观察命令提交或 GPU 完成；不伪造这两个
+    // 字段，`commandSubmitted` / `gpuCompleted` 缺省即表示未知。
     var values: [String: Any] = [
-      "presented": hasPresentedFrame,
+      "presented": sample?.presented == true && window != nil && bounds.width > 0 && bounds.height > 0,
       "inWindow": window != nil && screen != nil && bounds.width > 0 && bounds.height > 0,
       "pixelFormat": Self.pixelFormatName(metal.pixelFormat),
       "pixelFormatRaw": Int(metal.pixelFormat.rawValue),
@@ -241,6 +342,10 @@ final class MpvHostView: UIView {
       "drawableNilCount": counters?.drawableNil ?? 0,
       "presentedCallbackCount": counters?.presentedCallbacks ?? 0,
       "droppedCallbackCount": counters?.droppedCallbacks ?? 0,
+      "staleCallbackCount": counters?.staleCallbacks ?? 0,
+      "drawableLiveCount": sample?.drawableLiveCount ?? 0,
+      "positivePresentedTimeCount": sample?.positivePresentedTimeCount ?? 0,
+      "presentationSource": sample?.presentationSource ?? "none",
       "layerGeneration": counters?.generation ?? 0,
       "boundsWidth": Double(bounds.width),
       "boundsHeight": Double(bounds.height),

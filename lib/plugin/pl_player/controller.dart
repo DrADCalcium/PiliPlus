@@ -47,6 +47,7 @@ import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/output/mpv_output_host.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -422,6 +423,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Future<void> _enterIosPip({required bool autoEnter}) async {
     if (!Platform.isIOS || _playerCount == 0) return;
+    if (_isIosEdrPrerolling) return;
     if (isVerificationSession || isLocalVerification) {
       if (!autoEnter && visible) {
         SmartDialog.showToast('验证播放不支持画中画');
@@ -556,6 +558,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void _updateIOSPip([Duration? position]) {
+    if (_isIosEdrPrerolling) return;
     if (Platform.isIOS && IOSPipHelper.needsUpdate) {
       if (_videoPlayerController case final player?) {
         IOSPipHelper.update(_iosPipState(player.state, position));
@@ -573,6 +576,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   int? _iosBackgroundPauseSession;
   int? _iosInterruptSession;
   int _iosIntentRevision = 0;
+  int? _iosPrerollSession;
+  bool _iosPrerollPausedByUser = false;
+  bool _iosPlayIntentDeferred = false;
+  PlayOwner? _iosPrerollOwner;
   int _iosAutoPipRequestSeq = 0;
   int? _iosActiveAutoPipRequest;
   AppLifecycleState? _lastIosLifecycleState;
@@ -611,6 +618,36 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool get isIosSystemPipActive =>
       Platform.isIOS && _system?.state.pipActive == true;
 
+  bool get _isIosEdrPrerolling =>
+      _iosPrerollSession == _session && _playerCount > 0;
+
+  bool get _iosPrerollPageActive =>
+      visible && _isCurrVideoPage && _iosPrerollOwner == _playOwner;
+
+  void _resetIosPrerollTracking() {
+    _iosPrerollSession = null;
+    _iosPrerollOwner = null;
+    _iosPrerollPausedByUser = false;
+    _iosPlayIntentDeferred = false;
+  }
+
+  // Until the verified frame is restored, _autoPlay holds the latest user
+  // intent. A temporary audio interruption must not replace that intent.
+  Future<void> _applyDeferredIosPlayIntent() async {
+    if (!_iosPlayIntentDeferred || _processing || _iosAudioInterrupted) return;
+    if (!_autoPlay ||
+        !hasEngine ||
+        _playerCount == 0 ||
+        _iosPrerollOwner != _playOwner ||
+        !_isCurrVideoPage) {
+      _resetIosPrerollTracking();
+      return;
+    }
+    if (!visible) return;
+    _resetIosPrerollTracking();
+    await (playIfExists() ?? play());
+  }
+
   void startIosAudioMonitor() {
     if (!Platform.isIOS || _iosAudioMonitor != null) return;
     final monitor = _iosAudioMonitor = IosAudioLifecycleMonitor();
@@ -640,11 +677,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _iosAudioInterrupted = false;
     if (event.type != IosAudioInterruptionType.duck) {
       ++_iosIntentRevision;
+      if (!event.shouldResume &&
+          (_isIosEdrPrerolling || _iosPlayIntentDeferred)) {
+        _autoPlay = false;
+        _iosPlayIntentDeferred = false;
+        _iosBackgroundPauseSession = null;
+      }
     }
     if (!event.shouldResume) {
       _iosInterruptSession = null;
     }
     unawaited(_handleIosInterruptionEnded(event.shouldResume));
+    if (!event.shouldResume && event.type == IosAudioInterruptionType.duck) {
+      unawaited(_applyDeferredIosPlayIntent());
+    }
   }
 
   void _onIosAudioRouteChange(IosAudioRouteChangeEvent event) {
@@ -667,6 +713,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
     if (!shouldResume) return;
+    if (_iosPlayIntentDeferred) return _applyDeferredIosPlayIntent();
     // 现有 AudioSessionHandler 会调用同一保护入口；先调用或后调用都只会恢复一次。
     if (videoPlayerServiceHandler?.onPlay == null) {
       resumeAfterInterruption();
@@ -675,7 +722,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Future<void>? resumeAfterInterruption() {
     if (!Platform.isIOS) return play();
-    if (_iosAudioInterrupted) return null;
+    if (_iosAudioInterrupted || _isIosEdrPrerolling) return null;
     final token = _iosInterruptSession;
     if (token == null || token != _session) {
       _iosInterruptSession = null;
@@ -743,6 +790,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       unawaited(audioSessionHandler?.setActive(true) ?? Future.value());
       return;
     }
+    if (_iosPlayIntentDeferred) return _applyDeferredIosPlayIntent();
     if (_iosAudioInterrupted || _iosInterruptSession != null) return;
     final token = _iosBackgroundPauseSession;
     _iosBackgroundPauseSession = null;
@@ -785,6 +833,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   void _tryStartIosAutoPip() {
     if (!Platform.isIOS || _playerCount == 0 || !hasEngine) return;
+    if (_isIosEdrPrerolling) return;
     if (!_isAutoEnterPip ||
         _iosAutoPipTriggered ||
         _iosAutoPipAttempting) {
@@ -1045,8 +1094,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     bool notify = true,
     bool isInterrupt = false,
   }) {
-    if (_instance?.playerStatus.isPlaying ?? false) {
-      return _instance?.pause(notify: notify, isInterrupt: isInterrupt);
+    final instance = _instance;
+    if (instance == null) return null;
+    if (instance._isIosEdrPrerolling ||
+        instance._iosPlayIntentDeferred ||
+        instance.playerStatus.isPlaying) {
+      return instance.pause(notify: notify, isInterrupt: isInterrupt);
     }
     return null;
   }
@@ -1263,16 +1316,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   /// Engine-neutral reads for controls that previously assumed mpv.
-  Duration get currentPosition =>
-      _system?.state.position ??
-      _videoPlayerController?.state.position ??
-      Duration.zero;
+  Duration get currentPosition => _isIosEdrPrerolling
+      ? (_openedSeek ?? Duration.zero)
+      : _system?.state.position ??
+            _videoPlayerController?.state.position ??
+            Duration.zero;
   Duration get currentDuration =>
       _system?.state.duration ??
       _videoPlayerController?.state.duration ??
       Duration.zero;
   bool get enginePlaying =>
-      _system?.state.playing ?? _videoPlayerController?.state.playing ?? false;
+      !_isIosEdrPrerolling &&
+      (_system?.state.playing ?? _videoPlayerController?.state.playing ?? false);
   bool get hasEngine => _system != null || _videoPlayerController != null;
 
   /// 当前播放会话编号；切集、重新打开或关闭都会递增。
@@ -1450,10 +1505,27 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Duration? get openedSeek => _openedSeek;
   bool get _wantsPlaybackContinue {
+    if (_isIosEdrPrerolling) return _autoPlay;
     if (enginePlaying) return true;
     if (playerStatus.isPlaying) return true;
     // Auto-play was requested but the first playing event has not arrived yet.
     return !_playbackStarted && _autoPlay;
+  }
+
+  String _iosPrerollReport(IosVideoMount? mount) {
+    final raw = (mount?.prerollReport ?? '').trim();
+    if (raw.isEmpty) return '';
+    return DiagnosticsSanitizer.sanitize(raw).trim();
+  }
+
+  String _iosEdrStageWithPreroll(String stage, IosVideoMount? mount) {
+    final report = _iosPrerollReport(mount);
+    final layer = mount?.observation.layer;
+    return [
+      stage,
+      if (layer != null) layer.report,
+      if (report.isNotEmpty) report,
+    ].join('\n');
   }
 
   String _dashFailureReason(DashFailureKind kind, int? statusCode) =>
@@ -1781,16 +1853,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         detail: detail.isEmpty ? null : detail,
       ),
     );
-    final observation = _iosMount?.observation;
+    final mount = _iosMount;
+    final observation = mount?.observation;
+    final prerollReport = _iosPrerollReport(mount);
     if (Platform.isIOS && observation != null) {
-      context.lastOutputEvidence = DiagnosticsSanitizer.sanitize(
-        observation.report,
-      );
+      final evidence = [
+        DiagnosticsSanitizer.sanitize(observation.report),
+        if (prerollReport.isNotEmpty) prerollReport,
+      ].join('\n');
+      context.lastOutputEvidence = evidence;
       unawaited(
         LoggerUtils.recordPlaybackFailure(
           [
             if (context.lastFailedAttempt case final failed?) failed.exportText,
-            context.lastOutputEvidence!,
+            evidence,
           ].join('\n'),
         ),
       );
@@ -3036,6 +3112,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
     final session = ++_session;
+    _resetIosPrerollTracking();
     final previousSelection = _reportSelection;
     final previousSource = _reportDataSource;
     final carryOnline =
@@ -3279,6 +3356,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 同一会话只上报一次完播，避免旧回调或重复事件触发多次心跳、下一集。
   void _reportCompleted({required bool notifyPage}) {
+    if (_isIosEdrPrerolling) return;
     if (_completionReported) return;
     _completionReported = true;
     playerStatus = .completed;
@@ -3666,6 +3744,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Future<void> _queueClose() {
     _openingOwner = null;
+    _resetIosPrerollTracking();
     _iosMount?.cancel();
     _abandonSystem();
     _removeListeners();
@@ -3678,6 +3757,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   Future<void> _releaseOutput() async {
+    _resetIosPrerollTracking();
     _reportOutputBound = false;
     _removeListeners();
     _stopWakeLockTimer();
@@ -3773,6 +3853,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     PlaybackAttemptStage fallbackStage = PlaybackAttemptStage.startup,
   }) async {
     final session = ++_session;
+    _resetIosPrerollTracking();
     final existingContext = reportContext;
     final context =
         existingContext ??
@@ -4081,12 +4162,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                   _dolbyFallbackReason = reason;
                   final failure = _classifyRecoveryFailure(null, reason);
                   _recordPlaybackFailure(reason, failure: failure);
-                  final player = _videoPlayerController;
                   _rememberRecoveryPlaybackState(
-                    position: player?.state.position,
-                    playing:
-                        player?.state.playing == true ||
-                        _wantsPlaybackContinue,
+                    position: currentPosition,
+                    playing: _wantsPlaybackContinue,
                   );
                   _notifyRecoveryFailure(
                     dataSource,
@@ -4116,6 +4194,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 display: iosDisplay,
                 dolbyMode: attemptCandidate.dolbyMode,
               );
+              _iosPrerollSession = session;
+              _iosPrerollOwner = _playOwner;
               unawaited(LoggerUtils.recordEdrStage('准备打开 EDR 输出'));
               outputEpoch.value++;
               await _createVideoController(
@@ -4134,9 +4214,33 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               }
               final mount = _iosMount;
               if (mount == null) throw StateError('Missing iOS video mount');
+              final player = output.player;
+              bool prerollAlive() =>
+                  current() &&
+                  _isIosEdrPrerolling &&
+                  identical(_iosMount, mount) &&
+                  identical(_videoPlayerController, player) &&
+                  !player.disposed &&
+                  mount.stage != OutputStage.detached &&
+                  mount.stage != OutputStage.failed;
+              final preroll = IosPreroll(
+                output.player,
+                isCurrent: prerollAlive,
+                start: seekTo ?? Duration.zero,
+                live: isLive,
+              );
+              bool canAdvance() =>
+                  prerollAlive() &&
+                  _iosPrerollPageActive &&
+                  !_iosAudioInterrupted &&
+                  !_iosPrerollPausedByUser;
               unawaited(LoggerUtils.recordEdrStage('等待轨道和首帧色彩确认'));
               try {
-                await mount.waitForFrame(output);
+                await mount.waitForFrame(
+                  output,
+                  preroll: preroll,
+                  canAdvance: canAdvance,
+                );
               } catch (_) {
                 if (!current()) return;
                 // Only a measured VideoToolbox bit-depth rejection may retry
@@ -4154,9 +4258,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                       'VideoToolbox 位深不足 10 位，尝试 EDR 受控高精度软件解码',
                     ),
                   );
-                  unawaited(LoggerUtils.recordPlaybackFailure(
-                    'VideoToolbox 位深不足，重试软件解码\n${mount.observation.report}',
-                  ));
+                  final prerollReport = _iosPrerollReport(mount);
+                  unawaited(
+                    LoggerUtils.recordPlaybackFailure(
+                      [
+                        'VideoToolbox 位深不足，重试软件解码',
+                        mount.observation.report,
+                        if (prerollReport.isNotEmpty) prerollReport,
+                      ].join('\n'),
+                    ),
+                  );
                   await _releaseOutput();
                   if (!current()) return;
                   continue;
@@ -4164,7 +4275,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 rethrow;
               }
               if (!current()) return;
-              unawaited(LoggerUtils.recordEdrStage('首帧色彩确认通过'));
+              unawaited(
+                LoggerUtils.recordEdrStage(
+                  _iosEdrStageWithPreroll('首帧色彩确认通过', mount),
+                ),
+              );
               outputEpoch.value++;
               break;
             }
@@ -4325,6 +4440,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (_session == session) _openingOwner = null;
       _processing = false;
       done.complete();
+      if (current() && _iosPlayIntentDeferred) {
+        unawaited(_applyDeferredIosPlayIntent());
+      }
     }
   }
 
@@ -4682,7 +4800,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _initVideoFit();
 
     // 自动播放
-    if (_autoPlay) {
+    if (_isIosEdrPrerolling) {
+      _iosPrerollSession = null;
+      _iosInterruptSession = null;
+      _iosBackgroundPauseSession = null;
+      if (!_autoPlay || _iosPrerollOwner != _playOwner || !_isCurrVideoPage) {
+        _resetIosPrerollTracking();
+        playerStatus = .paused;
+      } else if (!_iosPrerollPageActive || _iosAudioInterrupted) {
+        _iosPlayIntentDeferred = true;
+      } else {
+        _resetIosPrerollTracking();
+        await (playIfExists() ?? play());
+      }
+    } else if (_autoPlay) {
       playIfExists();
     }
   }
@@ -4716,6 +4847,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   void _updatePlaybackState({Duration? position, String? debugLabel}) {
     if (_playerCount == 0 || !hasEngine) return;
+    if (_isIosEdrPrerolling) return;
     _updateIOSPip(position);
     // P8/P9 受控验证不更新原视频的后台通知、进度或历史。
     if (isVerificationSession) return;
@@ -4732,13 +4864,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 播放事件监听
   void _startListeners(NativePlayer player, bool Function() current) {
     bool active() => current() && identical(player, _videoPlayerController);
+    bool publish() => active() && !_isIosEdrPrerolling;
     assert(_subscriptions == null);
     final stream = player.stream;
     var recoveryReported = false;
     _subscriptions = [
       /// playing
       stream.playing.listen((bool playing) {
-        if (!active()) return;
+        if (!publish()) return;
         if (playing) {
           _playbackStarted = true;
           playerStatus = .playing;
@@ -4779,7 +4912,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       ///completed
       stream.completed.listen((bool completed) {
-        if (!active()) return;
+        if (!publish()) return;
         if (completed) {
           _reportCompleted(notifyPage: !isVerificationSession);
         }
@@ -4787,7 +4920,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       /// position
       stream.position.listen((Duration position) {
-        if (!active()) return;
+        if (!publish()) return;
         final posInSeconds = position.inSeconds;
 
         if (posInSeconds != this.position.value) {
@@ -4805,16 +4938,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         }
       }),
       stream.duration.listen((Duration duration) {
-        if (!active()) return;
+        if (!publish()) return;
         updateDuration(duration);
         _updateIOSPip();
       }),
       stream.buffer.listen((Duration buffer) {
-        if (!active()) return;
+        if (!publish()) return;
         buffered.value = buffer.inSeconds;
       }),
       stream.buffering.listen((bool buffering) {
-        if (!active()) return;
+        if (!publish()) return;
         isBuffering.value = buffering;
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
@@ -4876,8 +5009,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               : RecoveryFailure.container;
           _recordPlaybackFailure(reason, failure: failure);
           _rememberRecoveryPlaybackState(
-            position: player.state.position,
-            playing: player.state.playing || _wantsPlaybackContinue,
+            position: currentPosition,
+            playing: _wantsPlaybackContinue,
           );
           _notifyRecoveryFailure(
             dataSource,
@@ -4998,7 +5131,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 播放视频
   Future<void> play({bool repeat = false, bool hideControls = true}) async {
-    if (_playerCount == 0 || !hasEngine) return;
+    if (_playerCount == 0) return;
+    if (_isIosEdrPrerolling ||
+        (_iosPlayIntentDeferred &&
+            (!_iosPrerollPageActive || _iosAudioInterrupted))) {
+      ++_iosIntentRevision;
+      _iosPrerollPausedByUser = false;
+      _autoPlay = true;
+      return;
+    }
+    if (!hasEngine) return;
     final session = _session;
     // 播放时自动隐藏控制条
     if (hideControls) controls = false;
@@ -5009,6 +5151,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     if (session != _session) return;
     final revision = ++_iosIntentRevision;
+    if (_iosPlayIntentDeferred) _resetIosPrerollTracking();
     _iosInterruptSession = null;
     _iosBackgroundPauseSession = null;
     _completionReported = false;
@@ -5029,6 +5172,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
     final session = _session;
+    if (_isIosEdrPrerolling || _iosPlayIntentDeferred) {
+      ++_iosIntentRevision;
+      if (!isInterrupt) {
+        _iosPrerollPausedByUser = true;
+        _autoPlay = false;
+        _iosPlayIntentDeferred = false;
+        _iosInterruptSession = null;
+        _iosBackgroundPauseSession = null;
+      }
+      return;
+    }
     final wasPlaying = enginePlaying || playerStatus.isPlaying;
     final revision = ++_iosIntentRevision;
     if (!isInterrupt) {
@@ -5224,11 +5378,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  bool get isCompleted =>
-      (_system?.state.completed ??
-          videoPlayerController?.state.completed ??
-          false) ||
-      durationInMilliseconds - positionInMilliseconds <= 50;
+  bool get isCompleted {
+    if (_isIosEdrPrerolling) return false;
+    return (_system?.state.completed ??
+            videoPlayerController?.state.completed ??
+            false) ||
+        durationInMilliseconds - positionInMilliseconds <= 50;
+  }
 
   // 双击播放、暂停
   Future<void> onDoubleTapCenter() async {
@@ -5441,6 +5597,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         isVerificationSession ||
         isLocalVerification ||
         _systemVerificationSession ||
+        _isIosEdrPrerolling ||
         !enableHeart ||
         progress == 0 ||
         (playerStatus.isPaused && !isManual)) {
@@ -5553,6 +5710,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _iosPipEnterFromEdrHandler = null;
     _iosBackgroundPauseSession = null;
     _iosInterruptSession = null;
+    _resetIosPrerollTracking();
     _iosAutoPipTriggered = false;
     _iosAutoPipAttempting = false;
     _iosActiveAutoPipRequest = null;

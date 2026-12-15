@@ -23,7 +23,11 @@ final class IosLayerEvidence {
     required this.potentialHeadroom,
     this.drawableAcquiredCount,
     this.drawableNilCount,
+    this.drawableLiveCount,
     this.presentedCallbackCount,
+    this.positivePresentedTimeCount,
+    this.staleCallbackCount,
+    this.presentationSource,
     this.droppedCallbackCount,
     this.layerGeneration,
     this.boundsWidth,
@@ -64,7 +68,13 @@ final class IosLayerEvidence {
       potentialHeadroom: number('potentialHeadroom'),
       drawableAcquiredCount: integer('drawableAcquiredCount'),
       drawableNilCount: integer('drawableNilCount'),
+      drawableLiveCount: integer('drawableLiveCount'),
       presentedCallbackCount: integer('presentedCallbackCount'),
+      positivePresentedTimeCount: integer('positivePresentedTimeCount'),
+      staleCallbackCount: integer('staleCallbackCount'),
+      presentationSource: _presentationSource(
+        read<String>('presentationSource'),
+      ),
       droppedCallbackCount: integer('droppedCallbackCount'),
       layerGeneration: integer('layerGeneration'),
       boundsWidth: number('boundsWidth'),
@@ -88,7 +98,11 @@ final class IosLayerEvidence {
   final double? potentialHeadroom;
   final int? drawableAcquiredCount;
   final int? drawableNilCount;
+  final int? drawableLiveCount;
   final int? presentedCallbackCount;
+  final int? positivePresentedTimeCount;
+  final int? staleCallbackCount;
+  final String? presentationSource;
   final int? droppedCallbackCount;
   final int? layerGeneration;
   final double? boundsWidth;
@@ -106,8 +120,13 @@ final class IosLayerEvidence {
     final stats = <String>[
       if (drawableAcquiredCount != null || drawableNilCount != null)
         'drawable 获取 ${drawableAcquiredCount ?? "?"}/nil ${drawableNilCount ?? "?"}',
+      if (drawableLiveCount != null) 'drawable 存活 $drawableLiveCount',
       if (presentedCallbackCount != null || droppedCallbackCount != null)
         '回调 ${presentedCallbackCount ?? "?"}/丢弃 ${droppedCallbackCount ?? "?"}',
+      if (positivePresentedTimeCount != null)
+        '呈现时间戳 $positivePresentedTimeCount',
+      if (staleCallbackCount != null) '陈旧回调 $staleCallbackCount',
+      if (presentationSource != null) '呈现来源 $presentationSource',
       if (layerGeneration != null) '代次 $layerGeneration',
       if (boundsWidth != null || boundsHeight != null)
         '窗口尺寸 ${_formatMetric(boundsWidth)}×${_formatMetric(boundsHeight)}',
@@ -123,8 +142,19 @@ final class IosLayerEvidence {
       '潜在余量 $headroom',
       '已呈现帧 ${presented && inWindow ? "是" : "否"}',
       ...stats,
+      'Metal 指令提交/GPU 完成 不可观测',
     ].join(' · ');
   }
+}
+
+const _presentationSources = {'callback', 'timestamp', 'none'};
+
+String? _presentationSource(String? value) {
+  final normalized = value?.trim().toLowerCase();
+  if (normalized == null || !_presentationSources.contains(normalized)) {
+    return null;
+  }
+  return normalized;
 }
 
 String _formatMetric(double? value) {
@@ -183,6 +213,7 @@ final class IosOutputEvaluation {
     this.currentVo,
     this.voConfigured = false,
     this.hardwareBitDepthRejected = false,
+    this.playbackEvidence = const {},
   });
 
   static const unknown = IosOutputEvaluation(
@@ -227,6 +258,10 @@ final class IosOutputEvaluation {
   final int? filterBitDepth;
   final IosLayerEvidence? layer;
   final IosReshapingStatus reshapingStatus;
+
+  /// Whitelisted mpv playback progression facts as bounded `名字=值` entries.
+  /// Unknown, missing or non-finite values are omitted instead of guessed.
+  final Map<String, String> playbackEvidence;
   bool? get reshapingVerified => reshapingStatus.verifiedValue;
 
   /// True only when VideoToolbox hardware decoding was rejected because its
@@ -268,6 +303,7 @@ final class IosOutputEvaluation {
         currentVo: currentVo,
         voConfigured: voConfigured,
         hardwareBitDepthRejected: hardwareBitDepthRejected,
+        playbackEvidence: playbackEvidence,
       );
 
   String get _decoderText => decoder == null
@@ -275,6 +311,12 @@ final class IosOutputEvaluation {
       : decoder == 'no'
       ? '软件解码 (no)'
       : decoder!;
+
+  String get _playbackText => playbackEvidence.isEmpty
+      ? '未确认'
+      : playbackEvidence.entries
+            .map((entry) => '${entry.key}=${entry.value}')
+            .join(' · ');
 
   String get report => [
     '已确认输出 ${confirmed.label}${safe ? '' : '（未安全输出）'}',
@@ -292,12 +334,35 @@ final class IosOutputEvaluation {
     'current-vo=${currentVo ?? "未确认"} · '
         'vo-configured=${voConfigured ? "yes" : "no"}',
     '解码 $_decoderText · 动态重塑 ${reshapingStatus.label}',
+    '播放推进 $_playbackText',
     if (layer != null) layer!.report,
     if (failure != null) '原因 $failure',
   ].join('\n');
 }
 
 String? _nonEmpty(String value) => value.isEmpty ? null : value;
+
+const _playbackEvidenceKeys = <String>[
+  'pause',
+  'paused-for-cache',
+  'time-pos',
+  'estimated-frame-number',
+  'vo-drop-frame-count',
+  'frame-drop-count',
+  'vo-delayed-frame-count',
+];
+
+/// Keep only finite numbers and yes/no answers from whitelisted mpv
+/// properties; anything unrecognised stays unknown.
+String? _playbackEvidenceValue(String raw) {
+  final value = raw.trim();
+  if (value.isEmpty || value.length > 24) return null;
+  final lower = value.toLowerCase();
+  if (lower == 'yes' || lower == 'no') return lower;
+  final number = double.tryParse(value);
+  if (number != null && number.isFinite) return value;
+  return null;
+}
 
 int? _lowestKnownBits(int? a, int? b) {
   if (a == null) return b;
@@ -461,6 +526,12 @@ String _notPresentedFailure({
     if (presentedCallbacks == null || presentedCallbacks == 0) {
       final extras = <String>[
         if (nilCount != null && nilCount > 0) 'drawable nil=$nilCount次',
+        if (layer.drawableLiveCount != null)
+          '存活 drawable=${layer.drawableLiveCount}次',
+        if (layer.staleCallbackCount != null && layer.staleCallbackCount! > 0)
+          '陈旧回调=${layer.staleCallbackCount}次',
+        if (layer.presentationSource != null)
+          '呈现来源=${layer.presentationSource}',
         if (dropped != null && dropped > 0) '丢弃回调=$dropped次',
       ];
       return '已获取 drawable($acquired次)但未收到呈现回调'
@@ -525,12 +596,18 @@ IosOutputEvaluation evaluateIosOutput(
   final currentVo = read('current-vo');
   final voConfiguredRaw = read('vo-configured');
   final configured = voConfiguredRaw == 'yes';
+  final playbackEvidence = <String, String>{};
+  for (final key in _playbackEvidenceKeys) {
+    final value = _playbackEvidenceValue(read(key));
+    if (value != null) playbackEvidence[key] = value;
+  }
   final dolbyDynamic = mode != null && !mode.useBaseLayer;
   var dynamicStatus = dolbyDynamic
       ? IosReshapingStatus.unchecked
       : IosReshapingStatus.notApplicable;
-  // I/P/B is optional decoder metadata. The bound Metal drawable's
-  // presentation callback is the frame evidence, even for VideoToolbox.
+  // I/P/B is optional decoder metadata. Only the native presented boolean is
+  // the frame evidence, even for VideoToolbox; drawable acquisition counts or
+  // timestamp counters never substitute for it.
   final presented =
       layer != null &&
       layer.inWindow &&
@@ -572,6 +649,7 @@ IosOutputEvaluation evaluateIosOutput(
       layer: layer,
       reshapingStatus: status,
       hardwareBitDepthRejected: hardwareRejected,
+      playbackEvidence: playbackEvidence,
     );
   }
 

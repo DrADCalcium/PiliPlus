@@ -1360,7 +1360,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                   ),
                 ),
                 if (!mount.presented)
-                  const IosVideoMask()
+                  IosVideoMask(probe: mount.probingComposition)
                 else if (showControls)
                   controls(),
               ],

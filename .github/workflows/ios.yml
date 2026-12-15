@@ -54,6 +54,7 @@ jobs:
           flutter test --no-pub
           test/plugin/pl_player/ios_surface_test.dart
           test/plugin/pl_player/ios_mpv_output_host_test.dart
+          test/plugin/pl_player/ios_preroll_test.dart
           test/plugin/pl_player/recovery_ledger_test.dart
           test/pages/video/ios_video_mask_test.dart
 

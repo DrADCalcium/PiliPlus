@@ -1,0 +1,264 @@
+import 'dart:async';
+
+import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
+import 'package:media_kit/media_kit.dart';
+
+final class _PrerollFailure implements Exception {
+  const _PrerollFailure(this.message);
+
+  final String message;
+}
+
+/// 在外部确认轨道和视频输出就绪后，以静音暂停为起点推进 iOS 预播放。
+///
+/// 只通过 [NativePlayer.setProperty]/[NativePlayer.getProperty] 读写
+/// pause/mute/time-pos/estimated-frame-number，不调用 play()/pause()，
+/// 不修改音量；[finish] 成功后由外部决定正常起播。
+final class IosPreroll {
+  IosPreroll(
+    this._player, {
+    required this.isCurrent,
+    required this.start,
+    required this.live,
+  });
+
+  static const maxAdvance = Duration(milliseconds: 1500);
+  final NativePlayer _player;
+  final bool Function() isCurrent;
+  final Duration start;
+  final bool live;
+  Timer? _deadline;
+  bool _deadlineReached = false;
+
+  bool _started = false;
+  bool? _wasMuted;
+  Future<void>? _finishFuture;
+  final List<String> _notes = <String>[];
+
+  /// begin 已成功开始推进且尚未调用 finish。
+  bool get started => _started;
+
+  /// 只包含白名单数值采样与固定状态文案的短报告。
+  String get report => DiagnosticsSanitizer.sanitize(
+    _notes.isEmpty ? '尚无采样' : _notes.join('\n'),
+  );
+
+  void _ensureCurrent() {
+    if (_player.disposed) {
+      throw const _PrerollFailure('播放器已释放，不能操作');
+    }
+    bool current;
+    try {
+      current = isCurrent();
+    } on Object {
+      current = false;
+    }
+    if (!current) {
+      throw const _PrerollFailure('播放器已被替换，不能操作');
+    }
+  }
+
+  bool _isUsable() {
+    if (_player.disposed) return false;
+    try {
+      return isCurrent();
+    } on Object {
+      return false;
+    }
+  }
+
+  void _forcePauseAndMute() {
+    if (!_isUsable()) return;
+    try {
+      _player.setProperty('pause', 'yes');
+    } on Object {
+      // 尽力收尾，保留原始错误。
+    }
+    if (!_isUsable()) return;
+    try {
+      _player.setProperty('mute', 'yes');
+    } on Object {
+      // 尽力收尾，保留原始错误。
+    }
+  }
+
+  String _read(String key, String failure) {
+    _ensureCurrent();
+    try {
+      return _player.getProperty(key);
+    } on Object {
+      throw _PrerollFailure(failure);
+    }
+  }
+
+  void _write(String key, String value, String failure) {
+    _ensureCurrent();
+    try {
+      _player.setProperty(key, value);
+    } on Object {
+      throw _PrerollFailure(failure);
+    }
+  }
+
+  static String _flag(String value) {
+    final lower = value.trim().toLowerCase();
+    return lower == 'yes' || lower == 'no' ? lower : '未知';
+  }
+
+  static String _timePos(String value) {
+    final text = value.trim();
+    if (text.length > 20 || !RegExp(r'^-?\d+(?:\.\d+)?$').hasMatch(text)) {
+      return '未知';
+    }
+    final number = double.tryParse(text);
+    if (number == null || !number.isFinite) return '未知';
+    return number.toStringAsFixed(3);
+  }
+
+  static String _frame(String value) {
+    final text = value.trim();
+    if (text.length > 18 || !RegExp(r'^\d+$').hasMatch(text)) return '未知';
+    final frame = int.tryParse(text);
+    return frame == null ? '未知' : '$frame';
+  }
+
+  void _sample(String label) {
+    String optional(String key) {
+      _ensureCurrent();
+      try {
+        return _player.getProperty(key);
+      } on Object {
+        return '';
+      }
+    }
+
+    final pause = _flag(optional('pause'));
+    final timePos = _timePos(optional('time-pos'));
+    final frame = _frame(optional('estimated-frame-number'));
+    _notes.add(
+      '$label pause=$pause time-pos=$timePos estimated-frame-number=$frame',
+    );
+  }
+
+  /// 仅在外部确认轨道和视频输出就绪后调用。
+  Future<void> begin() {
+    if (_started) return Future<void>.value();
+    if (_finishFuture != null) {
+      return Future<void>.error(StateError('预播放流程已结束'));
+    }
+    return Future<void>.sync(_begin);
+  }
+
+  void _begin() {
+    try {
+      _ensureCurrent();
+
+      var pause = _flag(_read('pause', '无法读取暂停状态'));
+      if (pause != 'yes') {
+        _write('pause', 'yes', '无法暂停播放器');
+        pause = _flag(_read('pause', '无法确认暂停状态'));
+        if (pause != 'yes') {
+          throw const _PrerollFailure('无法确认暂停状态，未开始播放');
+        }
+      }
+
+      final originalMute = _flag(_read('mute', '无法读取静音状态'));
+      if (originalMute != 'yes' && originalMute != 'no') {
+        throw const _PrerollFailure('无法确认当前静音状态，未开始播放');
+      }
+      _wasMuted = originalMute == 'yes';
+
+      _write('mute', 'yes', '无法设置静音');
+      if (_flag(_read('mute', '无法确认静音状态')) != 'yes') {
+        throw const _PrerollFailure('无法确认静音，未开始播放');
+      }
+
+      _sample('开始前');
+
+      _write('pause', 'no', '无法开始播放');
+      if (_flag(_read('pause', '无法确认暂停状态')) != 'no') {
+        throw const _PrerollFailure('无法确认开始推进，已保持暂停');
+      }
+      _started = true;
+      // A platform channel query can outlive the entire probe window.
+      // Stop independently, leaving seek/unmute to the normal finish path.
+      _deadline = Timer(maxAdvance, () {
+        if (!_started || !_isUsable()) return;
+        _deadlineReached = true;
+        try {
+          _sample('达到时限');
+        } on _PrerollFailure {
+          // The player was replaced during the sample.
+        } finally {
+          _forcePauseAndMute();
+        }
+      });
+    } on _PrerollFailure catch (error) {
+      _forcePauseAndMute();
+      _notes.add('失败：${error.message}');
+      throw StateError(error.message);
+    } on Object {
+      _forcePauseAndMute();
+      const message = '开始预播放失败，已保持静音暂停';
+      _notes.add('失败：$message');
+      throw StateError(message);
+    }
+  }
+
+  /// 重复调用保持幂等；失败或 restore=false 时保持静音暂停等待释放。
+  Future<void> finish({required bool restore}) {
+    return _finishFuture ??= _finish(restore);
+  }
+
+  Future<void> _finish(bool restore) async {
+    if (!_started) return;
+    _started = false;
+    _deadline?.cancel();
+    try {
+      if (!_deadlineReached) _sample('停止推进前');
+      _write('pause', 'yes', '无法强制暂停');
+      if (_flag(_read('pause', '无法确认暂停状态')) != 'yes') {
+        throw const _PrerollFailure('无法确认暂停状态，保持静音暂停');
+      }
+
+      if (!restore) {
+        _notes.add('保持静音暂停');
+        return;
+      }
+
+      final wasMuted = _wasMuted;
+      if (wasMuted == null) {
+        throw const _PrerollFailure('缺少原始静音状态，保持静音暂停');
+      }
+
+      if (!live) {
+        _ensureCurrent();
+        try {
+          await _player.seek(start).timeout(const Duration(seconds: 2));
+        } on Object {
+          throw const _PrerollFailure('定位原起点失败，保持静音暂停');
+        }
+        _ensureCurrent();
+      }
+
+      if (_flag(_read('pause', '无法确认定位后的暂停状态')) != 'yes') {
+        throw const _PrerollFailure('定位后未保持暂停');
+      }
+      final targetMute = wasMuted ? 'yes' : 'no';
+      _write('mute', targetMute, '无法恢复原静音状态');
+      if (_flag(_read('mute', '无法确认静音状态')) != targetMute) {
+        throw const _PrerollFailure('无法确认原静音状态，保持静音暂停');
+      }
+      _notes.add('已恢复原静音状态');
+    } on _PrerollFailure catch (error) {
+      _forcePauseAndMute();
+      _notes.add('失败：${error.message}');
+      throw StateError(error.message);
+    } on Object {
+      _forcePauseAndMute();
+      const message = '结束预播放失败，保持静音暂停';
+      _notes.add('失败：$message');
+      throw StateError(message);
+    }
+  }
+}
