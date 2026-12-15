@@ -821,52 +821,6 @@ class HeaderControlState extends State<HeaderControl>
                     leading: const Icon(Icons.download_outlined, size: 20),
                     title: const Text('保存字幕', style: titleStyle),
                   ),
-                if (Platform.isIOS)
-                  ListTile(
-                    dense: true,
-                    onTap: () async {
-                      final request =
-                          videoDetailCtr.beginLocalVerificationRequest();
-                      Get.back();
-                      // Explicit user action; the file never leaves the device.
-                      final result = await FilePicker.pickFile(
-                        type: .custom,
-                        allowedExtensions: const ['mp4', 'mov'],
-                      );
-                      if (!request.isCurrent) return;
-                      final path = result?.xFile.path;
-                      if (path == null) return;
-                      await videoDetailCtr.verifySystemDolbyVision(
-                        path,
-                        request: request,
-                      );
-                    },
-                    leading: const Icon(Icons.hdr_on_outlined, size: 20),
-                    title: const Text('系统播放器验证本地杜比视界', style: titleStyle),
-                    subtitle: const Text(
-                      '仅限本地单文件 Profile 8.1/8.4，结果不代表已验证',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                if (Platform.isIOS &&
-                    videoDetailCtr.canVerifyCurrentDashInSystemPlayer)
-                  ListTile(
-                    dense: true,
-                    onTap: () async {
-                      final request =
-                          videoDetailCtr.beginLocalVerificationRequest();
-                      Get.back();
-                      await videoDetailCtr.verifyCurrentDashInSystemPlayer(
-                        request: request,
-                      );
-                    },
-                    leading: const Icon(Icons.hd_outlined, size: 20),
-                    title: const Text('系统播放器验证当前双轨流', style: titleStyle),
-                    subtitle: const Text(
-                      '受控验证、失败保留 mpv、原生 DV 未验证',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
                 if (plPlayerController.systemSession != null &&
                     plPlayerController.systemAudioTracks.length > 1)
                   ListTile(
