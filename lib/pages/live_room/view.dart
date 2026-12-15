@@ -227,6 +227,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    plPlayerController.onIosAppLifecycle(state);
     if (plPlayerController.visible = state == .resumed) {
       if (!plPlayerController.showDanmaku) {
         liveController
@@ -293,37 +294,50 @@ class _LiveRoomPageState extends State<LiveRoomPage>
       () {
         if (liveController.isLoaded.value && plPlayerController.isLive) {
           final roomInfoH5 = liveController.roomInfoH5.value;
-          return PLVideoPlayer(
-            maxWidth: width,
-            maxHeight: height,
-            fill: fill,
-            alignment: alignment,
-            plPlayerController: plPlayerController,
-            headerControl: LiveHeaderControl(
-              key: liveController.headerKey,
-              title: roomInfoH5?.roomInfo?.title,
-              upName: roomInfoH5?.anchorInfo?.baseInfo?.uname,
-              plPlayerController: plPlayerController,
-              onSendDanmaku: liveController.onSendDanmaku,
-              onPlayAudio: liveController.queryLiveUrl,
-              isPortrait: isPortrait,
-              liveController: liveController,
-              onlineWidget: onlineWidget,
-            ),
-            bottomControl: BottomControl(
-              plPlayerController: plPlayerController,
-              liveRoomCtr: liveController,
-              onRefresh: liveController.queryLiveUrl,
-            ),
-            danmuWidget: !needDm
-                ? null
-                : LiveDanmaku(
-                    liveRoomController: liveController,
-                    plPlayerController: plPlayerController,
-                    isFullScreen: isFullScreen,
-                    isPipMode: plPlayerController.isDesktopPip || isPipMode,
-                    size: Size(width, height),
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              PLVideoPlayer(
+                maxWidth: width,
+                maxHeight: height,
+                fill: fill,
+                alignment: alignment,
+                plPlayerController: plPlayerController,
+                headerControl: LiveHeaderControl(
+                  key: liveController.headerKey,
+                  title: roomInfoH5?.roomInfo?.title,
+                  upName: roomInfoH5?.anchorInfo?.baseInfo?.uname,
+                  plPlayerController: plPlayerController,
+                  onSendDanmaku: liveController.onSendDanmaku,
+                  onPlayAudio: liveController.queryLiveUrl,
+                  isPortrait: isPortrait,
+                  liveController: liveController,
+                  onlineWidget: onlineWidget,
+                ),
+                bottomControl: BottomControl(
+                  plPlayerController: plPlayerController,
+                  liveRoomCtr: liveController,
+                  onRefresh: liveController.queryLiveUrl,
+                ),
+                danmuWidget: !needDm
+                    ? null
+                    : LiveDanmaku(
+                        liveRoomController: liveController,
+                        plPlayerController: plPlayerController,
+                        isFullScreen: isFullScreen,
+                        isPipMode:
+                            plPlayerController.isDesktopPip || isPipMode,
+                        size: Size(width, height),
+                      ),
+              ),
+              if (liveController.isReconnecting.value)
+                const IgnorePointer(
+                  child: ColoredBox(
+                    color: Colors.black26,
+                    child: Center(child: CircularProgressIndicator()),
                   ),
+                ),
+            ],
           );
         }
         return const SizedBox.shrink();
@@ -751,7 +765,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
                         },
                       );
                     } catch (e) {
-                      SmartDialog.showToast(e.toString());
+                      SmartDialog.showToast('分享失败');
                     }
                   },
                   child: const Row(

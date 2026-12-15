@@ -4,8 +4,11 @@ import 'dart:typed_data';
 
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/hevc_color.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
+
+export 'dolby_playback.dart' show baseLayerTransfer, isProfile5MappingCandidate;
 
 /// Inspect one DASH video sample entry. Never infer a base layer from the
 /// quality menu or combine color and DV boxes from different tracks.
@@ -103,34 +106,6 @@ StreamMetadata? readDvEntry(Uint8List bytes) {
   return visit(0, bytes.length, 0);
 }
 
-/// Whether [meta] carries the explicit Dolby Vision configuration needed to
-/// drive RPU dynamic mapping for profile 5.
-///
-/// This is intentionally strict. A profile 5 codec string alone, or any
-/// metadata without a decoded `dvcC`/`dvvC` record, is never a candidate.
-/// Profile 5 is also never a compatible HDR10/HLG base layer; callers must map
-/// its IPT signal instead of presenting it as a base layer.
-bool isProfile5MappingCandidate(StreamMetadata meta) =>
-    meta.isDolbyVision &&
-    meta.hasDvConfigEvidence &&
-    meta.dvProfile == 5 &&
-    meta.compatibilityId == 0 &&
-    meta.rpuPresentFlag == true &&
-    meta.blPresentFlag == true &&
-    meta.elPresentFlag == false;
-
-/// A missing colour description can only be resolved behind the hidden
-/// surface. No pixels are revealed before checking the post-filter signal.
-String? baseLayerTransfer(StreamMetadata meta) {
-  if (meta.hasVerifiedBaseLayer) return meta.isHlgCompatible ? 'hlg' : 'pq';
-  if (meta.dvProfile != 8 || meta.transfer != null) return null;
-  return switch (meta.compatibilityId) {
-    1 => 'pq',
-    4 => 'hlg',
-    _ => null,
-  };
-}
-
 class DvProbe {
   const DvProbe(
     this.status, {
@@ -154,7 +129,7 @@ class DvProbe {
       if (m?.compatibilityId != null) '兼容 ID ${m!.compatibilityId}',
       if (m?.transfer != null) 'transfer ${m!.transfer}',
       if (m?.hasDvConfigEvidence == true)
-        'RPU/BL/EL ${m!.rpuPresentFlag! ? 1 : 0}/${m.blPresentFlag! ? 1 : 0}/${m.elPresentFlag! ? 1 : 0}',
+        '配置 RPU/BL/EL ${m!.rpuPresentFlag! ? 1 : 0}/${m.blPresentFlag! ? 1 : 0}/${m.elPresentFlag! ? 1 : 0}',
       if (attempts > 0) '请求 $attempts 次',
     ].join(' · ');
   }
@@ -162,11 +137,66 @@ class DvProbe {
 
 const _limit = 256 * 1024;
 
+// 本地文件只按顶层 box 跳转查找 moov，限制扫描次数和单次读取的字节数，
+// 避免大 mdat 被读入内存或异常文件造成过量分配。
+const _maxLocalBoxes = 512;
+const _maxLocalMoovBytes = 16 * 1024 * 1024;
+
 Future<StreamMetadata?> readLocalDv(File file) async {
   try {
     final input = await file.open();
     try {
-      return readDvEntry(await input.read(_limit));
+      final length = await input.length();
+      var offset = 0;
+      for (var boxes = 0; boxes < _maxLocalBoxes && offset < length; boxes++) {
+        final remaining = length - offset;
+        if (remaining < 8) return null;
+        await input.setPosition(offset);
+        final header = await input.read(8);
+        if (header.length != 8) return null;
+        final view = ByteData.sublistView(header);
+        final type = String.fromCharCodes(header, 4, 8);
+        final shortSize = view.getUint32(0);
+        int size;
+        var headerSize = 8;
+        if (shortSize == 0) {
+          size = remaining;
+        } else if (shortSize == 1) {
+          if (remaining < 16) return null;
+          final tail = await input.read(8);
+          if (tail.length != 8) return null;
+          final ext = ByteData.sublistView(tail);
+          final high = ext.getUint32(0);
+          final low = ext.getUint32(4);
+          if (high > 0x7fffffff) return null;
+          size = high * 0x100000000 + low;
+          if (size < 16) return null;
+          headerSize = 16;
+        } else if (shortSize < 8) {
+          return null;
+        } else {
+          size = shortSize;
+        }
+        if (size > remaining) return null;
+        if (type != 'moov') {
+          offset += size;
+          continue;
+        }
+        final payloadSize = size - headerSize;
+        if (payloadSize > _maxLocalMoovBytes) return null;
+        // 统一写成 8 字节普通 box 头，交给 readDvEntry 解析；不拼接其他轨内容。
+        final bytes = Uint8List(8 + payloadSize);
+        ByteData.sublistView(bytes).setUint32(0, bytes.length);
+        bytes.setRange(4, 8, const [0x6d, 0x6f, 0x6f, 0x76]);
+        if (payloadSize > 0) {
+          await input.setPosition(offset + headerSize);
+          final body = await input.read(payloadSize);
+          if (body.length != payloadSize) return null;
+          bytes.setRange(8, bytes.length, body);
+        }
+        return readDvEntry(bytes);
+      }
+      return null;
     } finally {
       await input.close();
     }
@@ -256,6 +286,7 @@ Future<DvProbe> probeDv(
   VideoItem track, {
   String? preferredUrl,
   Future<Uint8List> Function(Uri, int) fetch = _fetch,
+  bool Function()? isCancelled,
 }) async {
   final advertised = StreamMetadata.fromCodec(track.codecs);
   final declaredProfile = advertised.dvProfile;
@@ -276,13 +307,27 @@ Future<DvProbe> probeDv(
   }
   var status = '缺少可用 HTTPS 地址';
   var attempts = 0;
+  bool cancelled() => isCancelled?.call() == true;
   for (final uri in urls.take(2)) {
+    if (cancelled()) {
+      return DvProbe('已取消', metadata: advertised, attempts: attempts);
+    }
     attempts++;
     try {
-      final bytes = await fetch(uri, dvPrefixLength(track));
+      // Bound every fetch, including injected fetchers, so a selection can
+      // never hang forever waiting for an initialization segment.
+      final bytes = await fetch(
+        uri,
+        dvPrefixLength(track),
+      ).timeout(const Duration(seconds: 2));
+      if (cancelled()) {
+        return DvProbe('已取消', metadata: advertised, attempts: attempts);
+      }
       final meta = readDvEntry(bytes);
       if (meta == null) {
-        status = declaredProfile == 5 ? '初始化段缺失、损坏或配置不完整' : '初始化段缺失、损坏或色彩冲突';
+        status = declaredProfile == 5
+            ? '初始化段缺失、损坏或配置不完整'
+            : '初始化段缺失、损坏或色彩冲突';
         continue;
       }
       // A declared profile must agree with the explicit container profile.

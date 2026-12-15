@@ -171,7 +171,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                 if (PlatformUtils.isDesktop) {
                   plPlayerController.toggleDesktopPip();
                 } else {
-                  plPlayerController.enterPip();
+                  plPlayerController.togglePip();
                 }
               },
               icon: const Icon(

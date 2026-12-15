@@ -374,8 +374,9 @@ class AudioController extends GetxController
     String? referer,
     http_model.Volume? volume,
   }) async {
+    if (isClosed) return;
     await _initPlayerIfNeeded();
-    if (player == null) return;
+    if (player == null || isClosed) return;
     player!.setMediaHeader(
       userAgent: ua,
       // mpv cannot clear referer option
@@ -402,13 +403,17 @@ class AudioController extends GetxController
   }
 
   Future<void> _initPlayerIfNeeded() async {
-    if (_hasInit) return;
+    if (_hasInit || isClosed) return;
     _hasInit = true;
     assert(player == null, _subscriptions = null);
     player = await Player.create(
       configuration: PlayerConfiguration(
         options: {
           if (Platform.isAndroid) 'ao': Pref.audioOutput,
+          // 音频页只播放音频，不创建视频输出图层或 HDR 主视频宿主，
+          // 也不占用共享播放器的视频会话。
+          'vid': 'no',
+          'vo': 'null',
           ...Pref.initBuffer(),
         },
       ),
@@ -423,6 +428,11 @@ class AudioController extends GetxController
       player,
       PlatformUtils.isDesktop ? desktopVolume.value : Pref.playerVolume / 100,
     );
+    if (isClosed) {
+      player?.dispose();
+      player = null;
+      return;
+    }
     final stream = player!.stream;
     _subscriptions = [
       stream.position.listen((position) {
@@ -702,7 +712,7 @@ class AudioController extends GetxController
                       },
                     );
                   } catch (e) {
-                    SmartDialog.showToast(e.toString());
+                    SmartDialog.showToast('分享失败');
                   }
                 }
               },

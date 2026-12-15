@@ -36,7 +36,7 @@ class PlDanmakuController {
   }
 
   Future<void> queryDanmaku(int segmentIndex) async {
-    if (_isFileSource) {
+    if (_isFileSource || _plPlayerController.isVerificationSession) {
       return;
     }
     if (_requestedSeg.contains(segmentIndex)) {
@@ -91,6 +91,7 @@ class PlDanmakuController {
   }
 
   List<DanmakuElem>? getCurrentDanmaku(int progress) {
+    if (_plPlayerController.isVerificationSession) return null;
     if (_isFileSource) {
       initFileDmIfNeeded();
     } else {
@@ -125,8 +126,8 @@ class PlDanmakuController {
       if (bytes.isEmpty) return;
       final elem = DmSegMobileReply.fromBuffer(bytes).elems;
       handleDanmaku(elem);
-    } catch (e, s) {
-      Utils.reportError(e, s);
+    } catch (_) {
+      Utils.reportError('读取本地弹幕失败');
     }
   }
 }

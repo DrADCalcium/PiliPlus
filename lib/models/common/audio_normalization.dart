@@ -66,11 +66,14 @@ mixin AudioNormalizationMixin {
 
   static const _kNormalizationKey = 'lavfi-complex';
 
+  /// [enabled] 为空时沿用平台默认开关；调用方传入后端边界后可避免在
+  /// 不支持 mpv 滤镜的系统播放器上重复增益或出现静默失效。
   Map<String, String>? audioFilterExtras(
     Volume? volume, {
     Map<String, String>? map,
+    bool? enabled,
   }) {
-    if (!enableAudioNormalization) return map;
+    if (!(enabled ?? enableAudioNormalization)) return map;
     var audioNormalization = AudioNormalization.parse(volume, _param);
     if (audioNormalization.isEmpty) return map;
     audioNormalization = '"[aid1] $audioNormalization [ao]"';

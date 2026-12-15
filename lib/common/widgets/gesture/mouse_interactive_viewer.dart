@@ -28,6 +28,9 @@ class MouseInteractiveViewer extends StatefulWidget {
     this.onPointerPanZoomEnd,
     this.onPointerUp,
     this.onPointerCancel,
+    this.onMultiTouchStart,
+    this.onMultiTouchUpdate,
+    this.onMultiTouchEnd,
     required this.onPointerDown,
     required this.onPanEnd,
     required this.onPanStart,
@@ -66,6 +69,9 @@ class MouseInteractiveViewer extends StatefulWidget {
   final PointerUpEventListener? onPointerUp;
   final PointerCancelEventListener? onPointerCancel;
   final PointerDownEventListener onPointerDown;
+  final GestureScaleStartCallback? onMultiTouchStart;
+  final GestureScaleUpdateCallback? onMultiTouchUpdate;
+  final GestureScaleEndCallback? onMultiTouchEnd;
   final GestureScaleEndCallback onPanEnd;
   final GestureScaleStartCallback onPanStart;
   final GestureScaleUpdateCallback onPanUpdate;
@@ -287,6 +293,10 @@ class _MouseInteractiveViewerState extends State<MouseInteractiveViewer>
       widget.onPanStart(details);
       return;
     }
+    if (widget.onMultiTouchStart case final onStart?) {
+      onStart(details);
+      return;
+    }
 
     if (_controller.isAnimating) {
       _controller
@@ -315,6 +325,10 @@ class _MouseInteractiveViewerState extends State<MouseInteractiveViewer>
   void _onScaleUpdate(ScaleUpdateDetails details) {
     if (_isSinglePointer) {
       widget.onPanUpdate(details);
+      return;
+    }
+    if (widget.onMultiTouchUpdate case final onUpdate?) {
+      onUpdate(details);
       return;
     }
 
@@ -409,6 +423,10 @@ class _MouseInteractiveViewerState extends State<MouseInteractiveViewer>
   void _onScaleEnd(ScaleEndDetails details) {
     if (_isSinglePointer) {
       widget.onPanEnd(details);
+      return;
+    }
+    if (widget.onMultiTouchEnd case final onEnd?) {
+      onEnd(details);
       return;
     }
 

@@ -7,6 +7,8 @@ import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/common/widgets/flutter/pop_scope.dart';
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/common/widgets/keep_alive_wrapper.dart';
+import 'package:PiliPlus/common/widgets/player_bar.dart';
+import 'package:PiliPlus/common/widgets/progress_bar/audio_video_progress_bar.dart';
 import 'package:PiliPlus/common/widgets/route_aware_mixin.dart';
 import 'package:PiliPlus/common/widgets/scaffold/mini_scaffold.dart';
 import 'package:PiliPlus/common/widgets/scaffold/simple_scaffold.dart';
@@ -46,18 +48,24 @@ import 'package:PiliPlus/pages/video/reply/view.dart';
 import 'package:PiliPlus/pages/video/view_point/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/pages/video/widgets/intro_layout.dart';
+import 'package:PiliPlus/pages/video/widgets/ios_video_mask.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/common_btn.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/play_pause_btn.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart'
     show shutdownTimerService;
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
+import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
@@ -187,7 +195,9 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final isResume = state == .resumed;
-    final ctr = videoDetailController.plPlayerController..visible = isResume;
+    final ctr = videoDetailController.plPlayerController
+      ..onIosAppLifecycle(state)
+      ..visible = isResume;
     if (isResume) {
       if (!ctr.showDanmaku) {
         introController.startTimer();
@@ -239,7 +249,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         }
       }
     } catch (e) {
-      if (kDebugMode) debugPrint('handle player status: $e');
+      if (kDebugMode) debugPrint('处理播放状态失败');
     }
 
     if (status.isCompleted) {
@@ -358,7 +368,10 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     if (!videoDetailController.plPlayerController.isCloseAll) {
       videoPlayerServiceHandler?.onVideoDetailDispose(heroTag);
       if (plPlayerController != null) {
-        videoDetailController.makeHeartBeat();
+        if (!videoDetailController.isLocalVerificationActive &&
+            !plPlayerController!.isVerificationSession) {
+          videoDetailController.makeHeartBeat();
+        }
         plPlayerController!.dispose();
       } else {
         PlPlayerController.updatePlayCount();
@@ -383,13 +396,18 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
     introController.cancelTimer();
 
+    final wasVerification =
+        videoDetailController.isLocalVerificationActive ||
+        (plPlayerController?.isLocalVerification ?? false) ||
+        (plPlayerController?.isVerificationSession ?? false);
     videoDetailController
       ..videoState.value = false
       ..cancelBlockListener()
       ..playerStatus = plPlayerController?.playerStatus
       ..brightness = plPlayerController?.brightness.value;
+    videoDetailController.onPageHidden();
     if (plPlayerController != null) {
-      videoDetailController.makeHeartBeat();
+      if (!wasVerification) videoDetailController.makeHeartBeat();
       plPlayerController!
         ..removeStatusLister(playerListener)
         ..removePositionListener(positionListener)
@@ -407,6 +425,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     }
 
     isShowing = true;
+    videoDetailController.onPageShown();
 
     addObserverMobile(this);
 
@@ -613,9 +632,17 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   }
 
   Widget _buildOverlayToolBar(double scrollRatio) {
+    final isLocalVerification =
+        plPlayerController?.isVerificationSession == true ||
+        plPlayerController?.isLocalVerification == true ||
+        videoDetailController.isLocalVerificationActive;
     final IconData icon;
     final String playStat;
-    if (videoDetailController.playedTime == null) {
+    if (isLocalVerification) {
+      final playing = plPlayerController?.enginePlaying ?? false;
+      icon = playing ? Icons.pause_rounded : Icons.play_arrow_rounded;
+      playStat = playing ? '暂停' : '播放';
+    } else if (videoDetailController.playedTime == null) {
       icon = Icons.play_arrow_rounded;
       playStat = '立即';
     } else if (plPlayerController!.isCompleted) {
@@ -625,13 +652,14 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       icon = Icons.play_arrow_rounded;
       playStat = '继续';
     }
+    final playLabel = isLocalVerification ? playStat : '$playStat播放';
     final playBtn = Row(
       spacing: 2,
       mainAxisSize: .min,
       children: [
         Icon(icon, color: colorScheme.primary),
         Text(
-          '$playStat播放',
+          playLabel,
           style: TextStyle(color: colorScheme.primary),
         ),
       ],
@@ -684,7 +712,25 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
               Center(child: playBtn),
               Align(
                 alignment: .centerRight,
-                child: videoDetailController.playedTime == null
+                child: isLocalVerification
+                    ? SizedBox(
+                        width: 42,
+                        height: 34,
+                        child: IconButton(
+                          tooltip: '返回原视频',
+                          style: const ButtonStyle(
+                            padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                          ),
+                          onPressed: () =>
+                              videoDetailController.exitLocalVerification(),
+                          icon: Icon(
+                            Icons.replay_circle_filled_outlined,
+                            size: 19,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                      )
+                    : videoDetailController.playedTime == null
                     ? _moreBtn(colorScheme.onSurface)
                     : SizedBox(
                         width: 42,
@@ -724,6 +770,12 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
           bottom: -1,
           child: GestureDetector(
             onTap: () {
+              if (plPlayerController?.isVerificationSession == true ||
+                  plPlayerController?.isLocalVerification == true ||
+                  videoDetailController.isLocalVerificationActive) {
+                plPlayerController?.onDoubleTapCenter();
+                return;
+              }
               if (!videoDetailController.isFileSource) {
                 if (videoDetailController.isQuerying) {
                   if (kDebugMode) {
@@ -1214,41 +1266,121 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         videoDetailController.plPlayerController.onPopInvokedWithResult,
     child: Obx(
       () {
-        plPlayerController?.outputEpoch.value;
-        return !videoDetailController.videoState.value ||
-                !videoDetailController.autoPlay ||
-                plPlayerController?.videoController == null
-            ? const SizedBox.shrink()
-            : PLVideoPlayer(
-                key: ObjectKey(plPlayerController!.videoController),
-                maxWidth: width,
-                maxHeight: height,
-                plPlayerController: plPlayerController!,
-                videoDetailController: videoDetailController,
-                introController: introController,
-                headerControl: HeaderControl(
-                  key: videoDetailController.headerCtrKey,
-                  isPortrait: isPortrait,
-                  controller: videoDetailController.plPlayerController,
-                  videoDetailCtr: videoDetailController,
-                  heroTag: heroTag,
+        final controller = videoDetailController.plPlayerController;
+        controller.outputEpoch.value;
+        final mount = controller.mountFor(videoDetailController.videoPlayerKey);
+        final system = controller.systemFor(
+          videoDetailController.videoPlayerKey,
+        );
+        final output = controller.videoController;
+        final showControls =
+            videoDetailController.videoState.value &&
+            videoDetailController.autoPlay;
+        final isLocalVerification =
+            controller.isVerificationSession ||
+            controller.isLocalVerification ||
+            videoDetailController.isLocalVerificationActive;
+        Widget controls() => PLVideoPlayer(
+          key: ObjectKey(output),
+          maxWidth: width,
+          maxHeight: height,
+          plPlayerController: controller,
+          videoDetailController: videoDetailController,
+          introController: introController,
+          headerControl: HeaderControl(
+            key: videoDetailController.headerCtrKey,
+            isPortrait: isPortrait,
+            controller: videoDetailController.plPlayerController,
+            videoDetailCtr: videoDetailController,
+            heroTag: heroTag,
+          ),
+          bottomControl: isLocalVerification
+              ? _LocalVerificationBottomControl(controller: controller)
+              : null,
+          danmuWidget: isPipMode && pipNoDanmaku || isLocalVerification
+              ? null
+              : Obx(
+                  () => PlDanmaku(
+                    key: ValueKey(videoDetailController.cid.value),
+                    isPipMode: isPipMode,
+                    cid: videoDetailController.cid.value,
+                    playerController: controller,
+                    isFullScreen: controller.isFullScreen.value,
+                    isFileSource: videoDetailController.isFileSource,
+                    size: Size(width, height),
+                  ),
                 ),
-                danmuWidget: isPipMode && pipNoDanmaku
-                    ? null
-                    : Obx(
-                        () => PlDanmaku(
-                          key: ValueKey(videoDetailController.cid.value),
-                          isPipMode: isPipMode,
-                          cid: videoDetailController.cid.value,
-                          playerController: plPlayerController!,
-                          isFullScreen: plPlayerController!.isFullScreen.value,
-                          isFileSource: videoDetailController.isFileSource,
-                          size: Size(width, height),
-                        ),
-                      ),
-                showEpisodes: showEpisodes,
-                showViewPoints: showViewPoints,
-              );
+          showEpisodes: isLocalVerification ? null : showEpisodes,
+          showViewPoints: isLocalVerification ? null : showViewPoints,
+        );
+        if (system != null) {
+          // AVPlayerLayer host. The mask stays until both the item is ready
+          // and the layer reports a displayable frame.
+          final presented =
+              system.state.itemReady && system.state.layerReady;
+          return SizedBox(
+            key: ObjectKey(system),
+            width: width,
+            height: height,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Obx(
+                  () => Transform.flip(
+                    flipX: controller.flipX.value,
+                    flipY: controller.flipY.value,
+                    child: system.buildView(),
+                  ),
+                ),
+                if (!presented)
+                  const ColoredBox(
+                    color: Colors.black,
+                    child: PlayerBuffering(),
+                  )
+                else if (showControls)
+                  controls(),
+              ],
+            ),
+          );
+        }
+        if (mount != null) {
+          // The same platform view must survive the transition to controls.
+          // Do not wait for onInit, autoplay, or a Flutter texture to mount it.
+          return SizedBox(
+            key: ObjectKey(mount),
+            width: width,
+            height: height,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Obx(
+                  () => Transform.flip(
+                    flipX: controller.flipX.value,
+                    flipY: controller.flipY.value,
+                    child: mount.buildView(),
+                  ),
+                ),
+                if (!mount.presented)
+                  IosVideoMask(
+                    probe: mount.probingComposition,
+                    buffered: controller.isBuffering.value
+                        ? controller.buffered.value
+                        : null,
+                  )
+                else if (showControls)
+                  controls(),
+              ],
+            ),
+          );
+        }
+        if (!showControls ||
+            plPlayerController == null ||
+            output == null ||
+            controller.hasIosMount ||
+            controller.systemSession != null) {
+          return const SizedBox.shrink();
+        }
+        return controls();
       },
     ),
   );
@@ -1599,7 +1731,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                   ),
                 );
               } catch (e) {
-                if (kDebugMode) debugPrint('build stein edges: $e');
+                if (kDebugMode) debugPrint('构建互动视频选项失败');
                 return const SizedBox.shrink();
               }
             }
@@ -1975,6 +2107,184 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
           ugcIntroController: ugcIntroController,
         );
       },
+    );
+  }
+}
+
+/// 本地系统播放验证时只保留样片自身的播放、进度、倍速、比例和全屏控件，
+/// 不显示或触发原视频的选集、字幕、画质、弹幕等入口。
+class _LocalVerificationBottomControl extends StatelessWidget {
+  const _LocalVerificationBottomControl({required this.controller});
+
+  final PlPlayerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = ColorScheme.of(context);
+    final primary = colorScheme.isLight
+        ? colorScheme.inversePrimary
+        : colorScheme.primary;
+    final thumbGlowColor = primary.withAlpha(80);
+    final bufferedBarColor = primary.withValues(alpha: 0.4);
+    return Padding(
+      padding: const .symmetric(horizontal: 10, vertical: 12),
+      child: Column(
+        mainAxisSize: .min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
+            child: Obx(
+              () => Offstage(
+                offstage: !controller.showControls.value,
+                child: Obx(
+                  () => ProgressBar(
+                    progress: controller.progress,
+                    buffered: controller.buffered.value,
+                    total: controller.duration.value,
+                    progressBarColor: primary,
+                    baseBarColor: const Color(0x33FFFFFF),
+                    bufferedBarColor: bufferedBarColor,
+                    thumbColor: primary,
+                    thumbGlowColor: thumbGlowColor,
+                    barHeight: 3.5,
+                    thumbRadius: 7,
+                    thumbGlowRadius: 25,
+                    onDragStart: (details) =>
+                        controller.onSeekStart(details.seconds),
+                    onDragUpdate: (details) {
+                      controller.seekPosition.value = details.seconds;
+                    },
+                    onSeek: (milliseconds) {
+                      controller
+                        ..hoverDx = null
+                        ..position.value = milliseconds ~/ 1000
+                        ..onSeekEnd()
+                        ..seekTo(Duration(milliseconds: milliseconds));
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+          PlayerBar(
+            left: Row(
+              mainAxisSize: .min,
+              children: [
+                PlayOrPauseButton(plPlayerController: controller),
+                Obx(
+                  () => Text(
+                    '${DurationUtils.formatDuration(controller.position.value)}'
+                    ' / ${DurationUtils.formatDuration(controller.duration.value)}',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+            right: Row(
+              mainAxisSize: .min,
+              children: [
+                Obx(
+                  () {
+                    final speed = controller.playbackSpeed;
+                    return PopupMenuButton<double>(
+                      tooltip: '倍速',
+                      requestFocus: false,
+                      initialValue: speed,
+                      color: Colors.black.withValues(alpha: 0.8),
+                      itemBuilder: (_) => controller.speedList
+                          .map(
+                            (speed) => PopupMenuItem<double>(
+                              height: 35,
+                              padding: const EdgeInsets.only(left: 30),
+                              value: speed,
+                              onTap: () =>
+                                  controller.setPlaybackSpeed(speed),
+                              child: Text(
+                                '${speed}X',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Text(
+                          '${speed}X',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                Obx(
+                  () {
+                    final fit = controller.videoFit.value;
+                    return PopupMenuButton<VideoFitType>(
+                      tooltip: '画面比例',
+                      requestFocus: false,
+                      initialValue: fit,
+                      color: Colors.black.withValues(alpha: 0.8),
+                      itemBuilder: (_) => VideoFitType.values
+                          .map(
+                            (boxFit) => PopupMenuItem<VideoFitType>(
+                              height: 35,
+                              padding: const EdgeInsets.only(left: 30),
+                              value: boxFit,
+                              onTap: () => controller.toggleVideoFit(boxFit),
+                              child: Text(
+                                boxFit.desc,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Text(
+                          fit.desc,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                Obx(
+                  () {
+                    final isFullScreen = controller.isFullScreen.value;
+                    return ComBtn(
+                      width: isFullScreen ? 42 : 35,
+                      height: 30,
+                      tooltip: isFullScreen ? '退出全屏' : '全屏',
+                      icon: Icon(
+                        isFullScreen
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen,
+                        size: 24,
+                        color: Colors.white,
+                      ),
+                      onTap: () => controller.triggerFullScreen(
+                        status: !isFullScreen,
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
