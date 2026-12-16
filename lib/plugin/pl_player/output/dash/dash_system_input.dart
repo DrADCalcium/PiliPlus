@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:PiliPlus/plugin/pl_player/output/dash/dash_segment_reader.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/hls_manifest.dart';
@@ -63,7 +64,10 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
     onFailure: onFailure,
   );
   try {
-    final videoTrack = await inspectFmp4(
+    final (
+      track: videoTrack,
+      firstSegmentPrefix: videoPrefix,
+    ) = await inspectFmp4(
       video: true,
       initialization: videoInitialization,
       indexRange: videoIndexRange,
@@ -71,7 +75,10 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       cancelled: cancelled,
     );
     _throwIfCancelled(cancelled);
-    final audioTrack = await inspectFmp4(
+    final (
+      track: audioTrack,
+      firstSegmentPrefix: audioPrefix,
+    ) = await inspectFmp4(
       video: false,
       initialization: audioInitialization,
       indexRange: audioIndexRange,
@@ -88,16 +95,16 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       audioFrameDurationTicks: audioTrack.audioFrameDurationTicks,
     );
     final diagnostics = _buildDiagnostics(videoTrack, audioTrack);
-    final videoReader = _TrackSegmentReader(
+    final videoReader = DashSegmentReader(
       track: videoTrack,
-      video: true,
-      transport: transport,
+      firstSegmentPrefix: videoPrefix,
+      read: (start, end) => transport.read(true, start, end),
       isCancelled: cancelled,
     );
-    final audioReader = _TrackSegmentReader(
+    final audioReader = DashSegmentReader(
       track: audioTrack,
-      video: false,
-      transport: transport,
+      firstSegmentPrefix: audioPrefix,
+      read: (start, end) => transport.read(false, start, end),
       isCancelled: cancelled,
     );
     final resources = <String, DashResource>{
@@ -190,98 +197,4 @@ int _sumDurationTicks(Fmp4Track track) {
     total += segment.duration;
   }
   return total;
-}
-
-/// 单轨分片读取器。已确认分片按序号缓存；未确认分片在交付前校验，
-/// 同段并发请求共用同一次在途校验，失败不会写入已确认缓存。
-final class _TrackSegmentReader {
-  _TrackSegmentReader({
-    required this.track,
-    required this.video,
-    required this.transport,
-    required this.isCancelled,
-  }) : _confirmed = <int, Fmp4Segment>{
-         for (var i = 0; i < track.segments.length; i++)
-           if (track.segments[i].confirmed) i: track.segments[i],
-       };
-
-  final Fmp4Track track;
-  final bool video;
-  final DashTransport transport;
-  final bool Function() isCancelled;
-  final Map<int, Fmp4Segment> _confirmed;
-  final Map<int, Future<Fmp4Segment>> _inFlight = {};
-
-  DashResource resourceAt(int index) {
-    final segment = track.segments[index];
-    return DashResource.reader(segment.length, (start, end) async {
-      if (start < 0 || end < start || end >= segment.length) {
-        throw const Fmp4Exception('分片读取范围无效');
-      }
-      await _ensureValidated(index);
-      final bytes = await transport.read(
-        video,
-        segment.start + start,
-        segment.start + end,
-      );
-      if (bytes.length != end - start + 1) {
-        throw const Fmp4Exception('分片读取长度不符');
-      }
-      return bytes;
-    });
-  }
-
-  Future<Fmp4Segment> _ensureValidated(int index) {
-    final cached = _confirmed[index];
-    if (cached != null) {
-      _checkVideoOffset(index, cached);
-      return Future<Fmp4Segment>.value(cached);
-    }
-    final pending = _inFlight[index];
-    if (pending != null) return pending;
-    late final Future<Fmp4Segment> future;
-    future = _validate(index).then((segment) {
-      _checkVideoOffset(index, segment);
-      _confirmed[index] = segment;
-      return segment;
-    }).whenComplete(() {
-      if (identical(_inFlight[index], future)) {
-        _inFlight.remove(index);
-      }
-    });
-    _inFlight[index] = future;
-    return future;
-  }
-
-  Future<Fmp4Segment> _validate(int index) async {
-    if (isCancelled()) {
-      throw DashTransportException(DashFailureKind.cancelled, '会话已取消');
-    }
-    try {
-      return await track.validateSegment(
-        track.segments[index],
-        read: (start, end) => transport.read(video, start, end),
-        cancelled: isCancelled,
-      );
-    } on Fmp4CancelledException {
-      throw DashTransportException(DashFailureKind.cancelled, '会话已取消');
-    }
-  }
-
-  void _checkVideoOffset(int index, Fmp4Segment segment) {
-    if (!video) return;
-    final dts = segment.dts;
-    if (dts == null) {
-      throw const Fmp4Exception('分片解码时间缺失');
-    }
-    if (index == 0) return;
-    final first = _confirmed[0];
-    final firstDts = first?.dts;
-    if (first == null || firstDts == null) {
-      throw const Fmp4Exception('首段时间轴尚未确认');
-    }
-    if (segment.pts - dts != first.pts - firstDts) {
-      throw const Fmp4Exception('视频后续分片重排偏移不一致');
-    }
-  }
 }

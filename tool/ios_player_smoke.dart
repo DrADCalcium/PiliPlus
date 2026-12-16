@@ -6,11 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path_provider/path_provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final docs = '${Platform.environment['HOME']}/Documents';
+  final docs = (await getApplicationDocumentsDirectory()).path;
   final log = File('$docs/playback.log');
+  final measurementWindow = File('$docs/measurement-window.txt');
   void record(String line) =>
       log.writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
 
@@ -23,12 +25,14 @@ Future<void> main() async {
     record('Surface registration: $info');
     final clip = File('$docs/sdr.mp4');
     if (!clip.existsSync()) throw StateError('Missing test media');
+    var measuredPlayback = false;
     for (final mode in ['sdr', 'audio', 'live-photo-video', 'sdr']) {
       record('Opening $mode');
       final player = await Player.create(
         configuration: const PlayerConfiguration(options: {'ao': 'null'}),
       );
       try {
+        if (mode != 'audio') player.setProperty('loop-file', 'inf');
         final video = mode == 'audio'
             ? null
             : await VideoController.create(player);
@@ -62,6 +66,21 @@ Future<void> main() async {
             state.width != 160 ||
             state.height != 96) {
           throw StateError('Texture output failed');
+        }
+        if (mode == 'sdr' && !measuredPlayback) {
+          measuredPlayback = true;
+          measurementWindow.writeAsStringSync(
+            'start=${DateTime.now().toUtc().millisecondsSinceEpoch}\n',
+            mode: FileMode.append,
+            flush: true,
+          );
+          record('Starting 20-second playback measurement window');
+          await Future<void>.delayed(const Duration(seconds: 20));
+          measurementWindow.writeAsStringSync(
+            'end=${DateTime.now().toUtc().millisecondsSinceEpoch}\n',
+            mode: FileMode.append,
+            flush: true,
+          );
         }
       } finally {
         runApp(const SizedBox.shrink());

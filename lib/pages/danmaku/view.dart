@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
+import 'package:PiliPlus/pages/danmaku/bucket_cursor.dart';
 import 'package:PiliPlus/pages/danmaku/controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
@@ -43,7 +44,8 @@ class _PlDanmakuState extends State<PlDanmaku> {
   late final PlDanmakuController _plDanmakuController;
   DanmakuController<DanmakuExtra>? _controller;
   StreamSubscription<bool>? _bufferingSubscription;
-  int latestAddedPosition = -1;
+  final _bucketCursor = DanmakuBucketCursor();
+  int _lastPlaybackSession = -1;
   int _lastSeekGeneration = -1;
 
   @override
@@ -73,6 +75,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
   }
 
   void _onBufferingChanged(bool buffering) {
+    if (buffering) _bucketCursor.suspend();
     final controller = _controller;
     if (controller == null) return;
     if (buffering || !playerController.playerStatus.isPlaying) {
@@ -98,6 +101,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   // 播放器状态监听
   void playerListener(PlayerStatus status) {
+    if (!status.isPlaying) _bucketCursor.suspend();
     if (_controller case final controller?) {
       if (status.isPlaying && !playerController.isBuffering.value) {
         controller.resume();
@@ -111,33 +115,28 @@ class _PlDanmakuState extends State<PlDanmaku> {
   void videoPositionListen(Duration position) {
     if (_controller == null ||
         playerController.isVerificationSession ||
-        !playerController.enableShowDanmaku.value) {
+        !playerController.enableShowDanmaku.value ||
+        (!playerController.showDanmaku && !widget.isPipMode) ||
+        !playerController.playerStatus.isPlaying ||
+        playerController.isBuffering.value ||
+        playerController.isDanmakuSeekInProgress) {
+      _bucketCursor.suspend();
       return;
     }
-
-    if (!playerController.showDanmaku && !widget.isPipMode) {
-      return;
-    }
-
-    if (!playerController.playerStatus.isPlaying ||
-        playerController.isBuffering.value) {
-      return;
-    }
-    if (_lastSeekGeneration != playerController.seekGeneration) {
+    if (_lastPlaybackSession != playerController.playbackSessionId ||
+        _lastSeekGeneration != playerController.seekGeneration) {
+      _lastPlaybackSession = playerController.playbackSessionId;
       _lastSeekGeneration = playerController.seekGeneration;
-      latestAddedPosition = -1;
+      _bucketCursor.reset();
     }
 
-    int currentPosition = position.inMilliseconds;
-    currentPosition -= currentPosition % 100; //取整百的毫秒数
-    if (currentPosition == latestAddedPosition) {
-      return;
-    }
-    latestAddedPosition = currentPosition;
+    _bucketCursor.advance(position.inMilliseconds, _addBucket);
+  }
 
-    List<DanmakuElem>? currentDanmakuList = _plDanmakuController
-        .getCurrentDanmaku(currentPosition);
-    if (currentDanmakuList != null) {
+  bool _addBucket(int bucket) {
+    final currentDanmakuList = _plDanmakuController.getDanmakuBucket(bucket);
+    if (currentDanmakuList == null) return false;
+    if (currentDanmakuList.isNotEmpty) {
       final blockColorful = DanmakuOptions.blockColorful;
       final danmakuWeight = DanmakuOptions.danmakuWeight;
       for (DanmakuElem e in currentDanmakuList) {
@@ -180,6 +179,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
         }
       }
     }
+    return true;
   }
 
   @override

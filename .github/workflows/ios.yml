@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       simulator:
-        description: Check SDR, audio and separate video players in the iOS Simulator
+        description: Smoke-test iOS playback and collect Simulator CPU/RSS samples
         type: boolean
         default: false
 
@@ -51,7 +51,7 @@ jobs:
 
       - name: Test iOS player adapter
         run: >-
-          flutter test --no-pub
+          flutter test --no-pub --concurrency=2
           test/plugin/pl_player/ios_surface_test.dart
           test/plugin/pl_player/backend_feature_bounds_test.dart
           test/plugin/pl_player/windows_geometry_test.dart
@@ -60,6 +60,8 @@ jobs:
           test/plugin/pl_player/ios_preroll_test.dart
           test/plugin/pl_player/playback_report_test.dart
           test/plugin/pl_player/recovery_ledger_test.dart
+          test/plugin/pl_player/dash_segment_reader_test.dart
+          test/pages/danmaku/bucket_cursor_test.dart
           test/pages/video/ios_video_mask_test.dart
 
       - name: Build iOS
@@ -100,3 +102,10 @@ jobs:
           flutter-version-file: pubspec.yaml
       - run: flutter pub get --enforce-lockfile
       - run: bash tool/ios_player_smoke.sh
+      - name: Upload Simulator resource samples
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-simulator-resource-samples
+          path: ${{ runner.temp }}/player-resource-samples.csv
+          if-no-files-found: ignore

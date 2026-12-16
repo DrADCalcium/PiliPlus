@@ -8,7 +8,7 @@ const int _maxBoxesPerParse = 100000;
 const int _maxSegmentBoxes = 10000;
 const int _maxSidxReferences = 100000;
 const int _maxSamplesPerSegment = 100000;
-const int _maxSegmentInitialRead = 8;
+const int _segmentHeaderReadSize = 4 * 1024;
 
 /// 解析、封装校验过程中的可预期错误。消息只包含固定中文说明，不含地址。
 final class Fmp4Exception implements FormatException {

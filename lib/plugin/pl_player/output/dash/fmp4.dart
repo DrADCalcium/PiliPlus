@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/hevc_color.dart';
@@ -206,13 +207,6 @@ final class Fmp4Track {
     return value != null && value > 0 ? value : null;
   }
 
-  /// 逐段确认分片，返回已确认的新分片对象。必须在交付该分片前调用。
-  Future<Fmp4Segment> validateSegment(
-    Fmp4Segment segment, {
-    required Future<Uint8List> Function(int start, int end) read,
-    required bool Function() cancelled,
-  }) => validateFmp4Segment(this, segment, read: read, cancelled: cancelled);
-
   /// 将时间基刻度换算为微秒，供时间轴对齐和清单时长计算使用。
   int ticksToMicros(int ticks) {
     if (ticks < 0 || timescale <= 0) {
@@ -298,7 +292,7 @@ final class Fmp4Alignment {
 /// [initialization] 和 [indexRange] 都是 `起始-结束` 形式的绝对闭区间。
 /// [read] 接收绝对闭区间偏移并返回对应字节；[cancelled] 返回 true 时抛出
 /// [Fmp4CancelledException]。初始化段只做可证明安全的规范化，原始 mdat 从不修改。
-Future<Fmp4Track> inspectFmp4({
+Future<({Fmp4Track track, Uint8List firstSegmentPrefix})> inspectFmp4({
   required bool video,
   required String initialization,
   required String indexRange,
@@ -348,7 +342,7 @@ Future<Fmp4Track> inspectFmp4({
     List<Fmp4Segment>.unmodifiable(provisional),
     sidx.earliestPresentationTime,
   );
-  final first = await validateFmp4Segment(
+  final (segment: first, prefix: firstPrefix) = await validateFmp4Segment(
     track,
     track.segments.first,
     read: read,
@@ -361,15 +355,20 @@ Future<Fmp4Track> inspectFmp4({
       _shiftSegmentPts(segment, shift),
   ];
   _checkCancelled(cancelled);
-  return track._withSegments(List<Fmp4Segment>.unmodifiable(confirmedSegments));
+  return (
+    track: track._withSegments(
+      List<Fmp4Segment>.unmodifiable(confirmedSegments),
+    ),
+    firstSegmentPrefix: firstPrefix,
+  );
 }
 
 /// 逐段校验一个尚未交付的分片，必须读取真实 moof/mdat 头部确认。
 ///
 /// 校验内容包括轨道号、时间基、tfhd/tfdt/trun、样本偏移与长度、首帧关键帧、
 /// 实际 PTS/DTS 和总时长，并要求与初始化段及 sidx 记录一致。返回的新分片
-/// [Fmp4Segment.confirmed] 为 true。
-Future<Fmp4Segment> validateFmp4Segment(
+/// [Fmp4Segment.confirmed] 为 true，同时返回已读的分片前缀以供交付。
+Future<({Fmp4Segment segment, Uint8List prefix})> validateFmp4Segment(
   Fmp4Track track,
   Fmp4Segment segment, {
   required Future<Uint8List> Function(int start, int end) read,

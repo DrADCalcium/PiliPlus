@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io' show File;
 
 import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
 import 'package:PiliPlus/grpc/dm.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/pages/danmaku/bucket_cursor.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -27,38 +29,64 @@ class PlDanmakuController {
   late final _isLogin = Accounts.main.isLogin;
 
   final Map<int, List<DanmakuElem>> _dmSegMap = HashMap();
-  // 已请求的段落标记
-  late final Set<int> _requestedSeg = HashSet();
+  final Set<int> _loadingSegments = HashSet();
+  final Set<int> _loadedSegments = HashSet();
+  final Map<int, int> _retryAfterMillis = HashMap();
+  final Stopwatch _requestClock = Stopwatch()..start();
+  bool _disposed = false;
 
   void dispose() {
+    _disposed = true;
     _dmSegMap.clear();
-    _requestedSeg.clear();
+    _loadingSegments.clear();
+    _loadedSegments.clear();
+    _retryAfterMillis.clear();
   }
 
-  Future<void> queryDanmaku(int segmentIndex) async {
-    if (_isFileSource || _plPlayerController.isVerificationSession) {
+  void queryDanmaku(int segmentIndex) {
+    if (_disposed ||
+        _isFileSource ||
+        _plPlayerController.isVerificationSession) {
       return;
     }
-    if (_requestedSeg.contains(segmentIndex)) {
+    final retryAfter = _retryAfterMillis[segmentIndex];
+    if (_loadedSegments.contains(segmentIndex) ||
+        (retryAfter != null &&
+            _requestClock.elapsedMilliseconds < retryAfter) ||
+        !_loadingSegments.add(segmentIndex)) {
       return;
     }
-    _requestedSeg.add(segmentIndex);
-    final res = await DmGrpc.dmSegMobile(
-      cid: _cid,
-      segmentIndex: segmentIndex + 1,
-    );
+    _retryAfterMillis.remove(segmentIndex);
+    unawaited(_loadSegment(segmentIndex));
+  }
 
-    if (res case Success(:final response)) {
-      if (response.state == 1) {
-        _plPlayerController.dmState.add(_cid);
+  Future<void> _loadSegment(int segmentIndex) async {
+    try {
+      final res = await DmGrpc.dmSegMobile(
+        cid: _cid,
+        segmentIndex: segmentIndex + 1,
+      );
+      if (_disposed) return;
+
+      if (res case Success(:final response)) {
+        if (response.state == 1) {
+          _plPlayerController.dmState.add(_cid);
+        }
+        _storeDanmaku(response.elems);
+        _loadedSegments.add(segmentIndex);
       }
-      handleDanmaku(response.elems);
-    } else {
-      _requestedSeg.remove(segmentIndex);
+    } on Exception {
+      // Retry when the player next needs this segment.
+    } finally {
+      _loadingSegments.remove(segmentIndex);
+      if (!_disposed && !_loadedSegments.contains(segmentIndex)) {
+        _retryAfterMillis[segmentIndex] =
+            _requestClock.elapsedMilliseconds + 1000;
+      }
     }
   }
 
-  void handleDanmaku(List<DanmakuElem> elems) {
+  void _storeDanmaku(List<DanmakuElem> elems) {
     if (elems.isEmpty) return;
     final uniques = HashMap<String, DanmakuElem>();
 
@@ -85,30 +113,34 @@ class PlDanmakuController {
         }
       }
 
-      final int pos = element.progress ~/ 100; //每0.1秒存储一次
+      final pos = element.progress ~/ DanmakuBucketCursor.bucketMillis;
       (_dmSegMap[pos] ??= []).add(element);
     }
   }
 
-  List<DanmakuElem>? getCurrentDanmaku(int progress) {
-    if (_plPlayerController.isVerificationSession) return null;
+  /// Null means pending. An empty list means the bucket has loaded.
+  List<DanmakuElem>? getDanmakuBucket(int bucket) {
     if (_isFileSource) {
       initFileDmIfNeeded();
+      if (!_fileDmLoaded) return null;
     } else {
-      final int segmentIndex = DmUtils.calcSegment(progress);
-      if (!_requestedSeg.contains(segmentIndex)) {
+      final segmentIndex = DmUtils.calcSegment(
+        bucket * DanmakuBucketCursor.bucketMillis,
+      );
+      if (!_loadedSegments.contains(segmentIndex)) {
         queryDanmaku(segmentIndex);
         return null;
       }
     }
-    return _dmSegMap[progress ~/ 100];
+    return _dmSegMap[bucket] ?? const [];
   }
 
+  bool _fileDmStarted = false;
   bool _fileDmLoaded = false;
 
   void initFileDmIfNeeded() {
-    if (_fileDmLoaded) return;
-    _fileDmLoaded = true;
+    if (_disposed || _fileDmStarted) return;
+    _fileDmStarted = true;
     _initFileDm();
   }
 
@@ -123,11 +155,13 @@ class PlDanmakuController {
       );
       if (!file.existsSync()) return;
       final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) return;
+      if (_disposed || bytes.isEmpty) return;
       final elem = DmSegMobileReply.fromBuffer(bytes).elems;
-      handleDanmaku(elem);
+      _storeDanmaku(elem);
     } catch (_) {
-      Utils.reportError('读取本地弹幕失败');
+      if (!_disposed) Utils.reportError('读取本地弹幕失败');
+    } finally {
+      _fileDmLoaded = true;
     }
   }
 }

@@ -245,7 +245,7 @@ Fmp4Segment _shiftSegmentPts(Fmp4Segment segment, int shift) {
   );
 }
 
-Future<Fmp4Segment> _validateSegmentData(
+Future<({Fmp4Segment segment, Uint8List prefix})> _validateSegmentData(
   Fmp4Track track,
   int index, {
   required Future<Uint8List> Function(int start, int end) read,
@@ -256,9 +256,7 @@ Future<Fmp4Segment> _validateSegmentData(
   final segmentStart = expected.start;
   final segmentEnd = expected.end;
   final segmentLength = _rangeLength(segmentStart, segmentEnd);
-  final initialLength = segmentLength < _maxSegmentInitialRead
-      ? segmentLength
-      : _maxSegmentInitialRead;
+  final initialLength = min(segmentLength, _segmentHeaderReadSize);
   var buffer = await _readRange(
     read,
     segmentStart,
@@ -268,10 +266,12 @@ Future<Fmp4Segment> _validateSegmentData(
   );
   Future<void> ensure(int needed) async {
     if (needed <= buffer.length) return;
-    if (needed > segmentLength) needed = segmentLength;
-    if (needed > _maxSegmentHeaderBytes) {
+    final limit = min(segmentLength, _maxSegmentHeaderBytes);
+    if (needed > limit) {
       throw const Fmp4Exception('分片头超出限制');
     }
+    // Fetch adjacent headers together when they fit in the same read.
+    needed = min(limit, max(needed, buffer.length + _segmentHeaderReadSize));
     final from = _checkedAdd(segmentStart, buffer.length);
     final to = _checkedAdd(segmentStart, needed - 1);
     final more = await _readRange(read, from, to, '分片', cancelled);
@@ -445,17 +445,20 @@ Future<Fmp4Segment> _validateSegmentData(
   if (!result.independent) {
     throw const Fmp4Exception('分片起始不是独立关键帧');
   }
-  return Fmp4Segment(
-    start: expected.start,
-    end: expected.end,
-    pts: result.minPts,
-    duration: result.duration,
-    independent: result.independent,
-    dts: result.decodeTime,
-    sequenceNumber: result.sequenceNumber,
-    sampleCount: result.sampleCount,
-    sampleDuration: result.uniformDuration,
-    confirmed: true,
+  return (
+    segment: Fmp4Segment(
+      start: expected.start,
+      end: expected.end,
+      pts: result.minPts,
+      duration: result.duration,
+      independent: result.independent,
+      dts: result.decodeTime,
+      sequenceNumber: result.sequenceNumber,
+      sampleCount: result.sampleCount,
+      sampleDuration: result.uniformDuration,
+      confirmed: true,
+    ),
+    prefix: buffer,
   );
 }
 

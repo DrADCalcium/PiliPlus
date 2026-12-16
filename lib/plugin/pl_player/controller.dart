@@ -1343,6 +1343,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   int _seekGeneration = 0;
   int get seekGeneration => _seekGeneration;
+  int? _danmakuSeekSession;
+  bool get isDanmakuSeekInProgress => _danmakuSeekSession == _session;
 
   /// P8 本地样片和 P9 在线双轨受控验证都属于受控验证会话。
   bool get isVerificationSession =>
@@ -5082,9 +5084,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _heartDuration = position.inSeconds;
     _completionReported = false;
     _completedHeartBeatSent = false;
-    ++_seekGeneration;
-    danmakuController?.clear();
+    final seekGeneration = ++_seekGeneration;
+    _danmakuSeekSession = session;
     try {
+      danmakuController?.clear();
       if (_system case final system?) {
         await system.seek(position);
         if (session != _session || _playerCount == 0) return;
@@ -5095,6 +5098,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _updateIOSPip(position);
     } catch (e) {
       if (kDebugMode) debugPrint('seek failed');
+    } finally {
+      if (seekGeneration == _seekGeneration) _danmakuSeekSession = null;
     }
   }
 

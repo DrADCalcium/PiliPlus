@@ -66,7 +66,7 @@ final class DashTransportException implements Exception {
 }
 
 /// 本地适配服务中的一个已登记资源。只接受内存字节或“长度 + 相对闭区间读取回调”
-/// 两种来源；回调两端都包含，且必须返回长度正好为 end - start + 1 的字节。
+/// 两种来源。回调两端都包含，返回的各块字节总长必须为 end - start + 1。
 final class DashResource {
   DashResource._(this.length, this._bytes, this._read);
 
@@ -79,7 +79,7 @@ final class DashResource {
   /// 指定总长度的异步读取资源。回调参数是相对本资源起点的闭区间。
   factory DashResource.reader(
     int length,
-    Future<List<int>> Function(int start, int end) read,
+    Future<List<Uint8List>> Function(int start, int end) read,
   ) {
     if (length < 0) {
       throw RangeError('资源长度不能为负数');
@@ -89,7 +89,7 @@ final class DashResource {
 
   final int length;
   final Uint8List? _bytes;
-  final Future<List<int>> Function(int start, int end)? _read;
+  final Future<List<Uint8List>> Function(int start, int end)? _read;
 }
 
 /// 有界会话资源层：向上游按绝对闭区间读取 fMP4 字节，并可通过仅监听
@@ -1259,7 +1259,7 @@ final class DashTransport {
     required bool partial,
   }) async {
     final firstEnd = min(end, start + _serveChunkSize - 1);
-    List<int> first;
+    List<Uint8List> first;
     try {
       first = await _readResourceChunk(resource, name, start, firstEnd);
     } on Object catch (error) {
@@ -1300,17 +1300,19 @@ final class DashTransport {
   Stream<List<int>> _resourceChunks(
     DashResource resource,
     String name,
-    List<int> first,
+    List<Uint8List> first,
     int offset,
     int end,
   ) async* {
     if (_closed) return;
-    yield first;
+    for (final part in first) {
+      yield part;
+    }
     var current = offset;
     while (current <= end) {
       if (_closed) return;
       final chunkEnd = min(end, current + _serveChunkSize - 1);
-      List<int> chunk;
+      List<Uint8List> chunk;
       try {
         chunk = await _readResourceChunk(resource, name, current, chunkEnd);
       } on Object catch (error) {
@@ -1321,12 +1323,14 @@ final class DashTransport {
         return;
       }
       if (_closed) return;
-      yield chunk;
+      for (final part in chunk) {
+        yield part;
+      }
       current = chunkEnd + 1;
     }
   }
 
-  Future<List<int>> _readResourceChunk(
+  Future<List<Uint8List>> _readResourceChunk(
     DashResource resource,
     String name,
     int start,
@@ -1341,7 +1345,7 @@ final class DashTransport {
         video: _resourceVideo(name),
       );
     }
-    List<int> bytes;
+    List<Uint8List> bytes;
     try {
       bytes = await read(start, end);
     } on DashTransportException {
@@ -1353,7 +1357,11 @@ final class DashTransport {
         video: _resourceVideo(name),
       );
     }
-    if (bytes.length != expected) {
+    var length = 0;
+    for (final part in bytes) {
+      length += part.length;
+    }
+    if (length != expected) {
       throw DashTransportException(
         DashFailureKind.resource,
         '资源读取长度不符',
