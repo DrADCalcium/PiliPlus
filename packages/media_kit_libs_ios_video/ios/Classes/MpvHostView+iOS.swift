@@ -134,6 +134,7 @@ final class MpvHostView: UIView {
   }
 
   var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+  var drawableScaleFactor: CGFloat = 1
 
   /// The `mpv_handle` address whose video output lives in this view, set
   /// when `attach` arrives and cleared when a detach for it is requested.
@@ -251,7 +252,7 @@ final class MpvHostView: UIView {
     guard Thread.isMainThread else { return }
     guard let window else { return }
     let screen = window.windowScene?.screen ?? window.screen
-    let scale = screen.nativeScale
+    let scale = screen.nativeScale * drawableScaleFactor
     guard scale.isFinite, scale > 0 else { return }
     guard bounds.width.isFinite, bounds.height.isFinite,
       bounds.width > 0, bounds.height > 0

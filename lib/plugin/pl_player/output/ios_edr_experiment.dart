@@ -18,7 +18,3 @@ List<List<String>> iosEdrExperimentOptions(String name) => switch (name) {
   ],
   _ => const [],
 };
-
-const iosEdrExperimentName = String.fromEnvironment(
-  'PILIPLUS_IOS_EDR_EXPERIMENT',
-);

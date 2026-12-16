@@ -39,6 +39,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_hdr_experiment.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart'
     show shutdownTimerService, ShutdownPanel;
@@ -374,8 +375,7 @@ class HeaderControlState extends State<HeaderControl>
           text: horizontal ? " 左右翻转 " : " 上下翻转 ",
           iconData: horizontal ? Icons.flip : CustomIcons.flip_rotate_90,
           onTap: () {
-            final blocked =
-                plPlayerController.backendBounds.flipBlockedReason;
+            final blocked = plPlayerController.backendBounds.flipBlockedReason;
             if (blocked != null) {
               SmartDialog.showToast(blocked);
               return;
@@ -414,6 +414,138 @@ class HeaderControlState extends State<HeaderControl>
             child: ListView(
               padding: const EdgeInsets.symmetric(vertical: 14),
               children: [
+                if (Platform.isIOS && IosHdrExperimentSettings.packageEnabled)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.speed, size: 20),
+                    title: const Text('iOS HDR 性能实验', style: titleStyle),
+                    subtitle: const Text('配置在下次打开 HDR 视频时生效'),
+                    onTap: () async {
+                      Get.back();
+                      var diagnostics =
+                          IosHdrExperimentSettings.diagnostics.value;
+                      var adaptive =
+                          IosHdrExperimentSettings.adaptiveInspection.value;
+                      var render =
+                          IosHdrExperimentSettings.effectiveRenderExperiment;
+                      var scale =
+                          IosHdrExperimentSettings.effectiveDrawableScale;
+                      final saved = await showDialog<bool>(
+                        context: context,
+                        builder: (dialogContext) => StatefulBuilder(
+                          builder: (context, setDialogState) => AlertDialog(
+                            title: const Text('iOS HDR 性能实验'),
+                            content: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('播放性能诊断'),
+                                    value: diagnostics,
+                                    onChanged: (value) => setDialogState(
+                                      () => diagnostics = value,
+                                    ),
+                                  ),
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('HDR 自适应检查'),
+                                    value: adaptive,
+                                    onChanged: (value) => setDialogState(
+                                      () => adaptive = value,
+                                    ),
+                                  ),
+                                  DropdownButtonFormField<String>(
+                                    initialValue: render,
+                                    decoration: const InputDecoration(
+                                      labelText: '单变量渲染参数',
+                                    ),
+                                    items: const [
+                                      DropdownMenuItem(
+                                        value: '',
+                                        child: Text('默认'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'scale-bilinear',
+                                        child: Text('scale = bilinear'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'dscale-bilinear',
+                                        child: Text('dscale = bilinear'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'correct-downscaling-no',
+                                        child: Text('correct-downscaling = no'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'sigmoid-upscaling-no',
+                                        child: Text('sigmoid-upscaling = no'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'video-sync-audio',
+                                        child: Text('video-sync = audio'),
+                                      ),
+                                    ],
+                                    onChanged: (value) => setDialogState(
+                                      () => render = value ?? '',
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    'Metal drawable 缩放 ${scale.toStringAsFixed(2)}',
+                                  ),
+                                  Slider(
+                                    min: .5,
+                                    max: 1,
+                                    divisions: 10,
+                                    value: scale,
+                                    onChanged: (value) => setDialogState(
+                                      () => scale = value,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () {
+                                  IosHdrExperimentSettings.reset();
+                                  Navigator.pop(dialogContext, true);
+                                },
+                                child: const Text('恢复默认'),
+                              ),
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialogContext, false),
+                                child: const Text('取消'),
+                              ),
+                              FilledButton(
+                                onPressed: () {
+                                  IosHdrExperimentSettings.diagnostics.value =
+                                      diagnostics;
+                                  IosHdrExperimentSettings
+                                          .adaptiveInspection
+                                          .value =
+                                      adaptive;
+                                  IosHdrExperimentSettings
+                                          .renderExperiment
+                                          .value =
+                                      render;
+                                  IosHdrExperimentSettings.drawableScale.value =
+                                      scale;
+                                  Navigator.pop(dialogContext, true);
+                                },
+                                child: const Text('保存'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                      if (saved == true) {
+                        SmartDialog.showToast('实验设置已保存，下次打开 HDR 视频时生效');
+                      }
+                    },
+                  ),
                 ListTile(
                   dense: true,
                   onTap: () {
@@ -569,7 +701,9 @@ class HeaderControlState extends State<HeaderControl>
                               context,
                               () => (context as Element).markNeedsBuild(),
                               onChanged: (value) => unawaited(
-                                plPlayerController.setPlayerVolumePercent(value),
+                                plPlayerController.setPlayerVolumePercent(
+                                  value,
+                                ),
                               ),
                             );
                           },
@@ -835,7 +969,10 @@ class HeaderControlState extends State<HeaderControl>
                 if (videoDetailCtr.canCompareLocalSdr)
                   ListTile(
                     dense: true,
-                    title: const Text('用 AVPlayer 对照播放当前 SDR 文件', style: titleStyle),
+                    title: const Text(
+                      '用 AVPlayer 对照播放当前 SDR 文件',
+                      style: titleStyle,
+                    ),
                     leading: const Icon(Icons.compare_outlined, size: 20),
                     onTap: () async {
                       Get.back();
@@ -1635,8 +1772,7 @@ class HeaderControlState extends State<HeaderControl>
                             .toDouble(),
                         label:
                             '${(videoDetailCtr.subtitleDelayMs.value / 1000).toStringAsFixed(2)} 秒',
-                        onChanged: (value) =>
-                            updateSubtitleDelay(value * 1000),
+                        onChanged: (value) => updateSubtitleDelay(value * 1000),
                       ),
                     ),
                   ],
@@ -2563,10 +2699,7 @@ List<_PlaybackInfoRow> _readPlayerInfoRows(Object? player) {
       final dynamic state = target.state;
       final width = state.width;
       final height = state.height;
-      if (width is num &&
-          height is num &&
-          width.isFinite &&
-          height.isFinite) {
+      if (width is num && height is num && width.isFinite && height.isFinite) {
         return sanitize('${width.toInt()}x${height.toInt()}') ?? '未确认';
       }
     } catch (_) {}

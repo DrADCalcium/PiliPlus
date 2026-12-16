@@ -5,6 +5,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_surface.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_output_cadence.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_hdr_experiment.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
@@ -57,11 +58,10 @@ final class IosVideoMount {
     this.onChanged,
     this.display,
     this.dolbyMode,
-    this.adaptiveSupervision = const bool.fromEnvironment(
-      'PILIPLUS_IOS_ADAPTIVE_HDR_INSPECTION',
-    ),
+    IosHdrExperimentSnapshot? experiment,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+  }) : experiment = experiment ?? IosHdrExperimentSettings.snapshot(),
+       _now = now ?? DateTime.now;
 
   final Object owner;
   final int session;
@@ -69,7 +69,8 @@ final class IosVideoMount {
   final VoidCallback? onChanged;
   final IosDisplayMonitor? display;
   final DolbyPlayback? dolbyMode;
-  final bool adaptiveSupervision;
+  final IosHdrExperimentSnapshot experiment;
+  bool get adaptiveSupervision => experiment.adaptiveInspection;
   final DateTime Function() _now;
   DateTime? _fastUntil;
   Timer? _unsafeDeadline;
@@ -187,6 +188,7 @@ final class IosVideoMount {
       onError: (_) {
         if (!_cancelled && !_failed) onFailure('原生视频图层配置失败');
       },
+      experiment: experiment,
     );
     if (!await surface.attach(id, hwdec: hwdec, vf: vf) || _cancelled) {
       await surface.detach();
@@ -456,7 +458,10 @@ final class IosVideoMount {
     // Independent of the inspection cadence and channel reply duration.
     _unsafeDeadline = Timer(const Duration(seconds: 4), () {
       _unsafeDeadline = null;
-      if (!_cancelled && !_failed && !_inactive && _displayActive &&
+      if (!_cancelled &&
+          !_failed &&
+          !_inactive &&
+          _displayActive &&
           _unsafeSince != null) {
         _fail(_observation.failure ?? '视频输出持续不安全');
       }
@@ -642,8 +647,7 @@ final class IosVideoMount {
           _setStage(OutputStage.started);
         }
         _noteUnsafe();
-        if (_now().difference(_unsafeSince!) >
-            const Duration(seconds: 4)) {
+        if (_now().difference(_unsafeSince!) > const Duration(seconds: 4)) {
           _fail(failure);
         }
       }

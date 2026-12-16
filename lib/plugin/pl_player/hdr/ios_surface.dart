@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:PiliPlus/plugin/pl_player/output/ios_edr_experiment.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_hdr_experiment.dart';
+
 import 'dart:convert';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
@@ -856,7 +857,11 @@ IosOutputEvaluation evaluateIosOutput(
 /// One native view and one initialized, video-disabled mpv player.
 /// Never attach alongside a texture controller. Detach before replacing either.
 final class IosHdrSurface {
-  IosHdrSurface(this._player, {required this.onError});
+  IosHdrSurface(
+    this._player, {
+    required this.onError,
+    required this.experiment,
+  });
 
   static const _mapping = IosHdrMapping();
 
@@ -882,6 +887,7 @@ final class IosHdrSurface {
 
   final NativePlayer _player;
   final void Function(Object) onError;
+  final IosHdrExperimentSnapshot experiment;
   StreamSubscription<VideoParams>? _params;
   int? _handle;
   bool _used = false;
@@ -923,6 +929,7 @@ final class IosHdrSurface {
           .invokeMethod<void>('attach', {
             'handle': handle,
             'viewId': viewId,
+            'drawableScale': experiment.drawableScale,
             'options': [
               ['gpu-api', 'vulkan'],
               ['gpu-context', 'moltenvk'],
@@ -942,7 +949,7 @@ final class IosHdrSurface {
               ['linear-downscaling', 'yes'],
               ['sigmoid-upscaling', 'yes'],
               ['hdr-compute-peak', 'auto'],
-              ...iosEdrExperimentOptions(iosEdrExperimentName),
+              ...experiment.renderOptions,
             ],
           })
           .timeout(_timeout);

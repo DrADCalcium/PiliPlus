@@ -50,6 +50,7 @@ import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 import 'package:PiliPlus/plugin/pl_player/output/fixed_sdr_texture.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_edr_experiment.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_hdr_experiment.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/output/mpv_output_host.dart';
@@ -2980,8 +2981,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     final notes = <String>[
       if (backend == PlaybackBackend.iosMpvEdr &&
-          iosEdrExperimentOptions(iosEdrExperimentName).isNotEmpty)
-        'EDR 单变量实验 $iosEdrExperimentName · 实际参数见性能诊断',
+          iosEdrExperimentOptions(
+            _iosMount?.experiment.renderExperiment ?? '',
+          ).isNotEmpty)
+        'EDR 单变量实验 ${_iosMount!.experiment.renderExperiment} · 实际参数见性能诊断',
+      if (backend == PlaybackBackend.iosMpvEdr &&
+          (_iosMount?.experiment.drawableScale ?? 1) < 1)
+        'Metal drawable 缩放 ${(_iosMount?.experiment.drawableScale ?? 1).toStringAsFixed(2)}',
       if (_iosMount?.adaptiveSupervision == true)
         'HDR 自适应检查实验已开启',
       if (_sdrTextureExperiment case final experiment?) experiment.report,
@@ -4231,6 +4237,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 },
                 display: iosDisplay,
                 dolbyMode: attemptCandidate.dolbyMode,
+                experiment: IosHdrExperimentSettings.snapshot(),
               );
               _iosMount = attemptMount;
               _iosPrerollSession = session;
@@ -4944,7 +4951,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _performanceDiagnostics?.dispose();
     _performanceDiagnostics = null;
     if (Platform.isIOS &&
-        const bool.fromEnvironment('PILIPLUS_PLAYER_DIAGNOSTICS')) {
+        (_iosMount?.experiment.diagnostics ??
+            const bool.fromEnvironment('PILIPLUS_PLAYER_DIAGNOSTICS'))) {
       _performanceDiagnostics = PlaybackPerformanceDiagnostics(
         readProperty: player.getProperty,
         isCurrent: active,

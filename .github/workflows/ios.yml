@@ -13,10 +13,19 @@ on:
         required: false
         default: ""
         type: string
+      experiment:
+        description: Build the internal iOS HDR experiment package A
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       intel:
         description: Use the Intel macOS 26 runner when Apple Silicon is busy
+        type: boolean
+        default: false
+      experiment:
+        description: Build the internal iOS HDR experiment package A
         type: boolean
         default: false
 
@@ -47,7 +56,7 @@ jobs:
 
       - name: Build iOS
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
+          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --dart-define=PILIPLUS_IOS_HDR_EXPERIMENT_PACKAGE_A=${{ inputs.experiment }} --no-pub
           bash tool/check_ios_player.sh build/ios/iphoneos/Runner.app
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...

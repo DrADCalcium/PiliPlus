@@ -367,6 +367,15 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
       // Read on main, before the hop: the view and its layer belong to the
       // UI framework.
       let wid = view.mpvWid
+      #if os(iOS)
+      if let hostView = view as? MpvHostView {
+        let requestedScale = (args["drawableScale"] as? NSNumber)?.doubleValue ?? 1
+        hostView.drawableScaleFactor =
+          requestedScale.isFinite && requestedScale >= 0.5 && requestedScale <= 1
+          ? CGFloat(requestedScale) : 1
+        hostView.updateDrawableSize()
+      }
+      #endif
       // The newest view is the sole owner of the handle. Flutter can build
       // the replacement platform view (route change, fullscreen rebuild)
       // before it disposes the old one, and the old one leaving its window
