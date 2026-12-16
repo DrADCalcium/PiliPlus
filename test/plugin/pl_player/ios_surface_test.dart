@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_surface.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
@@ -686,6 +687,130 @@ void main() {
     expect(passing.reshapingStatus, IosReshapingStatus.verified);
     expect(passing.confirmed, ConfirmedOutput.edrMapped);
     expect(passing.report, contains('动态重塑 已验证'));
+  });
+
+  Future<IosVideoOutput> startSupervision(IosVideoMount mount, WidgetTester tester) async {
+    _setHdrFields(player);
+    player.fields['track-list/count'] = '2';
+    final view = (mount.buildView() as IgnorePointer).child as UiKitView;
+    view.onPlatformViewCreated!(42);
+    final output = await mount.bind(player, 'videotoolbox');
+    final firstFrame = mount.waitForFrame(
+      output,
+      preroll: IosPreroll(
+        player,
+        isCurrent: () => true,
+        start: Duration.zero,
+        live: false,
+      ),
+      canAdvance: () => true,
+    );
+    await tester.pump();
+    expect(mount.presented, isTrue, reason: mount.observation.failure);
+    await firstFrame;
+    return output;
+  }
+
+  for (final adaptive in [false, true]) {
+    testWidgets('HDR supervision pauses and resumes (adaptive=$adaptive)', (
+      tester,
+    ) async {
+      final active = IosDisplayInfo.fromEvent({'active': true});
+      final display = IosDisplayMonitor()..value = active;
+      final mount = IosVideoMount(
+        Object(), 1, errors.add,
+        display: display,
+        adaptiveSupervision: adaptive,
+        now: tester.binding.clock.now,
+      );
+      var reads = 0;
+      final previous = respond;
+      respond = (call) async {
+        if (call.method != 'outputEvidence') return previous(call);
+        reads++;
+        return _hdrLayer();
+      };
+      final output = await startSupervision(mount, tester);
+      try {
+        const tick = Duration(milliseconds: 500);
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(tick);
+        }
+        expect(reads, 9);
+        await tester.pump(tick);
+        expect(reads, adaptive ? 9 : 10);
+        await tester.pump(const Duration(milliseconds: 1500));
+        expect(reads, adaptive ? 10 : 13);
+        mount.recheckAfterSeek();
+        await tester.pump();
+        expect(reads, adaptive ? 11 : 13);
+        await tester.pump(tick);
+        expect(reads, adaptive ? 12 : 14);
+        final before = reads;
+        display.value = IosDisplayInfo.fromEvent({'active': false});
+        await tester.pump(const Duration(seconds: 10));
+        expect(reads, before);
+        expect(mount.presented, isFalse);
+        display.value = active;
+        await tester.pump();
+        expect(mount.presented, isTrue);
+        await tester.pump(tick);
+        expect(reads, before + 2);
+        expect(errors, isEmpty);
+      } finally {
+        await tester.runAsync(mount.detach);
+        output.dispose();
+        display.dispose();
+      }
+    });
+  }
+
+  testWidgets('unsafe deadline survives a blocked reply and ignores late success', (
+    tester,
+  ) async {
+    final display = IosDisplayMonitor()
+      ..value = IosDisplayInfo.fromEvent({'active': true});
+    final mount = IosVideoMount(
+      Object(), 1, errors.add,
+      display: display,
+      adaptiveSupervision: true,
+      now: tester.binding.clock.now,
+    );
+    final previous = respond;
+    final reply = Completer<Object?>();
+    var block = false;
+    respond = (call) async {
+      if (call.method != 'outputEvidence') return previous(call);
+      if (block) return reply.future;
+      return _hdrLayer();
+    };
+    final output = await startSupervision(mount, tester);
+    try {
+      block = true;
+      display
+        ..value = IosDisplayInfo.fromEvent({'active': false})
+        ..value = IosDisplayInfo.fromEvent({'active': true});
+      await tester.pump(const Duration(seconds: 3));
+      expect(mount.presented, isFalse);
+      expect(errors, isEmpty);
+      display.value = IosDisplayInfo.fromEvent({'active': false});
+      await tester.pump(const Duration(seconds: 10));
+      expect(errors, isEmpty);
+      display.value = IosDisplayInfo.fromEvent({'active': true});
+      await tester.pump(const Duration(milliseconds: 3999));
+      expect(errors, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(errors, hasLength(1));
+      reply.complete(_hdrLayer());
+      await tester.pump(const Duration(seconds: 5));
+      expect(errors, hasLength(1));
+      expect(mount.presented, isFalse);
+      expect(mount.stage, OutputStage.failed);
+    } finally {
+      await tester.runAsync(mount.detach);
+      output.dispose();
+      display.dispose();
+    }
   });
 
   test('real-time first frame waits for mute and presented evidence', () async {

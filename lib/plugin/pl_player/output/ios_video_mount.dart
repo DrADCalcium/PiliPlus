@@ -4,6 +4,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_surface.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_output_cadence.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
@@ -56,7 +57,11 @@ final class IosVideoMount {
     this.onChanged,
     this.display,
     this.dolbyMode,
-  });
+    this.adaptiveSupervision = const bool.fromEnvironment(
+      'PILIPLUS_IOS_ADAPTIVE_HDR_INSPECTION',
+    ),
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   final Object owner;
   final int session;
@@ -64,6 +69,10 @@ final class IosVideoMount {
   final VoidCallback? onChanged;
   final IosDisplayMonitor? display;
   final DolbyPlayback? dolbyMode;
+  final bool adaptiveSupervision;
+  final DateTime Function() _now;
+  DateTime? _fastUntil;
+  Timer? _unsafeDeadline;
   final _created = Completer<int?>();
   bool _cancelled = false;
   bool _failed = false;
@@ -176,7 +185,7 @@ final class IosVideoMount {
     final surface = _surface = IosHdrSurface(
       player,
       onError: (_) {
-        if (!_cancelled) onFailure('原生视频图层配置失败');
+        if (!_cancelled && !_failed) onFailure('原生视频图层配置失败');
       },
     );
     if (!await surface.attach(id, hwdec: hwdec, vf: vf) || _cancelled) {
@@ -399,6 +408,7 @@ final class IosVideoMount {
 
   void _startSupervision(IosVideoOutput output) {
     _output = output;
+    _fastUntil = _now().add(const Duration(seconds: 4));
     final monitor = display;
     if (!_displayListening && monitor != null) {
       monitor.addListener(_onDisplayChanged);
@@ -414,10 +424,43 @@ final class IosVideoMount {
     if (monitor != null && monitor.value.active != true) {
       _markInactive();
     }
-    _supervision ??= Timer.periodic(
-      const Duration(milliseconds: 500),
-      (_) => unawaited(_inspect()),
+    _scheduleInspection();
+  }
+
+  void _scheduleInspection() {
+    if (_cancelled || _failed || _inactive || _output == null) return;
+    _supervision?.cancel();
+    final delay = iosOutputInspectionInterval(
+      adaptive: adaptiveSupervision,
+      healthy: _observation.safe,
+      warmingUp: _fastUntil != null && _now().isBefore(_fastUntil!),
+      dynamicDolby: dolbyMode?.isDynamic == true,
     );
+    if (adaptiveSupervision) {
+      _supervision = Timer(delay, () => unawaited(_inspect()));
+    } else {
+      _supervision = Timer.periodic(delay, (_) => unawaited(_inspect()));
+    }
+  }
+
+  /// Seek keeps existing colour evidence but requests a fresh inspection.
+  void recheckAfterSeek() {
+    if (!adaptiveSupervision || _cancelled || _failed) return;
+    _fastUntil = _now().add(const Duration(seconds: 4));
+    unawaited(_inspect());
+  }
+
+  void _noteUnsafe() {
+    _unsafeSince ??= _now();
+    if (!adaptiveSupervision || _unsafeDeadline != null) return;
+    // Independent of the inspection cadence and channel reply duration.
+    _unsafeDeadline = Timer(const Duration(seconds: 4), () {
+      _unsafeDeadline = null;
+      if (!_cancelled && !_failed && !_inactive && _displayActive &&
+          _unsafeSince != null) {
+        _fail(_observation.failure ?? '视频输出持续不安全');
+      }
+    });
   }
 
   void _onDisplayChanged() {
@@ -477,6 +520,10 @@ final class IosVideoMount {
   void _markInactive() {
     if (_cancelled || _failed || _inactive) return;
     _inactive = true;
+    _supervision?.cancel();
+    _supervision = null;
+    _unsafeDeadline?.cancel();
+    _unsafeDeadline = null;
     _checkGeneration++;
     _pendingInspect = false;
     _unsafeSince = null;
@@ -490,7 +537,9 @@ final class IosVideoMount {
     if (_cancelled || _failed) return;
     _checkGeneration++;
     _pendingInspect = false;
-    _unsafeSince = DateTime.now();
+    _fastUntil = _now().add(const Duration(seconds: 4));
+    if (!adaptiveSupervision) _unsafeSince = null;
+    _noteUnsafe();
     _setObservation(_invalidatedObservation(_observation, reason));
     if (stage == OutputStage.firstFrame) {
       _setStage(OutputStage.started);
@@ -547,9 +596,15 @@ final class IosVideoMount {
       return;
     }
     _checking = true;
+    if (adaptiveSupervision) {
+      _supervision?.cancel();
+      _supervision = null;
+    }
     final generation = _checkGeneration;
     try {
-      final layer = await surface.inspect();
+      // A timeout from a previous foreground generation must not fail the
+      // current session. Supervision handles missing evidence below.
+      final layer = await surface.inspect(reportError: !adaptiveSupervision);
       if (_cancelled || _failed || generation != _checkGeneration) return;
       final evaluation = evaluateIosOutput(
         output.player,
@@ -559,6 +614,8 @@ final class IosVideoMount {
       if (_cancelled || _failed || generation != _checkGeneration) return;
       if (evaluation.safe) {
         _unsafeSince = null;
+        _unsafeDeadline?.cancel();
+        _unsafeDeadline = null;
         _setObservation(evaluation);
         if (stage != OutputStage.firstFrame) {
           _setStage(OutputStage.firstFrame);
@@ -572,8 +629,8 @@ final class IosVideoMount {
       // 非致命不安全先保留短暂防抖；前台持续不安全超过上限后只触发
       // 一次失败恢复。后台由 _markInactive 清空计时，不累计时间，且
       // 遮罩保留到重新通过颜色审查，不在验证前露出画面。
-      _unsafeSince ??= DateTime.now();
-      final unsafeFor = DateTime.now().difference(_unsafeSince!);
+      _noteUnsafe();
+      final unsafeFor = _now().difference(_unsafeSince!);
       if (evaluation.fatal || unsafeFor > const Duration(seconds: 4)) {
         _fail(evaluation.failure ?? '视频输出不再安全');
       }
@@ -584,8 +641,8 @@ final class IosVideoMount {
         if (stage == OutputStage.firstFrame) {
           _setStage(OutputStage.started);
         }
-        _unsafeSince ??= DateTime.now();
-        if (DateTime.now().difference(_unsafeSince!) >
+        _noteUnsafe();
+        if (_now().difference(_unsafeSince!) >
             const Duration(seconds: 4)) {
           _fail(failure);
         }
@@ -595,6 +652,8 @@ final class IosVideoMount {
       if (_pendingInspect && !_cancelled && !_failed) {
         _pendingInspect = false;
         unawaited(_inspect());
+      } else if (adaptiveSupervision || _supervision == null) {
+        _scheduleInspection();
       }
     }
   }
@@ -624,6 +683,10 @@ final class IosVideoMount {
   void _fail(String reason) {
     if (_failed || _cancelled) return;
     _failed = true;
+    _supervision?.cancel();
+    _supervision = null;
+    _unsafeDeadline?.cancel();
+    _unsafeDeadline = null;
     _setObservation(_observation.markUnsafe(reason, fatal: true));
     _setStage(OutputStage.failed);
     onFailure(reason);
@@ -638,6 +701,8 @@ final class IosVideoMount {
     _checkGeneration++;
     _supervision?.cancel();
     _supervision = null;
+    _unsafeDeadline?.cancel();
+    _unsafeDeadline = null;
     if (_displayListening) {
       display?.removeListener(_onDisplayChanged);
       _displayListening = false;

@@ -4642,6 +4642,58 @@ class VideoDetailController extends GetxController
     defaultST = null;
   }
 
+  FileSource? get _sdrComparisonSource {
+    if (!const bool.fromEnvironment('PILIPLUS_IOS_SDR_AVPLAYER_COMPARE') ||
+        !Platform.isIOS ||
+        isClosed ||
+        !_pageShown ||
+        !isFileSource ||
+        !videoState.value ||
+        _isControlledVerification ||
+        plPlayerController.processing ||
+        plPlayerController.isPipMode ||
+        plPlayerController.isLive ||
+        plPlayerController.onlyPlayAudio.value ||
+        plPlayerController.videoPlayerController == null ||
+        plPlayerController.playbackBackend != PlaybackBackend.texture) {
+      return null;
+    }
+    final source = plPlayerController.dataSource;
+    return source is FileSource &&
+            source.isMp4 &&
+            source.audioSource == null &&
+            source.selection?.requiresHdrOutput != true
+        ? source
+        : null;
+  }
+
+  bool get canCompareLocalSdr => _sdrComparisonSource != null;
+
+  Future<void> compareLocalSdr() async {
+    final source = _sdrComparisonSource;
+    if (source == null) return;
+    final ticket = beginLocalVerificationRequest();
+    final session = plPlayerController.playbackSessionId;
+    final hiddenTick = _pageHiddenTick;
+    final input = await LocalSystemInput.trySdrComparison(source.videoSource);
+    if (!ticket.isCurrent ||
+        session != plPlayerController.playbackSessionId ||
+        hiddenTick != _pageHiddenTick ||
+        !identical(source, _sdrComparisonSource)) {
+      await input?.dispose();
+      return;
+    }
+    if (input == null) {
+      SmartDialog.showToast('仅支持明确标记为 SDR 的 H.264 或 HEVC 单文件 MP4');
+      return;
+    }
+    await _openLocalVerification(
+      ticket,
+      input,
+      '本地 SDR 同源对照 · ${input.sdrFormat!.name} · 从片头播放',
+    );
+  }
+
   /// P8: user-initiated, local single-file Dolby Vision check through the
   /// system player. Only a file whose own `dvcC`/`dvvC` is read here and
   /// maps to a known profile is accepted; cache DASH tracks and network
@@ -4679,7 +4731,25 @@ class VideoDetailController extends GetxController
       SmartDialog.showToast('仅支持带 RPU/BL、无 EL 的本地单文件 Profile 8.1/8.4');
       return;
     }
-    if (!ticket.isCurrent) return;
+    await _openLocalVerification(
+      ticket,
+      input,
+      [
+        DvProbe('本地验证文件', metadata: meta).report,
+        '${mode.label} · 候选，设备/系统/Profile/容器组合未验证',
+      ].join('\n'),
+    );
+  }
+
+  Future<void> _openLocalVerification(
+    LocalVerificationRequest ticket,
+    LocalSystemInput input,
+    String diagnostics,
+  ) async {
+    if (!ticket.isCurrent) {
+      await input.dispose();
+      return;
+    }
     final state = _prepareLocalVerificationOpen(ticket);
     bool stillCurrent() =>
         _isLocalVerificationStateCurrent(state) && ticket.isCurrent;
@@ -4687,10 +4757,7 @@ class VideoDetailController extends GetxController
     await plPlayerController.openSystemVerification(
       input,
       videoOwner: videoPlayerKey,
-      diagnostics: [
-        DvProbe('本地验证文件', metadata: meta).report,
-        '${mode.label} · 候选，设备/系统/Profile/容器组合未验证',
-      ].join('\n'),
+      diagnostics: diagnostics,
       isWanted: stillCurrent,
       onInit: () {
         if (!stillCurrent()) return;

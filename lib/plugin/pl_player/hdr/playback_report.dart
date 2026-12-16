@@ -293,6 +293,7 @@ final class PlaybackReport {
     this.filterColor,
     this.targetColor,
     this.decoder,
+    this.performanceSummary,
     this.layerSummary,
     this.framePresented,
     this.reshapingVerified,
@@ -358,6 +359,7 @@ final class PlaybackReport {
   final String? filterColor;
   final String? targetColor;
   final String? decoder;
+  final String? performanceSummary;
   final String? layerSummary;
   final bool? framePresented;
   final bool? reshapingVerified;
@@ -497,6 +499,7 @@ final class PlaybackReport {
       '滤镜后色彩 ${filterColor ?? '未确认'}',
       '目标色彩 ${targetColor ?? '未确认'}',
       '解码器 ${decoder ?? '未确认'}',
+      ?performanceSummary,
       '图层 ${layerSummary ?? '未确认'} · 首帧 ${_flag(framePresented)} · '
           '动态重塑 ${_flag(reshapingVerified)}',
       '显示能力 $displaySummary',

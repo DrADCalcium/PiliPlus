@@ -2457,6 +2457,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                             alignment: widget.alignment,
                             child: SimpleVideo(
                               controller: texture,
+                              intrinsicSize: plPlayerController.sdrTextureSourceSize,
                               fill: widget.fill,
                               aspectRatio: videoFit.aspectRatio,
                             ),

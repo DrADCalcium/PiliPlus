@@ -832,6 +832,16 @@ class HeaderControlState extends State<HeaderControl>
                       _showSystemAudioTracksDialog(context);
                     },
                   ),
+                if (videoDetailCtr.canCompareLocalSdr)
+                  ListTile(
+                    dense: true,
+                    title: const Text('用 AVPlayer 对照播放当前 SDR 文件', style: titleStyle),
+                    leading: const Icon(Icons.compare_outlined, size: 20),
+                    onTap: () async {
+                      Get.back();
+                      await videoDetailCtr.compareLocalSdr();
+                    },
+                  ),
                 ListTile(
                   dense: true,
                   title: const Text('播放信息', style: titleStyle),
@@ -1783,9 +1793,9 @@ class HeaderControlState extends State<HeaderControl>
 
   Widget _buildLocalVerificationHeader(BuildContext context) {
     final isFullScreen = this.isFullScreen;
-    final onlineDash =
-        plPlayerController.systemSession?.input
-            is RegisteredManifestSystemInput;
+    final input = plPlayerController.systemSession?.input;
+    final onlineDash = input is RegisteredManifestSystemInput;
+    final sdrComparison = input is LocalSystemInput && input.sdrFormat != null;
     showCurrTimeIfNeeded(isFullScreen);
     return Padding(
       padding: const .symmetric(vertical: 12),
@@ -1872,12 +1882,18 @@ class HeaderControlState extends State<HeaderControl>
           crossAxisAlignment: .start,
           children: [
             Text(
-              onlineDash ? '在线双轨受控验证' : '本地杜比视界验证',
+              onlineDash
+                  ? '在线双轨受控验证'
+                  : sdrComparison
+                  ? '本地 SDR 同源对照'
+                  : '本地杜比视界验证',
               style: const TextStyle(color: Colors.white, fontSize: 15),
             ),
             Text(
               onlineDash
                   ? '系统播放器 · 受控验证 · 原生 DV 未验证'
+                  : sdrComparison
+                  ? 'AVPlayer · 返回原视频可恢复进度'
                   : '系统播放器 · 结果不代表已验证',
               style: const TextStyle(color: Colors.white70, fontSize: 11),
             ),

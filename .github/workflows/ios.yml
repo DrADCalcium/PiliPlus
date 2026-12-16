@@ -59,6 +59,16 @@ jobs:
           test/plugin/pl_player/ios_mpv_output_host_test.dart
           test/plugin/pl_player/ios_preroll_test.dart
           test/plugin/pl_player/playback_report_test.dart
+          test/plugin/pl_player/mpv_property_memory_test.dart
+          test/plugin/pl_player/playback_performance_test.dart
+          test/plugin/pl_player/fixed_sdr_texture_test.dart
+          test/plugin/pl_player/sdr_texture_size_test.dart
+          test/plugin/pl_player/simple_video_size_test.dart
+          test/plugin/pl_player/vod_buffer_budget_test.dart
+          test/plugin/pl_player/ios_performance_experiments_test.dart
+          test/plugin/pl_player/local_sdr_comparison_test.dart
+          test/plugin/pl_player/subtitle_clock_test.dart
+          test/pages/danmaku/playback_activity_test.dart
           test/plugin/pl_player/recovery_ledger_test.dart
           test/plugin/pl_player/dash_segment_reader_test.dart
           test/pages/danmaku/bucket_cursor_test.dart

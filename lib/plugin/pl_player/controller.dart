@@ -20,6 +20,7 @@ import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
+import 'package:PiliPlus/plugin/pl_player/diagnostics/playback_performance.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/backend_feature_bounds.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
@@ -47,11 +48,14 @@ import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
+import 'package:PiliPlus/plugin/pl_player/output/fixed_sdr_texture.dart';
+import 'package:PiliPlus/plugin/pl_player/output/ios_edr_experiment.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/output/mpv_output_host.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
+import 'package:PiliPlus/plugin/pl_player/output/vod_buffer_budget.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/services/logger.dart';
@@ -78,7 +82,7 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show ValueListenable, kDebugMode;
 import 'package:flutter/services.dart'
     show DeviceOrientation, HapticFeedback, KeyDownEvent, PlatformException;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -104,6 +108,10 @@ typedef IosPipEnterFromEdr = Future<bool> Function({required bool autoEnter});
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Player? _videoPlayerController;
   VideoController? _videoController;
+  PlaybackPerformanceDiagnostics? _performanceDiagnostics;
+  FixedSdrTextureExperiment? _sdrTextureExperiment;
+  ValueListenable<ui.Size?>? get sdrTextureSourceSize =>
+      _sdrTextureExperiment?.sourceSize;
 
   static PlPlayerController? _instance;
 
@@ -455,12 +463,23 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
     if (backend == PlaybackBackend.texture) {
+      if (_sdrTextureExperiment case final experiment?) {
+        final session = _session;
+        await experiment.restore();
+        if (session != _session || _playerCount == 0) return;
+      }
       if (videoPlayerController case NativePlayer(:final state)) {
         if (videoController?.id.value case final textureId?) {
+          final allocated = _sdrTextureExperiment?.rect.value;
+          final useAllocated = allocated != null && !allocated.isEmpty;
           IOSPipHelper.enter(
             textureId,
-            width: state.width == 0 ? width : state.width,
-            height: state.height == 0 ? height : state.height,
+            width: useAllocated
+                ? allocated.width.toInt()
+                : (state.width == 0 ? width : state.width),
+            height: useAllocated
+                ? allocated.height.toInt()
+                : (state.height == 0 ? height : state.height),
             autoEnter: autoEnter,
             state: _iosPipState(state),
           );
@@ -910,7 +929,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late RuleFilter filters = Pref.danmakuFilterRule;
   // 关联弹幕控制器
   DanmakuController<DanmakuExtra>? danmakuController;
-  bool showDanmaku = true;
+  final RxBool danmakuPageVisible = true.obs;
+  bool get showDanmaku => danmakuPageVisible.value;
+  set showDanmaku(bool value) => danmakuPageVisible.value = value;
   Set<int> dmState = <int>{};
   late final mergeDanmaku = Pref.mergeDanmaku;
   late final String midHash = getCrc32(
@@ -2405,7 +2426,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   String? _reportDecoderLabel(String? value) {
     final cleaned = _reportValue(value, max: 48);
     if (cleaned.isEmpty) return null;
-    return cleaned == 'no' ? '软件解码 (no)' : cleaned;
+    return decoderDescription(cleaned);
   }
 
   String _reportFlag(bool? value) => switch (value) {
@@ -2958,6 +2979,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     final notes = <String>[
+      if (backend == PlaybackBackend.iosMpvEdr &&
+          iosEdrExperimentOptions(iosEdrExperimentName).isNotEmpty)
+        'EDR 单变量实验 $iosEdrExperimentName · 实际参数见性能诊断',
+      if (_iosMount?.adaptiveSupervision == true)
+        'HDR 自适应检查实验已开启',
+      if (_sdrTextureExperiment case final experiment?) experiment.report,
       '仅按已取得证据记录，没有数据的字段标为未确认',
       if (verification) '受控验证结果不代表已验证，不写入正式能力',
       if (backend == PlaybackBackend.avPlayerFormal)
@@ -3006,6 +3033,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       filterColor: filterColor,
       targetColor: targetColor,
       decoder: decoderText,
+      performanceSummary: _performanceDiagnostics?.report,
       layerSummary: layerSummary,
       framePresented: framePresented,
       reshapingVerified: reshapingVerified,
@@ -3754,6 +3782,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   Future<void> _releaseOutput() async {
+    _sdrTextureExperiment?.dispose();
+    _sdrTextureExperiment = null;
+    _performanceDiagnostics?.dispose();
+    _performanceDiagnostics = null;
     _resetIosPrerollTracking();
     _reportOutputBound = false;
     _removeListeners();
@@ -4503,6 +4535,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   Future<void> setShader([SuperResolutionType? type, NativePlayer? pp]) async {
+    if (_sdrTextureExperiment case final experiment?
+        when (type ?? superResolutionType.value) != SuperResolutionType.disable) {
+      final session = _session;
+      await experiment.restore();
+      if (session != _session) return;
+    }
     final explicit = type != null;
     final bounds = backendBounds;
     if (type == null) {
@@ -4669,9 +4707,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  late final buffer = Pref.initBuffer(_playbackSpeed.value);
-  late final liveBuffer = Pref.initLiveBuffer();
-
   // 配置播放器
   Future<void> _createVideoController(
     DataSource dataSource,
@@ -4715,14 +4750,36 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     if (!current()) return;
+    // An SDR texture can be reused by another episode, including one that
+    // does not qualify for the experiment. Reset the native override before
+    // opening the next file. The previous session no longer owns this player.
+    if (_sdrTextureExperiment != null && _videoController != null) {
+      try {
+        await _videoController!.setSize()?.timeout(const Duration(seconds: 2));
+      } on Object {
+        // A controller with unknown output dimensions cannot be reused.
+        if (!current()) return;
+        await _releaseOutput();
+        if (!current()) return;
+        return _createVideoController(
+          dataSource, seekTo, volume, rotate, candidate, current, hwdec: hwdec,
+        );
+      }
+      if (!current()) return;
+    }
     _startListeners(player, current);
+    final stableSpeed = longPressStatus.value ? lastPlaybackSpeed : playbackSpeed;
     final Map<String, String> extras = {
       if (dataSource is FileSource)
         'cache': 'no'
       else if (isLive)
-        ...liveBuffer
+        ...Pref.initLiveBuffer()
       else
-        ...buffer,
+        ..._vodOptions(
+          dataSource,
+          stableSpeed,
+          baseline: Pref.initBuffer(stableSpeed),
+        ),
       'video-rotate': ?rotate?.toString(),
     };
 
@@ -4864,10 +4921,45 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _startListeners(NativePlayer player, bool Function() current) {
     bool active() => current() && identical(player, _videoPlayerController);
     bool publish() => active() && !_isIosEdrPrerolling;
+    _sdrTextureExperiment?.dispose();
+    _sdrTextureExperiment = null;
+    const textureMaxEdge = int.fromEnvironment(
+      'PILIPLUS_IOS_SDR_TEXTURE_MAX_EDGE',
+    );
+    if (Platform.isIOS &&
+        textureMaxEdge > 0 &&
+        !isAnim &&
+        !onlyPlayAudio.value &&
+        playbackBackend == PlaybackBackend.texture &&
+        _reportSelection?.requiresHdrOutput != true &&
+        _videoController != null) {
+      final texture = _videoController!;
+      _sdrTextureExperiment = FixedSdrTextureExperiment(
+        maxEdge: textureMaxEdge,
+        setSize: texture.setSize,
+        rect: texture.rect,
+        isCurrent: active,
+      );
+    }
+    _performanceDiagnostics?.dispose();
+    _performanceDiagnostics = null;
+    if (Platform.isIOS &&
+        const bool.fromEnvironment('PILIPLUS_PLAYER_DIAGNOSTICS')) {
+      _performanceDiagnostics = PlaybackPerformanceDiagnostics(
+        readProperty: player.getProperty,
+        isCurrent: active,
+        isActive: () => player.state.playing || player.state.buffering,
+        requestedDecoder: player.getProperty('hwdec'),
+      )..start();
+    }
     assert(_subscriptions == null);
     final stream = player.stream;
     var recoveryReported = false;
     _subscriptions = [
+      if (_sdrTextureExperiment case final experiment?)
+        stream.videoParams.listen((params) {
+          if (active()) experiment.update(params);
+        }),
       /// playing
       stream.playing.listen((bool playing) {
         if (!publish()) return;
@@ -5070,6 +5162,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 移除事件监听
   void _removeListeners() {
+    _bufferSpeedUpdate.cancel();
     _networkRetry?.cancel();
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
@@ -5096,11 +5189,38 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       await _videoPlayerController?.seek(position);
       if (session != _session) return;
       _updateIOSPip(position);
+      _iosMount?.recheckAfterSeek();
     } catch (e) {
       if (kDebugMode) debugPrint('seek failed');
     } finally {
       if (seekGeneration == _seekGeneration) _danmakuSeekSession = null;
     }
+  }
+
+  static const _adaptiveBuffer = bool.fromEnvironment(
+    'PILIPLUS_IOS_ADAPTIVE_BUFFER',
+  );
+  final _bufferSpeedUpdate = VodBufferSpeedUpdate();
+
+  Map<String, String> _vodOptions(
+    DataSource source,
+    double speed, {
+    required Map<String, String> baseline,
+  }) {
+    if (!_adaptiveBuffer || !Platform.isIOS || onlyPlayAudio.value ||
+        source is! NetworkSource) {
+      return baseline;
+    }
+    return vodBufferOptions(
+      baseline: baseline,
+      enabled: _adaptiveBuffer,
+      hasManualSettings:
+          GStorage.setting.containsKey(SettingBoxKey.bufferSize) ||
+          GStorage.setting.containsKey(SettingBoxKey.bufferSec),
+      videoBitrate: source.dash?.video.bandwidth,
+      audioBitrate: source.dash?.audio.bandwidth,
+      playbackSpeed: speed,
+    );
   }
 
   /// 设置倍速
@@ -5118,6 +5238,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     if (session != _session || _playerCount == 0) return;
     if (!isLive) _playbackSpeed.value = speed;
+    if (_videoPlayerController case final player?
+        when _adaptiveBuffer && Platform.isIOS && !isLive && _system == null) {
+      _bufferSpeedUpdate.schedule(
+        temporary: longPressStatus.value,
+        current: () => session == _session && _playerCount > 0 &&
+            identical(player, _videoPlayerController) &&
+            !longPressStatus.value && playbackSpeed == speed,
+        options: () => _vodOptions(dataSource, speed, baseline: const {}),
+        write: player.setProperty,
+      );
+    }
     _updatePlaybackState();
     if (danmakuController != null) {
       try {
@@ -5689,6 +5820,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     _playerCount = 0;
+    _sdrTextureExperiment?.dispose();
+    _sdrTextureExperiment = null;
+    _performanceDiagnostics?.dispose();
+    _performanceDiagnostics = null;
     iosDisplay?.dispose();
     ++_session;
     _completionReported = false;

@@ -5,6 +5,7 @@ import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
 import 'package:PiliPlus/pages/danmaku/bucket_cursor.dart';
 import 'package:PiliPlus/pages/danmaku/controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
+import 'package:PiliPlus/pages/danmaku/playback_activity.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
@@ -38,12 +39,15 @@ class PlDanmaku extends StatefulWidget {
   bool get notFullscreen => !isFullScreen || isPipMode;
 }
 
-class _PlDanmakuState extends State<PlDanmaku> {
+class _PlDanmakuState extends State<PlDanmaku> with WidgetsBindingObserver {
   PlPlayerController get playerController => widget.playerController;
 
   late final PlDanmakuController _plDanmakuController;
   DanmakuController<DanmakuExtra>? _controller;
   StreamSubscription<bool>? _bufferingSubscription;
+  final _activitySubscriptions = <StreamSubscription>[];
+  DanmakuPlaybackActivity? _activity;
+  bool _foreground = true;
   final _bucketCursor = DanmakuBucketCursor();
   int _lastPlaybackSession = -1;
   int _lastSeekGeneration = -1;
@@ -51,6 +55,9 @@ class _PlDanmakuState extends State<PlDanmaku> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _foreground = WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     _plDanmakuController = PlDanmakuController(
       widget.cid,
       playerController,
@@ -72,22 +79,45 @@ class _PlDanmakuState extends State<PlDanmaku> {
     _bufferingSubscription = playerController.isBuffering.listen(
       _onBufferingChanged,
     );
+    _activitySubscriptions.addAll([
+      playerController.enableShowDanmaku.listen((_) => _syncActivity()),
+      playerController.danmakuPageVisible.listen((_) => _syncActivity()),
+      playerController.danmakuOpacity.listen((_) => _syncActivity()),
+    ]);
   }
 
   void _onBufferingChanged(bool buffering) {
-    if (buffering) _bucketCursor.suspend();
-    final controller = _controller;
-    if (controller == null) return;
-    if (buffering || !playerController.playerStatus.isPlaying) {
-      controller.pause();
-    } else {
-      controller.resume();
-    }
+    _syncActivity(buffering: buffering);
+  }
+
+  bool get _layerVisible =>
+      playerController.enableShowDanmaku.value &&
+      (_foreground || widget.isPipMode) &&
+      !playerController.isVerificationSession &&
+      playerController.danmakuOpacity.value > 0 &&
+      (playerController.showDanmaku || widget.isPipMode);
+
+  void _syncActivity({PlayerStatus? status, bool? buffering}) {
+    _activity?.update(
+      visible: _layerVisible,
+      playing: (status ?? playerController.playerStatus).isPlaying,
+      buffering: buffering ?? playerController.isBuffering.value,
+      seeking: playerController.isDanmakuSeekInProgress,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground == foreground) return;
+    setState(() => _foreground = foreground);
+    _syncActivity();
   }
 
   @override
   void didUpdateWidget(PlDanmaku oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncActivity();
     if (oldWidget.notFullscreen != widget.notFullscreen &&
         !DanmakuOptions.sameFontScale) {
       _controller?.updateOption(
@@ -101,25 +131,13 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   // 播放器状态监听
   void playerListener(PlayerStatus status) {
-    if (!status.isPlaying) _bucketCursor.suspend();
-    if (_controller case final controller?) {
-      if (status.isPlaying && !playerController.isBuffering.value) {
-        controller.resume();
-      } else {
-        controller.pause();
-      }
-    }
+    _syncActivity(status: status);
   }
 
   @pragma('vm:notify-debugger-on-exception')
   void videoPositionListen(Duration position) {
-    if (_controller == null ||
-        playerController.isVerificationSession ||
-        !playerController.enableShowDanmaku.value ||
-        (!playerController.showDanmaku && !widget.isPipMode) ||
-        !playerController.playerStatus.isPlaying ||
-        playerController.isBuffering.value ||
-        playerController.isDanmakuSeekInProgress) {
+    _syncActivity();
+    if (_controller == null || _activity?.running != true) {
       _bucketCursor.suspend();
       return;
     }
@@ -184,6 +202,12 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    for (final subscription in _activitySubscriptions) {
+      subscription.cancel();
+    }
+    _activitySubscriptions.clear();
+    _activity = null;
     _bufferingSubscription?.cancel();
     _bufferingSubscription = null;
     playerController
@@ -202,13 +226,20 @@ class _PlDanmakuState extends State<PlDanmaku> {
     );
     return Obx(
       () => AnimatedOpacity(
-        opacity: playerController.enableShowDanmaku.value
+        opacity: _layerVisible
             ? playerController.danmakuOpacity.value
             : 0,
         duration: const Duration(milliseconds: 100),
         child: DanmakuScreen<DanmakuExtra>(
           createdController: (e) {
             playerController.danmakuController = _controller = e;
+            _activity = DanmakuPlaybackActivity(
+              pause: e.pause,
+              resume: e.resume,
+              clear: e.clear,
+              suspendCursor: _bucketCursor.suspend,
+            );
+            _syncActivity();
           },
           option: option,
           size: widget.size,

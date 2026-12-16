@@ -1,5 +1,7 @@
 # iOS 播放器性能实施与验收清单
 
+当前 V2 实现、编译参数和待验收项目见 [iOS 播放性能实验](ios-playback-performance-v2.md)。下方是此前版本的记录，模拟器结果仅适用于原测试环境。
+
 基线提交为 `c84b1f74b`。本轮完成了弹幕调度和 DASH 分片读取优化，并在低并发 macOS VM 上运行回归测试及 iOS Simulator 冒烟。冒烟宿主已修复沙盒 Documents 路径，并加入 20 秒循环播放的 CPU/RSS 采样。项目源码的原生 iOS 编译仍受 VM SDK API 缺失影响，CI 与 iPhone 验证待后续执行。
 
 ## 本地结果

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:PiliPlus/models/common/video/video_decode_type.dart';
+import 'package:PiliPlus/models_new/download/offline_media_probe.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 
 /// What the system player may open. P8 only has [LocalSystemInput]; P9 adds
@@ -27,9 +30,26 @@ sealed class SystemPlaybackInput {
 /// A single, already compatible local container file chosen by the user for
 /// verification. Cached DASH tracks must never be passed here.
 final class LocalSystemInput extends SystemPlaybackInput {
-  LocalSystemInput._(this._path);
+  LocalSystemInput._(this._path, {this.sdrFormat});
 
   String? _path;
+  final VideoDecodeFormatType? sdrFormat;
+
+  /// Probe the actual MP4 already used by mpv. Missing colour metadata is
+  /// insufficient to classify the input, even if no DV record was found.
+  static Future<LocalSystemInput?> trySdrComparison(String path) async {
+    if (!path.toLowerCase().endsWith('.mp4')) return null;
+    final meta = await readLocalTrack(File(path));
+    if (meta == null ||
+        (meta.format != VideoDecodeFormatType.AVC &&
+            meta.format != VideoDecodeFormatType.HEVC) ||
+        HdrTransferFunction.fromCode(meta.transfer) != HdrTransferFunction.sdr ||
+        meta.dvProfile != null ||
+        meta.rpuPresentFlag != null) {
+      return null;
+    }
+    return LocalSystemInput._(path, sdrFormat: meta.format);
+  }
 
   /// Returns null unless [path] is an existing single `.mp4`/`.mov` file.
   static LocalSystemInput? tryCreate(String path) {
@@ -47,7 +67,7 @@ final class LocalSystemInput extends SystemPlaybackInput {
   }
 
   @override
-  String get label => '本地单文件';
+  String get label => sdrFormat == null ? '本地单文件' : '本地 SDR 单文件对照';
 
   @override
   bool get isLocalVerification => true;

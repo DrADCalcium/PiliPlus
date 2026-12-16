@@ -1,4 +1,6 @@
 import 'dart:async';
+
+import 'package:PiliPlus/plugin/pl_player/output/ios_edr_experiment.dart';
 import 'dart:convert';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
@@ -940,6 +942,7 @@ final class IosHdrSurface {
               ['linear-downscaling', 'yes'],
               ['sigmoid-upscaling', 'yes'],
               ['hdr-compute-peak', 'auto'],
+              ...iosEdrExperimentOptions(iosEdrExperimentName),
             ],
           })
           .timeout(_timeout);
@@ -1027,7 +1030,7 @@ final class IosHdrSurface {
     }
   }
 
-  Future<IosLayerEvidence?> inspect() async {
+  Future<IosLayerEvidence?> inspect({bool reportError = true}) async {
     if (_cancelled || _handle == null) return null;
     final peak = _mapping.metadataPeak(_player.getProperty);
     try {
@@ -1040,7 +1043,7 @@ final class IosHdrSurface {
       if (_cancelled) return null;
       return IosLayerEvidence.fromMap(raw);
     } on Exception catch (error) {
-      if (!_cancelled && !_evidenceErrorReported) {
+      if (reportError && !_cancelled && !_evidenceErrorReported) {
         _evidenceErrorReported = true;
         onError(error);
       }
