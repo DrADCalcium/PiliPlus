@@ -87,7 +87,7 @@ headroom 1.20/8.00，AVPlayer HDR 支持
 
 **依赖维护。** 使用[本地 iOS 覆盖包](../packages/media_kit_libs_ios_video/README.md)，保留包名和 `Frameworks/.symlinks/mpv/{ios,ios-simulator}` 结构，确保视频插件和事件循环链接同一份 Mpv。版本为 `v0.7.3-mydia.5`，升级时同步修改[下载脚本](../packages/media_kit_libs_ios_video/ios/prepare_frameworks.rb)中的版本与 SHA-256，复查补丁、许可证、P010 和图层行为。
 
-在仓库根目录、Flutter 依赖已解析的环境下运行以下回归。macOS 构建的补丁、发布参数和模拟器环境以 [iOS 工作流](../.github/workflows/ios.yml) 为准。
+在仓库根目录、Flutter 依赖已解析的环境下手动运行以下回归。[iOS 工作流](../.github/workflows/ios.yml) 只负责发行构建、产物检查和打包上传。模拟器冒烟测试在本地 macOS 上单独运行。
 
 ```sh
 flutter test --no-pub test/plugin/pl_player test/pages/video/ios_video_mask_test.dart

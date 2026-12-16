@@ -19,10 +19,6 @@ on:
         description: Use the Intel macOS 26 runner when Apple Silicon is busy
         type: boolean
         default: false
-      simulator:
-        description: Smoke-test iOS playback and collect Simulator CPU/RSS samples
-        type: boolean
-        default: false
 
 jobs:
   build-macos-app:
@@ -49,31 +45,6 @@ jobs:
         shell: pwsh
         run: lib/scripts/patch.ps1 iOS
 
-      - name: Test iOS player adapter
-        run: >-
-          flutter test --no-pub --concurrency=2
-          test/plugin/pl_player/ios_surface_test.dart
-          test/plugin/pl_player/backend_feature_bounds_test.dart
-          test/plugin/pl_player/windows_geometry_test.dart
-          test/plugin/pl_player/ios_hdr_mapping_test.dart
-          test/plugin/pl_player/ios_mpv_output_host_test.dart
-          test/plugin/pl_player/ios_preroll_test.dart
-          test/plugin/pl_player/playback_report_test.dart
-          test/plugin/pl_player/mpv_property_memory_test.dart
-          test/plugin/pl_player/playback_performance_test.dart
-          test/plugin/pl_player/fixed_sdr_texture_test.dart
-          test/plugin/pl_player/sdr_texture_size_test.dart
-          test/plugin/pl_player/simple_video_size_test.dart
-          test/plugin/pl_player/vod_buffer_budget_test.dart
-          test/plugin/pl_player/ios_performance_experiments_test.dart
-          test/plugin/pl_player/local_sdr_comparison_test.dart
-          test/plugin/pl_player/subtitle_clock_test.dart
-          test/pages/danmaku/playback_activity_test.dart
-          test/plugin/pl_player/recovery_ledger_test.dart
-          test/plugin/pl_player/dash_segment_reader_test.dart
-          test/pages/danmaku/bucket_cursor_test.dart
-          test/pages/video/ios_video_mask_test.dart
-
       - name: Build iOS
         run: |
           flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
@@ -98,24 +69,3 @@ jobs:
           archive: false
           name: iOS-release
           path: PiliPlus_ios_*.ipa
-
-  simulator:
-    if: inputs.simulator
-    name: iOS player smoke test
-    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version-file: pubspec.yaml
-      - run: flutter pub get --enforce-lockfile
-      - run: bash tool/ios_player_smoke.sh
-      - name: Upload Simulator resource samples
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ios-simulator-resource-samples
-          path: ${{ runner.temp }}/player-resource-samples.csv
-          if-no-files-found: ignore

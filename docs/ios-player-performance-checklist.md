@@ -23,9 +23,9 @@ VM 自带 iOS 26.5 SDK 不含当前源码使用的 `CAMetalDrawable.presentedTim
 
 ## CI 和 macOS
 
-- [x] 在 macOS 临时副本运行 Dart 回归。iOS CI 固定列表已添加弹幕游标与 DASH 分片读取测试，采用并发数 2 控制内存。合并后仍需由 CI 执行。
+- [x] 在 macOS 临时副本运行 Dart 回归。播放器回归和模拟器冒烟测试现由开发者按需在本地运行。
 - [ ] 在包含补丁的分支上运行 iOS 工作流发行构建并检查 arm64、插件注册和框架链接。VM 本地 SDK 缺少源码使用的 Metal 呈现 API，需由兼容的 macOS/Xcode CI 环境验收。[iOS 工作流](../.github/workflows/ios.yml) · [产物检查](../tool/check_ios_player.sh)
-- [x] 临时宿主 Simulator 冒烟返回 `PASS`，覆盖 SDR、纯音频和独立播放器，并产出 20 秒播放窗口的 CPU/RSS 样本。CI 会保留 CSV 产物。HDR 显示、系统分轨播放与功耗仍需真机验收。[模拟器脚本](../tool/ios_player_smoke.sh)
+- [x] 临时宿主 Simulator 冒烟返回 `PASS`，覆盖 SDR、纯音频和独立播放器，并产出 20 秒播放窗口的 CPU/RSS 样本。CSV 由本地模拟器脚本生成。HDR 显示、系统分轨播放与功耗仍需真机验收。[模拟器脚本](../tool/ios_player_smoke.sh)
 
 ## iPhone 功能回归
 
