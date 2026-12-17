@@ -54,6 +54,7 @@ import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/screenshot_layout.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -67,6 +68,7 @@ import 'package:PiliPlus/utils/extension/box_ext.dart';
 import 'package:PiliPlus/utils/extension/native_geometry_ext.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
+import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
 import 'package:PiliPlus/utils/ios/pip_helper.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -97,8 +99,10 @@ import 'package:window_manager/window_manager.dart';
 
 typedef PlayCallback = Future<void>? Function();
 typedef PlayOwner = ({String tag, Type? type});
-typedef IosPipRestoreConfirm =
-    Future<bool> Function(SystemPlayerSession system, int requestId);
+typedef IosPipRestoreConfirm = Future<bool> Function(
+  SystemPlayerSession system,
+  int requestId,
+);
 typedef IosPipEnterFromEdr = Future<bool> Function({required bool autoEnter});
 
 class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
@@ -120,8 +124,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   int get progress =>
       isSeeking.value && hoverDx == null ? seekPosition.value : position.value;
 
-  int get positionInMilliseconds =>
-      currentPosition.inMilliseconds;
+  int get positionInMilliseconds => currentPosition.inMilliseconds;
 
   final RxInt buffered = RxInt(0);
 
@@ -305,6 +308,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (window == null) return;
 
     isDesktopPip = false;
+    isFullScreen.value = false;
     if (showWindowTitleBar) window.titleBarStyle = .normal;
     window
       ..minimumSize = DeviceUtils.desktopMinSize
@@ -320,6 +324,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (isFullScreen.value) return;
 
     isDesktopPip = true;
+    isFullScreen.value = true;
 
     _lastWindowBounds = window.bounds;
 
@@ -513,9 +518,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final accepted = await system.startPip();
     if (!identical(system, _system) || system.released) return false;
     if (!accepted) {
-      if (!autoEnter &&
-          visible &&
-          system.state.lastPipErrorMessage == null) {
+      if (!autoEnter && visible && system.state.lastPipErrorMessage == null) {
         SmartDialog.showToast('画中画暂不可用');
       }
       return false;
@@ -658,7 +661,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ),
     );
     _iosAudioSubscriptions.add(
-      monitor.routeChanges.listen(_onIosAudioRouteChange, onError: (Object _) {}),
+      monitor.routeChanges.listen(
+        _onIosAudioRouteChange,
+        onError: (Object _) {},
+      ),
     );
     unawaited(monitor.start());
   }
@@ -834,9 +840,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _tryStartIosAutoPip() {
     if (!Platform.isIOS || _playerCount == 0 || !hasEngine) return;
     if (_isIosEdrPrerolling) return;
-    if (!_isAutoEnterPip ||
-        _iosAutoPipTriggered ||
-        _iosAutoPipAttempting) {
+    if (!_isAutoEnterPip || _iosAutoPipTriggered || _iosAutoPipAttempting) {
       return;
     }
     if (_iosAudioInterrupted) return;
@@ -861,13 +865,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _clearIosAutoPipAttempt(requestId: requestId);
           return;
         }
-        final holding =
-            system.state.pipActive || system.state.pipRequested;
+        final holding = system.state.pipActive || system.state.pipRequested;
         _clearIosAutoPipAttempt(requestId: requestId);
         if (!accepted || !holding) {
-          if (!visible &&
-              !isIosPipHolding &&
-              !continuePlayInBackground.value) {
+          if (!visible && !isIosPipHolding && !continuePlayInBackground.value) {
             await _pauseForIosBackgroundIfNeeded();
           }
         }
@@ -1335,7 +1336,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       Duration.zero;
   bool get enginePlaying =>
       !_isIosEdrPrerolling &&
-      (_system?.state.playing ?? _videoPlayerController?.state.playing ?? false);
+      (_system?.state.playing ??
+          _videoPlayerController?.state.playing ??
+          false);
   bool get hasEngine => _system != null || _videoPlayerController != null;
 
   /// 当前播放会话编号；切集、重新打开或关闭都会递增。
@@ -1539,8 +1542,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               ? '播放地址已过期或无效'
               : '上游分片请求失败',
         DashFailureKind.resource => '分轨资源读取失败',
-        DashFailureKind.limit =>
-          statusCode == 503 ? '本地分轨服务繁忙' : '分轨读取超出限制',
+        DashFailureKind.limit => statusCode == 503 ? '本地分轨服务繁忙' : '分轨读取超出限制',
         DashFailureKind.localServer => '本地分轨服务异常',
         DashFailureKind.closed => '分轨传输已关闭',
         DashFailureKind.cancelled => '会话已取消',
@@ -1590,10 +1592,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   String _safeMpvLogLevel(String level) =>
-      const {'fatal', 'error', 'warn', 'warning', 'info', 'verbose', 'debug', 'trace'}
-              .contains(level)
-          ? level
-          : 'other';
+      const {
+        'fatal',
+        'error',
+        'warn',
+        'warning',
+        'info',
+        'verbose',
+        'debug',
+        'trace',
+      }.contains(level)
+      ? level
+      : 'other';
 
   void _appendReportDecisionLines(Iterable<String> lines) {
     for (final raw in lines) {
@@ -1843,8 +1853,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         addressPhase: context.activeAddressPhase,
         backend: _reportAttemptedBackend ?? context.activeBackend,
         outputKind: _reportOutputKind ?? context.activeOutputKind,
-        candidateLabel:
-            _reportCandidateLabel ?? context.activeCandidateLabel,
+        candidateLabel: _reportCandidateLabel ?? context.activeCandidateLabel,
         detail: detail.isEmpty ? null : detail,
       ),
     );
@@ -2029,13 +2038,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  Future<({
-    DashSystemPrepareResult? result,
-    String? error,
-    bool cancelled,
-    DashFailureKind? failureKind,
-    int? failureStatusCode,
-  })>
+  Future<
+    ({
+      DashSystemPrepareResult? result,
+      String? error,
+      bool cancelled,
+      DashFailureKind? failureKind,
+      int? failureStatusCode,
+    })
+  >
   _prepareNormalSystemInput(
     NetworkSource source,
     TrackSelection selection,
@@ -2229,9 +2240,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           observation?.safe == true &&
           failure == null &&
           mount.stage == OutputStage.firstFrame;
-      final confirmed = safe
-          ? observation!.confirmed
-          : ConfirmedOutput.unknown;
+      final confirmed = safe ? observation!.confirmed : ConfirmedOutput.unknown;
       final hdrConfirmed = switch (confirmed) {
         ConfirmedOutput.pqBt2020 ||
         ConfirmedOutput.hlg ||
@@ -2255,10 +2264,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             observation?.sourcePrimaries ?? prop('video-params/primaries'),
         sourceGamma: observation?.sourceGamma ?? prop('video-params/gamma'),
         filterPrimaries:
-            observation?.filterPrimaries ??
-            prop('video-out-params/primaries'),
-        filterGamma:
-            observation?.filterGamma ?? prop('video-out-params/gamma'),
+            observation?.filterPrimaries ?? prop('video-out-params/primaries'),
+        filterGamma: observation?.filterGamma ?? prop('video-out-params/gamma'),
         targetPrimaries:
             observation?.targetPrimaries ??
             prop('video-target-params/primaries'),
@@ -2666,8 +2673,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final system = bound ? _system : null;
     final controller = bound ? _videoController : null;
     final windowsOutput = controller is WindowsOutput ? controller : null;
-    final activeMode =
-        windowsOutput?.mode ?? (bound ? _activeDolbyMode : null);
+    final activeMode = windowsOutput?.mode ?? (bound ? _activeDolbyMode : null);
     final plannedMode = _reportPlannedDolbyMode ?? activeMode;
     final effectiveMode = activeMode ?? plannedMode;
     final meta = selection?.metadata;
@@ -2716,9 +2722,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     } else if (source is FileSource) {
       container = source.isMp4 ? 'MP4 本地缓存' : '分轨缓存';
     } else if (source is NetworkSource) {
-      container = source.dash != null
-          ? 'DASH fMP4'
-          : (isLive ? '直播流' : '网络流');
+      container = source.dash != null ? 'DASH fMP4' : (isLive ? '直播流' : '网络流');
     }
     final sourceEvidence = video != null
         ? (meta != null ? '轨道元数据/初始化段' : '编码声明（未读取完整初始化段）')
@@ -2742,8 +2746,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     String colorProcessing;
     if (plannedMode != null) {
       if (activeMode != null && activeMode != plannedMode) {
-        colorProcessing =
-            '${activeMode.label}（由 ${plannedMode.label} 切换兼容处理）';
+        colorProcessing = '${activeMode.label}（由 ${plannedMode.label} 切换兼容处理）';
       } else if (activeMode != null) {
         colorProcessing = activeMode.label;
       } else {
@@ -2860,8 +2863,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             audioOnly: onlyPlayAudio.value,
             hdrActive: backend == PlaybackBackend.iosMpvEdr
                 ? !(boundOutput != null &&
-                    boundOutput.safeOutput &&
-                    boundOutput.confirmed == ConfirmedOutput.sdr)
+                      boundOutput.safeOutput &&
+                      boundOutput.confirmed == ConfirmedOutput.sdr)
                 : (boundOutput?.hdrConfirmed == true),
             audioNormalizationEnabled:
                 Platform.isAndroid && enableAudioNormalization,
@@ -2873,9 +2876,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       verification: verification,
     );
     final pipActive =
-        isPipMode ||
-        isIosPipActive ||
-        system?.state.pipActive == true;
+        isPipMode || isIosPipActive || system?.state.pipActive == true;
     final pipHolding = isIosPipHolding;
     final pipSummary = _reportPipSummary(backend, verification: verification);
 
@@ -2958,15 +2959,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final notes = <String>[
       '仅按已取得证据记录，没有数据的字段标为未确认',
       if (verification) '受控验证结果不代表已验证，不写入正式能力',
-      if (backend == PlaybackBackend.avPlayerFormal)
-        '系统播放就绪不代表原生杜比视界生效',
+      if (backend == PlaybackBackend.avPlayerFormal) '系统播放就绪不代表原生杜比视界生效',
       if (dolbyVisionReport == true) 'DV 配置声明不等于逐帧动态元数据已应用',
-      if (plannedMode != null && activeMode != null && activeMode != plannedMode)
+      if (plannedMode != null &&
+          activeMode != null &&
+          activeMode != plannedMode)
         '当前输出已从 ${plannedMode.label} 切换为 ${activeMode.label}',
       if (source is FileSource) '本地播放不包含任何地址或路径',
       if (onlyPlayAudio.value) '纯音频模式不创建视频图层',
-      if (openDurationMs != null)
-        '打开耗时使用单调时钟，在打开成功或失败时冻结，不包含播放时长',
+      if (openDurationMs != null) '打开耗时使用单调时钟，在打开成功或失败时冻结，不包含播放时长',
       if (failedAttempts.isNotEmpty) '失败尝试仅包含枚举、受限脱敏文本和尝试编号',
     ];
 
@@ -3302,9 +3303,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     outputEpoch.value++;
     await system.open(start: start);
     if (!active()) throw StateError('打开已取消');
-    if (Platform.isIOS &&
-        !verification &&
-        !system.input.isLocalVerification) {
+    if (Platform.isIOS && !verification && !system.input.isLocalVerification) {
       unawaited(system.queryPipState());
     }
     await system.setVolume(
@@ -3405,7 +3404,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _stopWakeLockTimer();
           _updatePlaybackState();
           WakelockPlus.enable();
-          if (Platform.isIOS && !_systemVerificationSession &&
+          if (Platform.isIOS &&
+              !_systemVerificationSession &&
               !system.input.isLocalVerification) {
             if (_isAutoEnterPip && _isCurrVideoPage) {
               _iosSystemAutoPipArmed = true;
@@ -3636,9 +3636,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     } else if (enginePlaying || playerStatus.isPlaying) {
       await pause();
     }
-    if (session != _session ||
-        !identical(system, _system) ||
-        system.released) {
+    if (session != _session || !identical(system, _system) || system.released) {
       return;
     }
     if (_isAutoEnterPip &&
@@ -3707,7 +3705,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   String? get _systemReport {
     final system = _system;
     if (system == null) return null;
-    String flag(Object? v) => v == true ? '是' : v == false ? '否' : '未知';
+    String flag(Object? v) => v == true
+        ? '是'
+        : v == false
+        ? '否'
+        : '未知';
     final e = _systemEvidence;
     final codecs = e['codecs'] is List ? (e['codecs'] as List).join('/') : '未知';
     final mode = !_systemVerificationSession
@@ -4058,8 +4060,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         _outputFailure = '没有可用的视频输出';
         final emptyReason =
             selection != null &&
-                (selection.dolbyMode != null ||
-                    selection.requiresHdrOutput)
+                (selection.dolbyMode != null || selection.requiresHdrOutput)
             ? PlaybackFallbackReason.profileUnsupported
             : PlaybackFallbackReason.sourceUnavailable;
         _recordPlaybackFailure(
@@ -4382,9 +4383,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (native && _iosMount != null) {
         final observed = _iosMount!.observation.failure;
         _outputFailure =
-            observed != null &&
-                observed != '尚未确认输出' &&
-                observed != '原生视频图层未绑定'
+            observed != null && observed != '尚未确认输出' && observed != '原生视频图层未绑定'
             ? observed
             : err is StateError
             ? err.message
@@ -4508,8 +4507,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     } else {
       if (type != SuperResolutionType.disable && !bounds.supportsAnime4K) {
         SmartDialog.showToast(
-          bounds.anime4kUnavailableReason ??
-              '当前输出不支持超分辨率着色器，设置已保留',
+          bounds.anime4kUnavailableReason ?? '当前输出不支持超分辨率着色器，设置已保留',
         );
         return;
       }
@@ -4573,15 +4571,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final bounds = backendBounds;
     final desired = superResolutionType.value;
     if (!active()) return;
-    if (bounds.suspendsAnime4KForHdr && desired != SuperResolutionType.disable) {
+    if (bounds.suspendsAnime4KForHdr &&
+        desired != SuperResolutionType.disable) {
       final newlySuspended = !_anime4kSuspendedForHdr;
       _anime4kSuspendedForHdr = true;
       await _applyShader(player, SuperResolutionType.disable);
       if (!active()) return;
       if (newlySuspended && notify) {
         SmartDialog.showToast(
-          bounds.anime4kUnavailableReason ??
-              '当前 HDR 输出暂未验证超分辨率着色器，已自动暂挂',
+          bounds.anime4kUnavailableReason ?? '当前 HDR 输出暂未验证超分辨率着色器，已自动暂挂',
         );
       }
       return;
@@ -5473,7 +5471,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   double screenRatio = 0.0;
   bool isManualFS = true;
   late final FullScreenMode mode = Pref.fullScreenMode;
-  late final horizontalScreen = Pref.horizontalScreen;
+  late final horizontalScreen = GlobalData().horizontalScreen;
   late final removeSafeArea = Pref.removeSafeArea;
 
   Future<void>? changeOrientation({
@@ -5899,28 +5897,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             },
             child: GestureDetector(
               onTap: save,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: min(MediaQuery.widthOf(context) / 3, 350),
-                    ),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border.all(
-                          width: 5,
-                          color: ColorScheme.of(context).surface,
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(5),
-                        child: RawImage(image: image),
-                      ),
-                    ),
-                  ),
-                ),
+              child: ScreenshotLayout(
+                color: ColorScheme.of(context).onInverseSurface,
+                child: RawImage(image: image),
               ),
             ),
           );

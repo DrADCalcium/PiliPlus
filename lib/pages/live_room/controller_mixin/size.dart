@@ -14,12 +14,12 @@ mixin _LiveSizeMixin on GetxController, _LiveDataMixin {
     final changed = width != _lastVideoWidth || height != _lastVideoHeight;
     _lastVideoWidth = width;
     _lastVideoHeight = height;
-    final isVertical = height > width;
-    if (isPortrait.value != isVertical) {
-      isPortrait.value = isVertical;
+    final vertical = height > width;
+    if (isVertical.value != vertical) {
+      isVertical.value = vertical;
     }
-    if (plPlayerController.isVertical != isVertical) {
-      plPlayerController.isVertical = isVertical;
+    if (plPlayerController.isVertical != vertical) {
+      plPlayerController.isVertical = vertical;
     }
     if (changed) {
       plPlayerController

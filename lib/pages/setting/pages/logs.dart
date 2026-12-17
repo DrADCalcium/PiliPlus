@@ -8,6 +8,8 @@ import 'package:PiliPlus/common/widgets/loading_widget/loading_widget.dart';
 import 'package:PiliPlus/common/widgets/selection_text.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
+import 'package:PiliPlus/common/widgets/view_safe_area.dart';
+import 'package:PiliPlus/common/widgets/view_sliver_safe_area.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -43,7 +45,11 @@ const _safeApplicationKeys = <String>[
   'buildNumber',
   'packageName',
 ];
-const _safeCustomKeys = <String>['Commit Hash', 'Build Time', 'MPV Api Version'];
+const _safeCustomKeys = <String>[
+  'Commit Hash',
+  'Build Time',
+  'MPV Api Version',
+];
 
 List<String> _whitelistedEntries(Map<String, dynamic> map, List<String> keys) {
   final lines = <String>[];
@@ -254,7 +260,6 @@ class _LogsPageState extends State<LogsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final padding = MediaQuery.viewPaddingOf(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('日志'),
@@ -310,14 +315,13 @@ class _LogsPageState extends State<LogsPage> {
           const SizedBox(width: 6),
         ],
       ),
-      body: logsContent.isNotEmpty ||
+      body:
+          logsContent.isNotEmpty ||
               _deviceInfo != null ||
               LoggerUtils.playbackFailures.isNotEmpty
-          ? Padding(
-              padding: EdgeInsets.only(
-                left: padding.left + 12,
-                right: padding.right + 12,
-              ),
+          ? ViewSafeArea.horizontal(
+              minLeft: 12,
+              minRight: 12,
               child: CustomScrollView(
                 slivers: [
                   if (LoggerUtils.playbackFailures.isNotEmpty)
@@ -340,15 +344,13 @@ class _LogsPageState extends State<LogsPage> {
                         child: _InfoCard(info: _deviceInfo!),
                       ),
                     ),
-                  SliverPadding(
-                    padding: EdgeInsets.only(bottom: padding.bottom + 100),
-                    sliver: SliverList.separated(
-                      itemCount: logsContent.length,
-                      itemBuilder: (context, index) =>
-                          _ReportCard(report: logsContent[index]),
-                      separatorBuilder: (_, _) => const SizedBox(height: 12),
-                    ),
+                  SliverList.separated(
+                    itemCount: logsContent.length,
+                    itemBuilder: (context, index) =>
+                        _ReportCard(report: logsContent[index]),
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
                   ),
+                  const ViewSliverSafeArea.bottom(),
                 ],
               ),
             )

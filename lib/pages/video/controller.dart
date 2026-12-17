@@ -1,10 +1,9 @@
 import 'dart:async';
 import 'dart:convert' show utf8, jsonDecode;
 import 'dart:io' show Platform, File;
-import 'dart:math' show min;
-import 'dart:ui';
 
 import 'package:PiliPlus/common/style.dart';
+import 'package:PiliPlus/common/widgets/modal_bottom_sheet_layout.dart';
 import 'package:PiliPlus/common/widgets/pair.dart';
 import 'package:PiliPlus/common/widgets/progress_bar/segment_progress_bar.dart';
 import 'package:PiliPlus/common/widgets/scaffold/mini_scaffold.dart';
@@ -43,13 +42,13 @@ import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/search/widgets/search_text.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/video/download_panel/view.dart';
+import 'package:PiliPlus/pages/video/introduction/local/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/pgc/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/controller.dart';
 import 'package:PiliPlus/pages/video/medialist/view.dart';
 import 'package:PiliPlus/pages/video/note/view.dart';
 import 'package:PiliPlus/pages/video/post_panel/view.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
-import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/backend_feature_bounds.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
@@ -94,8 +93,7 @@ import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show Options;
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart'
     show ExtendedNestedScrollViewState;
-import 'package:flutter/foundation.dart'
-    show ValueChanged, kDebugMode, compute;
+import 'package:flutter/foundation.dart' show ValueChanged, kDebugMode, compute;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:get/get.dart';
@@ -192,11 +190,9 @@ class _IosRecoveryAttempt {
   final List<String> backupUrls;
   final int addressIndex;
 
-  bool get isSystemRoute =>
-      playback.output == VideoOutputKind.avPlayerLayer;
+  bool get isSystemRoute => playback.output == VideoOutputKind.avPlayerLayer;
 
-  bool get hasNextBackup =>
-      !isSystemRoute && addressIndex < backupUrls.length;
+  bool get hasNextBackup => !isSystemRoute && addressIndex < backupUrls.length;
 
   _IosRecoveryAttempt withAddress({
     required String videoSource,
@@ -433,6 +429,7 @@ class VideoDetailController extends GetxController
   @override
   late final isUgc = videoType == VideoType.ugc;
   VideoType? _actualVideoType;
+  late final localIntroCtr = Get.find<LocalIntroController>(tag: heroTag);
   late final ugcIntroCtr = Get.find<UgcIntroController>(tag: heroTag);
   late final pgcIntroCtr = Get.find<PgcIntroController>(tag: heroTag);
 
@@ -468,10 +465,12 @@ class VideoDetailController extends GetxController
     ..brightness.value = -1;
 
   /// 验证矩阵入口，默认空矩阵；与播放器共享同一份可注入实例。
-  VerificationMatrix get verificationMatrix => plPlayerController.verificationMatrix;
+  VerificationMatrix get verificationMatrix =>
+      plPlayerController.verificationMatrix;
   set verificationMatrix(VerificationMatrix value) {
     plPlayerController.verificationMatrix = value;
   }
+
   bool get setSystemBrightness => plPlayerController.setSystemBrightness;
   bool get removeSafeArea => plPlayerController.removeSafeArea;
   double get uiScale => plPlayerController.uiScale;
@@ -513,7 +512,13 @@ class VideoDetailController extends GetxController
     player.setProperty('video-rotate', _rotate.toString());
   }
 
-  late final headerCtrKey = GlobalKey<TimeBatteryMixin>();
+  VoidCallback? onShowSettingSheet;
+  AnimationController? _toolbarAnimCtr;
+  AnimationController get toolbarAnimCtr =>
+      _toolbarAnimCtr ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 100),
+      );
 
   Box setting = GStorage.setting;
 
@@ -542,54 +547,31 @@ class VideoDetailController extends GetxController
   ScrollController? _scrollCtr;
   ScrollController get scrollCtr => _scrollCtr ??= ScrollController();
 
-  late bool isExpanding = false;
-  late bool isCollapsing = false;
-
   late double minVideoHeight;
   late double maxVideoHeight;
   late double videoHeight;
-  late double animHeight;
+  double? tmpVideoHeight;
+  late double lastPinnedHeight = maxVideoHeight;
 
-  AnimationController? animController;
-  AnimationController get animationController =>
-      animController ??= (AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 200),
-      )..addListener(_animListener));
+  void onSetVideoConstraints(
+    double videoHeight,
+    double minVideoHeight,
+    double maxVideoHeight,
+  ) {
+    this.videoHeight = videoHeight;
+    this.minVideoHeight = minVideoHeight;
+    this.maxVideoHeight = maxVideoHeight;
+  }
 
   void refreshPage() {
     scrollKey.currentState?.refresh();
   }
 
-  void _animListener() {
-    if (animationController.isForwardOrCompleted) {
-      _calcAnimHeight();
-      refreshPage();
-    }
-  }
-
-  void _calcAnimHeight() {
-    if (isExpanding) {
-      animHeight = clampDouble(
-        videoHeight * animationController.value,
-        kToolbarHeight,
-        videoHeight,
-      );
-    } else if (isCollapsing) {
-      animHeight = clampDouble(
-        maxVideoHeight -
-            (maxVideoHeight - minVideoHeight) * animationController.value,
-        minVideoHeight,
-        maxVideoHeight,
-      );
-    }
-  }
-
-  void animToTop() {
+  void animToTop([_]) {
     scrollKey.currentState?.animToTop();
   }
 
-  bool _needAnimOnDimensionChanged(bool isVertical) {
+  bool _needRefreshOnDimensionChanged(bool isVertical) {
     if (isFullScreen) {
       if (PlatformUtils.isMobile) {
         plPlayerController.changeOrientation(isVertical: isVertical);
@@ -621,64 +603,58 @@ class VideoDetailController extends GetxController
           return;
         }
       }
-      final isVertical = height > width;
+      final newIsVertical = height > width;
       if (_scrollCtr?.hasClients != true) {
-        videoHeight = isVertical ? maxVideoHeight : minVideoHeight;
-        if (this.isVertical.value != isVertical) {
-          this.isVertical.value = isVertical;
-          _needAnimOnDimensionChanged(isVertical);
+        videoHeight = newIsVertical ? maxVideoHeight : minVideoHeight;
+        if (isVertical.rawValue != newIsVertical) {
+          isVertical.value = newIsVertical;
+          _needRefreshOnDimensionChanged(newIsVertical);
         }
         return;
       }
-      if (this.isVertical.value != isVertical) {
-        this.isVertical.value = isVertical;
-        double videoHeight = isVertical ? maxVideoHeight : minVideoHeight;
-        if (this.videoHeight != videoHeight) {
-          if (videoHeight > this.videoHeight) {
+      if (isVertical.rawValue != newIsVertical) {
+        isVertical.value = newIsVertical;
+        final newVideoHeight = newIsVertical ? maxVideoHeight : minVideoHeight;
+        if (videoHeight != newVideoHeight) {
+          if (newVideoHeight > videoHeight) {
             // current minVideoHeight
-            if (_needAnimOnDimensionChanged(isVertical)) {
-              isExpanding = true;
-              animationController.forward(
-                from: (minVideoHeight - scrollCtr.offset) / maxVideoHeight,
-              );
+            videoHeight = maxVideoHeight;
+            if (_needRefreshOnDimensionChanged(newIsVertical)) {
+              tmpVideoHeight = maxVideoHeight;
+              refreshPage();
             }
-            this.videoHeight = maxVideoHeight;
           } else {
             // current maxVideoHeight
             final currentHeight = (maxVideoHeight - scrollCtr.offset)
                 .toPrecision(2);
             double minVideoHeightPrecise = minVideoHeight.toPrecision(2);
             if (currentHeight == minVideoHeightPrecise) {
-              this.videoHeight = minVideoHeight;
-              if (_needAnimOnDimensionChanged(isVertical)) {
-                isExpanding = true;
-                animationController.forward(from: 1);
+              videoHeight = minVideoHeight;
+              if (_needRefreshOnDimensionChanged(newIsVertical)) {
+                tmpVideoHeight = minVideoHeight;
+                refreshPage();
               }
             } else if (currentHeight < minVideoHeightPrecise) {
               // expand
-              if (_needAnimOnDimensionChanged(isVertical)) {
-                isExpanding = true;
-                animationController.forward(
-                  from: currentHeight / minVideoHeight,
-                );
+              videoHeight = minVideoHeight;
+              if (_needRefreshOnDimensionChanged(newIsVertical)) {
+                tmpVideoHeight = minVideoHeight;
+                refreshPage();
               }
-              this.videoHeight = minVideoHeight;
             } else {
               // collapse
-              if (_needAnimOnDimensionChanged(isVertical)) {
-                isCollapsing = true;
-                animationController.forward(
-                  from: scrollCtr.offset / (maxVideoHeight - minVideoHeight),
-                );
+              videoHeight = minVideoHeight;
+              if (_needRefreshOnDimensionChanged(newIsVertical)) {
+                tmpVideoHeight = minVideoHeight;
+                refreshPage();
               }
-              this.videoHeight = minVideoHeight;
             }
           }
         }
       } else {
-        if (scrollCtr.offset != 0) {
-          isExpanding = true;
-          animationController.forward(from: 1 - scrollCtr.offset / videoHeight);
+        if (scrollCtr.offset != 0 && autoPlay) {
+          tmpVideoHeight = maxVideoHeight;
+          refreshPage();
         }
       }
     } catch (_) {}
@@ -801,8 +777,7 @@ class VideoDetailController extends GetxController
     final storedTransfer = storedMeta?.transfer ?? stored?.colorTransfer;
     final storedCompat =
         storedMeta?.compatibilityId ?? stored?.dvCompatibilityId;
-    final storedRpu =
-        storedMeta?.rpuPresentFlag ?? stored?.dvRpuPresentFlag;
+    final storedRpu = storedMeta?.rpuPresentFlag ?? stored?.dvRpuPresentFlag;
     final storedEl = storedMeta?.elPresentFlag ?? stored?.dvElPresentFlag;
     final storedBl = storedMeta?.blPresentFlag ?? stored?.dvBlPresentFlag;
     final storedClaimsDv =
@@ -966,8 +941,7 @@ class VideoDetailController extends GetxController
                 onPressed: () {
                   close();
                   if (sameContentAndPlayback() &&
-                      plPlayerController.playbackSessionId ==
-                          stoppedSession) {
+                      plPlayerController.playbackSessionId == stoppedSession) {
                     Get.back();
                   }
                 },
@@ -1323,8 +1297,9 @@ class VideoDetailController extends GetxController
       plPlayerController.iosDisplay?.addListener(
         _onIosDisplayCapabilitiesChanged,
       );
-      _lastObservedIosCapabilityToken =
-          plPlayerController.iosCapabilities().capabilityVersion;
+      _lastObservedIosCapabilityToken = plPlayerController
+          .iosCapabilities()
+          .capabilityVersion;
       plPlayerController.setIosPipHandlers(
         owner: this,
         restore: _confirmIosPipRestore,
@@ -1494,7 +1469,7 @@ class VideoDetailController extends GetxController
   @override
   bool get blockPositionActive => !_isControlledVerification;
   @override
-  Future<void> seekTo(Duration duration) => plPlayerController.seekTo(duration);
+  Future<void> onSeek(Duration duration) => plPlayerController.seekTo(duration);
 
   @override
   Widget buildItem(Object item, Animation<double> animation) {
@@ -1984,7 +1959,9 @@ class VideoDetailController extends GetxController
     _restoreVerificationTransientState(state);
     playedTime = state.position ?? playedTime;
     defaultST = state.position ?? defaultST;
-    playerStatus = state.wasPlaying ? PlayerStatus.playing : PlayerStatus.paused;
+    playerStatus = state.wasPlaying
+        ? PlayerStatus.playing
+        : PlayerStatus.paused;
     if (plPlayerController.systemFor(videoPlayerKey) != null &&
         _isControlledVerification) {
       unawaited(plPlayerController.stopHdrOutput());
@@ -2145,7 +2122,8 @@ class VideoDetailController extends GetxController
         await monitor.refresh(force: true);
       }
       if (!boundBeforeOpen()) return false;
-      if (plPlayerController.playbackBackend == PlaybackBackend.avPlayerFormal) {
+      if (plPlayerController.playbackBackend ==
+          PlaybackBackend.avPlayerFormal) {
         final system = plPlayerController.systemFor(videoPlayerKey);
         if (system == null) return false;
         return await plPlayerController.startIosSystemPip(
@@ -2261,19 +2239,17 @@ class VideoDetailController extends GetxController
           system.released ||
           !identical(plPlayerController.systemFor(videoPlayerKey), system) ||
           system.state.pipRestoreRequestId != requestId ||
-          plPlayerController.playbackBackend != PlaybackBackend.avPlayerFormal) {
+          plPlayerController.playbackBackend !=
+              PlaybackBackend.avPlayerFormal) {
         return false;
       }
       final visible =
-          WidgetsBinding.instance.lifecycleState ==
-              AppLifecycleState.resumed &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
           plPlayerController.visible &&
           plPlayerController.isCurrentVideoPage &&
           videoPlayerKey.currentContext != null &&
           videoState.value;
-      if (visible &&
-          system.state.itemReady &&
-          system.state.layerReady) {
+      if (visible && system.state.itemReady && system.state.layerReady) {
         if (frameWaited) return true;
         try {
           await WidgetsBinding.instance.endOfFrame.timeout(
@@ -2291,6 +2267,7 @@ class VideoDetailController extends GetxController
     }
     return false;
   }
+
   // 实际活跃播放身份，切集、取消或新播放器打开后旧回调失效。
   int _playbackId = 0;
   // 实际播放意图：首帧未播放时可保留自动播放意图，暂停后不再自动播放。
@@ -2409,7 +2386,10 @@ class VideoDetailController extends GetxController
   }
 
   void _onIosDisplayCapabilitiesChanged() {
-    if (!Platform.isIOS || isClosed || isFileSource || _isControlledVerification) {
+    if (!Platform.isIOS ||
+        isClosed ||
+        isFileSource ||
+        _isControlledVerification) {
       return;
     }
     final token = plPlayerController.iosCapabilities().capabilityVersion;
@@ -2477,7 +2457,10 @@ class VideoDetailController extends GetxController
     if (current > Duration.zero) return current;
     final last = plPlayerController.recoveryPosition;
     if (last > Duration.zero) return last;
-    return ctx.position ?? playedTime ?? defaultST ?? plPlayerController.openedSeek;
+    return ctx.position ??
+        playedTime ??
+        defaultST ??
+        plPlayerController.openedSeek;
   }
 
   bool _captureIosRecoveryWasPlaying() {
@@ -2652,9 +2635,7 @@ class VideoDetailController extends GetxController
       final forceSdrByMode =
           isIosNormalOnline && rangeMode == DynamicRangeMode.forceSdr;
       final avoidHdr =
-          forceSdr ||
-          forceSdrByMode ||
-          (!manual && _hdrFallbackLatched);
+          forceSdr || forceSdrByMode || (!manual && _hdrFallbackLatched);
       final effectiveCapabilities = avoidHdr
           ? PlaybackCapabilities.texture
           : capabilities;
@@ -2760,8 +2741,7 @@ class VideoDetailController extends GetxController
               true ||
           tracks.any(
             (e) =>
-                e.id == VideoQuality.hdrVivid.code ||
-                TrackSelection.dolby(e),
+                e.id == VideoQuality.hdrVivid.code || TrackSelection.dolby(e),
           ) ||
           requested == VideoQuality.hdr.code ||
           requested == VideoQuality.dolbyVision.code ||
@@ -2830,9 +2810,7 @@ class VideoDetailController extends GetxController
     }
     if (tracks.isEmpty || (selectable && choice == null)) {
       SmartDialog.showToast(
-        selectable && manual
-            ? '所选画质不可用，已恢复原选择'
-            : '没有可安全播放的视频轨道，请选择其他画质',
+        selectable && manual ? '所选画质不可用，已恢复原选择' : '没有可安全播放的视频轨道，请选择其他画质',
       );
       if (!manual) {
         videoUrl = null;
@@ -2878,9 +2856,7 @@ class VideoDetailController extends GetxController
     ++_playbackId;
     _cancelIosRecovery(reason: '已切换视频轨道');
     _setVideoHeight();
-    final verifiedUri = choice != null
-        ? verifiedVideoUris[choice.video]
-        : null;
+    final verifiedUri = choice != null ? verifiedVideoUris[choice.video] : null;
     videoUrl = choice?.dolbyMode != null && verifiedUri != null
         ? verifiedUri.toString()
         : VideoUtils.getCdnUrl(firstVideo.playUrls);
@@ -3045,7 +3021,8 @@ class VideoDetailController extends GetxController
     final attempts = <_IosRecoveryAttempt>[];
     if (initialSelection == null) return attempts;
     final initialVideo =
-        initialVideoUrl ?? VideoUtils.getCdnUrl(initialSelection.video.playUrls);
+        initialVideoUrl ??
+        VideoUtils.getCdnUrl(initialSelection.video.playUrls);
     final initialBackups = _recoveryBackupUrls(
       initialSelection.video,
       initialVideo,
@@ -3646,9 +3623,7 @@ class VideoDetailController extends GetxController
     } catch (_) {
       return null;
     }
-    if (!_iosRecoveryRunCurrent(ctx, run) ||
-        isClosed ||
-        content != cid.value) {
+    if (!_iosRecoveryRunCurrent(ctx, run) || isClosed || content != cid.value) {
       return null;
     }
     if (result is! Success<PlayUrlModel>) return null;
@@ -3961,8 +3936,7 @@ class VideoDetailController extends GetxController
             reportCandidateLabel: _cleanIosReportText(attempt.label, max: 80),
             fallbackFailure: lastFailure?.failure,
             fallbackCategory: lastFailure?.fallbackReason,
-            fallbackStage:
-                lastFailure?.stage ?? PlaybackAttemptStage.startup,
+            fallbackStage: lastFailure?.stage ?? PlaybackAttemptStage.startup,
           )
           .then<void>(
             (_) {
@@ -4233,7 +4207,8 @@ class VideoDetailController extends GetxController
             SimpleDialogOption(
               onPressed: () => Navigator.of(dialog).pop(id),
               child: Text(
-                data.supportFormats?.firstWhereOrNull((e) => e.quality == id)
+                data.supportFormats
+                        ?.firstWhereOrNull((e) => e.quality == id)
                         ?.newDesc ??
                     '画质 $id',
               ),
@@ -4308,9 +4283,8 @@ class VideoDetailController extends GetxController
     final selection = _selectionId;
     _manualQualitySelection = selection;
     final ok = await update;
-    final current = !isClosed &&
-        selection == _selectionId &&
-        content == cid.value;
+    final current =
+        !isClosed && selection == _selectionId && content == cid.value;
     if (!ok || !current) {
       if (current) {
         _clearManualQualityBaseline();
@@ -4345,8 +4319,7 @@ class VideoDetailController extends GetxController
                 : videoPlayerKey.currentState?.mounted == true)) {
       return playerInit(
         autoplay: autoplay,
-        autoFullScreenFlag:
-            autoFullScreenFlag && (autoplay ?? _autoPlay.value),
+        autoFullScreenFlag: autoFullScreenFlag && (autoplay ?? _autoPlay.value),
       );
     }
     return null;
@@ -4500,8 +4473,7 @@ class VideoDetailController extends GetxController
                   defaultST ??
                   plPlayerController.openedSeek ??
                   currentPosition);
-        final wasPlaying =
-            plPlayerController.enginePlaying || _playbackIntent;
+        final wasPlaying = plPlayerController.enginePlaying || _playbackIntent;
         SmartDialog.showToast('$reason，正在尝试安全的回退播放');
         unawaited(
           _recoverFromHdrFailure(
@@ -4542,9 +4514,7 @@ class VideoDetailController extends GetxController
         content: content,
         playback: playback,
         requested:
-            _requestedVideoQa ??
-            currentVideoQa.value?.code ??
-            firstVideo.id,
+            _requestedVideoQa ?? currentVideoQa.value?.code ?? firstVideo.id,
         manual: _manualVideoQa,
         initialSelection: _selection,
         dashSource: dashSource,
@@ -4567,7 +4537,7 @@ class VideoDetailController extends GetxController
             ? FileSource(
                 selection: local,
                 onHdrFailure: outputFailed,
-                dir: args['dirPath'],
+                dir: entry.entryDirPath,
                 typeTag: entry.typeTag!,
                 isMp4: entry.mediaType == 1,
                 hasDashAudio:
@@ -4575,7 +4545,7 @@ class VideoDetailController extends GetxController
                     entry.hasDashAudio &&
                     File(
                       path.join(
-                        args['dirPath'],
+                        entry.entryDirPath,
                         entry.typeTag!,
                         PathUtils.audioNameType2,
                       ),
@@ -4976,7 +4946,8 @@ class VideoDetailController extends GetxController
         final already125 =
             !TrackSelection.dolby(selectedVideo) &&
             selectedVideo.id == VideoQuality.hdr.code;
-        final hasIndependentHdr = data.dash?.video?.any(
+        final hasIndependentHdr =
+            data.dash?.video?.any(
               (e) =>
                   e.id == VideoQuality.hdr.code &&
                   !TrackSelection.dolby(e) &&
@@ -5416,8 +5387,7 @@ class VideoDetailController extends GetxController
     final videoUris = renewedVideo.uris;
     final audioUris = renewedAudio.uris;
     if (videoUris.isEmpty || audioUris.isEmpty) return attempt;
-    if (attempt.addressIndex < 0 ||
-        attempt.addressIndex >= videoUris.length) {
+    if (attempt.addressIndex < 0 || attempt.addressIndex >= videoUris.length) {
       return attempt;
     }
     final videoUri = videoUris[attempt.addressIndex];
@@ -5589,7 +5559,8 @@ class VideoDetailController extends GetxController
   }) async {
     final verificationState = _localVerification;
     final preservePlayback =
-        fromReset && (verificationState != null || plPlayerController.hasEngine);
+        fromReset &&
+        (verificationState != null || plPlayerController.hasEngine);
     final resumePlay = preservePlayback
         ? (verificationState?.wasPlaying ??
               (plPlayerController.enginePlaying || _playbackIntent))
@@ -6204,15 +6175,15 @@ class VideoDetailController extends GetxController
     introScrollCtr = null;
     tabCtr.dispose();
     _scrollCtr?.dispose();
-    animController
-      ?..removeListener(_animListener)
-      ..dispose();
     ++_subtitleRequestId;
     _parsedSubtitles.clear();
     subtitleDocument.value = null;
     subtitles.clear();
     vttSubtitles.clear();
     _iosCapabilityVersionIds.clear();
+    _toolbarAnimCtr?.dispose();
+    _toolbarAnimCtr = null;
+    onShowSettingSheet = null;
     super.onClose();
   }
 
@@ -6405,7 +6376,7 @@ class VideoDetailController extends GetxController
   void toAudioPage() {
     int? id;
     int? extraId;
-    PlaylistSource from = PlaylistSource.UP_ARCHIVE;
+    PlaylistSource from = .UP_ARCHIVE;
     if (isPlayAll) {
       id = args['mediaId'];
       extraId = sourceType.extraId;
@@ -6415,7 +6386,7 @@ class VideoDetailController extends GetxController
         id = ugcIntroCtr.videoDetail.value.ugcSeason?.id;
         if (id != null) {
           extraId = 8;
-          from = PlaylistSource.MEDIA_LIST;
+          from = .MEDIA_LIST;
         }
       } catch (_) {}
     }
@@ -6428,7 +6399,13 @@ class VideoDetailController extends GetxController
       heroTag: _autoPlay.value ? heroTag : null,
       start: playedTime,
       audioUrl: audioUrl,
+      grpc: false,
       extraId: extraId,
+      offline: isFileSource,
+      playlist: isFileSource
+          ? List<BiliDownloadEntryInfo>.from(localIntroCtr.list)
+          : null,
+      index: isFileSource ? localIntroCtr.index.rawValue : null,
     );
   }
 
@@ -6474,22 +6451,22 @@ class VideoDetailController extends GetxController
           .followedBy(downloadService.waitDownloadQueue)
           .map((e) => e.cid)
           .toSet();
-      final targetCid = isUgc ? ugcIntroCtr.seasonCid ?? cid.value : cid.value;
+      final targetCid = isUgc && videoDetail?.hasSeason == true
+          ? ugcIntroCtr.seasonCid ?? cid.value
+          : cid.value;
       final index = episodes.indexWhere((e) => e.cid == targetCid);
 
       showModalBottomSheet(
         context: context,
         useSafeArea: true,
         isScrollControlled: true,
-        constraints: BoxConstraints(
-          maxWidth: min(640, MediaQuery.shortestSideOf(context)),
-        ),
+        constraints: const BoxConstraints(),
         builder: (context) {
           final maxChildSize =
               PlatformUtils.isMobile && !MediaQuery.isPortraitOf(context)
               ? 1.0
               : 0.7;
-          return DraggableScrollableSheet(
+          final child = DraggableScrollableSheet(
             snap: true,
             expand: false,
             minChildSize: 0,
@@ -6508,6 +6485,7 @@ class VideoDetailController extends GetxController
               cidSet: cidSet,
             ),
           );
+          return ModalBottomSheetLayout.width(child: child);
         },
       );
     }

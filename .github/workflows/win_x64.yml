@@ -26,6 +26,9 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref || '' }}
 
+      - name: Install unzip
+        run: choco install unzip -y
+
       - name: Setup flutter
         uses: spydon/flutter-action@3b99d4ec58c28cd8d3b9fd443e20283a35434e81 # subosito/flutter-action#409
         with:
