@@ -23,8 +23,6 @@ void main() {
     final device = deviceWithControlUrl(
       '_urn:schemas-upnp-org:service:AVTransport_control',
     );
-    expect(() => device.controlURL('AVTransport'), throwsFormatException);
-
     normalizeLegacyDlnaControlUrls(device);
 
     expect(
@@ -34,7 +32,7 @@ void main() {
     normalizeLegacyDlnaControlUrls(device);
     expect(
       device.info.serviceList.single['controlURL'],
-      './_urn:schemas-upnp-org:service:AVTransport_control',
+      'http://192.0.2.1:49152/_urn:schemas-upnp-org:service:AVTransport_control',
     );
   });
 
@@ -51,6 +49,28 @@ void main() {
       expect(device.info.serviceList.single['controlURL'], path);
       expect(device.controlURL('AVTransport'), original);
     }
+  });
+
+  test('legacy control paths preserve the advertised base directory', () {
+    final device = DLNADevice(
+      DeviceInfo(
+        'http://192.0.2.1:54321/upnp/',
+        'urn:schemas-upnp-org:device:MediaRenderer:1',
+        'Test TV',
+        [
+          {
+            'serviceType': 'urn:schemas-upnp-org:service:AVTransport:1',
+            'serviceId': 'urn:upnp-org:serviceId:AVTransport',
+            'controlURL': '_urn:schemas-upnp-org:service:AVTransport_control',
+          },
+        ],
+      ),
+    );
+    normalizeLegacyDlnaControlUrls(device);
+    expect(
+      device.controlURL('AVTransport'),
+      'http://192.0.2.1:54321/upnp/_urn:schemas-upnp-org:service:AVTransport_control',
+    );
   });
 
   test('all legacy services use the port advertised by the receiver', () {
