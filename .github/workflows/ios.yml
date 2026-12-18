@@ -14,20 +14,11 @@ on:
         default: ""
         type: string
   workflow_dispatch:
-    inputs:
-      intel:
-        description: Use the Intel macOS 26 runner when Apple Silicon is busy
-        type: boolean
-        default: false
-      simulator:
-        description: Check SDR, audio and separate video players in the iOS Simulator
-        type: boolean
-        default: false
 
 jobs:
   build-macos-app:
     name: Release IOS
-    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
+    runs-on: macos-26
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -49,23 +40,9 @@ jobs:
         shell: pwsh
         run: lib/scripts/patch.ps1 iOS
 
-      - name: Test iOS player adapter
-        run: >-
-          flutter test --no-pub
-          test/plugin/pl_player/ios_surface_test.dart
-          test/plugin/pl_player/backend_feature_bounds_test.dart
-          test/plugin/pl_player/windows_geometry_test.dart
-          test/plugin/pl_player/ios_hdr_mapping_test.dart
-          test/plugin/pl_player/ios_mpv_output_host_test.dart
-          test/plugin/pl_player/ios_preroll_test.dart
-          test/plugin/pl_player/playback_report_test.dart
-          test/plugin/pl_player/recovery_ledger_test.dart
-          test/pages/video/ios_video_mask_test.dart
-
       - name: Build iOS
         run: |
           flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
-          bash tool/check_ios_player.sh build/ios/iphoneos/Runner.app
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...
           find Payload/Runner.app/Frameworks -type d -name "*.framework" -exec codesign --force --sign - --preserve-metadata=identifier,entitlements {} \;
@@ -86,17 +63,3 @@ jobs:
           archive: false
           name: iOS-release
           path: PiliPlus_ios_*.ipa
-
-  simulator:
-    if: inputs.simulator
-    name: iOS player smoke test
-    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version-file: pubspec.yaml
-      - run: flutter pub get --enforce-lockfile
-      - run: bash tool/ios_player_smoke.sh

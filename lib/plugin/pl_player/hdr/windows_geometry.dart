@@ -13,7 +13,6 @@ import 'package:media_kit/media_kit.dart' show NativePlayer;
 /// because they would leave a visible hole around the native child window.
 const double minWindowsZoom = 1.0;
 const double maxWindowsZoom = 4.0;
-const _windowsZoomRange = (min: minWindowsZoom, max: maxWindowsZoom);
 
 /// Display aspect override applied through `video-aspect-override`.
 ///
@@ -356,11 +355,10 @@ Offset windowsPanBounds(
 WindowsGeometry windowsClampGeometry(
   WindowsGeometry geometry,
   WindowsVideoInfo video,
-  Size viewport, {
-  ({double min, double max}) zoomRange = _windowsZoomRange,
-}) {
+  Size viewport,
+) {
   final zoom = (geometry.zoom.isFinite ? geometry.zoom : 1.0)
-      .clamp(zoomRange.min, zoomRange.max)
+      .clamp(minWindowsZoom, maxWindowsZoom)
       .toDouble();
   final zoomed = geometry.copyWith(zoom: zoom);
   final bounds = windowsPanBounds(zoomed, video, viewport);
@@ -381,16 +379,13 @@ WindowsGeometry windowsZoomAt(
   required WindowsVideoInfo video,
   required Size viewport,
   Offset? focal,
-  ({double min, double max}) zoomRange = _windowsZoomRange,
 }) {
-  if (!targetZoom.isFinite || targetZoom <= 0) return geometry;
-  final zoom = targetZoom.clamp(zoomRange.min, zoomRange.max).toDouble();
+  final zoom = targetZoom.clamp(minWindowsZoom, maxWindowsZoom).toDouble();
   if (focal == null || viewport.width <= 0 || viewport.height <= 0) {
     return windowsClampGeometry(
       geometry.copyWith(zoom: zoom),
       video,
       viewport,
-      zoomRange: zoomRange,
     );
   }
 
@@ -403,7 +398,6 @@ WindowsGeometry windowsZoomAt(
       geometry.copyWith(zoom: zoom),
       video,
       viewport,
-      zoomRange: zoomRange,
     );
   }
 
@@ -421,7 +415,6 @@ WindowsGeometry windowsZoomAt(
     geometry.copyWith(zoom: zoom, panX: panX, panY: panY),
     video,
     viewport,
-    zoomRange: zoomRange,
   );
 }
 
@@ -431,9 +424,7 @@ WindowsGeometry windowsPanBy(
   Offset delta, {
   required WindowsVideoInfo video,
   required Size viewport,
-  ({double min, double max}) zoomRange = _windowsZoomRange,
 }) {
-  if (!delta.isFinite) return geometry;
   final base = windowsFitContain(
     viewport,
     windowsEffectiveAspect(geometry, video),
@@ -448,7 +439,6 @@ WindowsGeometry windowsPanBy(
     ),
     video,
     viewport,
-    zoomRange: zoomRange,
   );
 }
 
@@ -532,14 +522,10 @@ class WindowsGeometryProperties {
   Map<String, String> get asMap => {
     'video-aspect-override': aspectOverride,
     'video-crop': videoCrop,
-    ...zoomPan,
-    'libplacebo-opts': libplaceboOpts,
-  };
-
-  Map<String, String> get zoomPan => {
     'video-zoom': videoZoom,
     'video-pan-x': videoPanX,
     'video-pan-y': videoPanY,
+    'libplacebo-opts': libplaceboOpts,
   };
 
   bool get mirrorX => libplaceboOpts.contains('distort_scale_x=-1');
@@ -552,15 +538,9 @@ class WindowsGeometryProperties {
 WindowsGeometryProperties windowsGeometryProperties(
   WindowsGeometry geometry,
   WindowsVideoInfo video,
-  Size viewport, {
-  ({double min, double max}) zoomRange = _windowsZoomRange,
-}) {
-  final clamped = windowsClampGeometry(
-    geometry,
-    video,
-    viewport,
-    zoomRange: zoomRange,
-  );
+  Size viewport,
+) {
+  final clamped = windowsClampGeometry(geometry, video, viewport);
   final crop = windowsCropRect(clamped, video);
   final zoomLog2 = math.log(clamped.zoom) / math.ln2;
   final mirror = clamped.mirrorX || clamped.mirrorY;
@@ -582,29 +562,21 @@ WindowsGeometryProperties windowsGeometryProperties(
 String _mpvNumber(double value) {
   if (!value.isFinite) return '0';
   final fixed = value.toStringAsFixed(6);
-  if (fixed == '-0.000000') return '0';
   return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
 }
 
-/// Applies the playback geometry to a verified native mpv output.
+/// Owns [WindowsGeometry] for one [PlPlayerController] and applies it to the
+/// native mpv player.
 ///
 /// The store is intentionally independent from the widget tree: the header
 /// menu and the video surface both use the same instance, and gestures keep
 /// working while controls are animating. It can be created by the controller
-/// and shared across layouts. Call [bind] when the native output is ready.
+/// and shared between the two screens; [bind] only needs to be called once a
+/// [WindowsOutput] is ready.
 class WindowsGeometryStore extends ValueNotifier<WindowsGeometry> {
   WindowsGeometryStore([
     super.value = const WindowsGeometry(),
-  ]) : _zoomPanOnly = false,
-       _zoomRange = _windowsZoomRange;
-
-  WindowsGeometryStore.zoomPanOnly({required bool allowShrink})
-    : _zoomPanOnly = true,
-      _zoomRange = (min: allowShrink ? 0.75 : 1.0, max: 2.0),
-      super(const WindowsGeometry());
-
-  final bool _zoomPanOnly;
-  final ({double min, double max}) _zoomRange;
+  ]);
 
   NativePlayer? _player;
   bool Function()? _ready;
@@ -624,12 +596,7 @@ class WindowsGeometryStore extends ValueNotifier<WindowsGeometry> {
     final info = _video;
     final next = info == null || _viewport.isEmpty
         ? newValue
-        : windowsClampGeometry(
-            newValue,
-            info,
-            _viewport,
-            zoomRange: _zoomRange,
-          );
+        : windowsClampGeometry(newValue, info, _viewport);
     if (super.value == next) return;
     super.value = next;
     _scheduleFlush();
@@ -665,12 +632,7 @@ class WindowsGeometryStore extends ValueNotifier<WindowsGeometry> {
     _viewport = viewport;
     final info = _video;
     if (info != null && viewport.width > 0 && viewport.height > 0) {
-      final next = windowsClampGeometry(
-        value,
-        info,
-        viewport,
-        zoomRange: _zoomRange,
-      );
+      final next = windowsClampGeometry(value, info, viewport);
       if (next != value) {
         super.value = next;
       }
@@ -691,12 +653,7 @@ class WindowsGeometryStore extends ValueNotifier<WindowsGeometry> {
       _video = info;
       final viewport = _viewport;
       if (viewport.width > 0 && viewport.height > 0) {
-        final next = windowsClampGeometry(
-          value,
-          info,
-          viewport,
-          zoomRange: _zoomRange,
-        );
+        final next = windowsClampGeometry(value, info, viewport);
         if (next != value) {
           super.value = next;
         }
@@ -715,7 +672,12 @@ class WindowsGeometryStore extends ValueNotifier<WindowsGeometry> {
   }
 
   void setZoom(double zoom) {
-    zoomAt(zoom);
+    final info = _video;
+    if (info == null) {
+      value = value.copyWith(zoom: zoom);
+      return;
+    }
+    value = windowsZoomAt(value, zoom, video: info, viewport: _viewport);
   }
 
   void zoomAt(double zoom, {Offset? focal}) {
@@ -730,20 +692,13 @@ class WindowsGeometryStore extends ValueNotifier<WindowsGeometry> {
       video: info,
       viewport: _viewport,
       focal: focal,
-      zoomRange: _zoomRange,
     );
   }
 
   void panBy(Offset delta) {
     final info = _video;
     if (info == null) return;
-    value = windowsPanBy(
-      value,
-      delta,
-      video: info,
-      viewport: _viewport,
-      zoomRange: _zoomRange,
-    );
+    value = windowsPanBy(value, delta, video: info, viewport: _viewport);
   }
 
   void setMirrorX(bool mirror) {
@@ -785,13 +740,8 @@ class WindowsGeometryStore extends ValueNotifier<WindowsGeometry> {
       return;
     }
 
-    final properties = windowsGeometryProperties(
-      value,
-      info,
-      _viewport,
-      zoomRange: _zoomRange,
-    );
-    final values = _zoomPanOnly ? properties.zoomPan : properties.asMap;
+    final properties = windowsGeometryProperties(value, info, _viewport);
+    final values = properties.asMap;
     for (final entry in values.entries) {
       if (_applied?[entry.key] == entry.value) continue;
       _setProperty(player, entry.key, entry.value);

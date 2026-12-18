@@ -235,21 +235,6 @@ class Type2File {
   final int height;
   final int dashDrmType;
 
-  /// 实际保存轨道的编码声明。旧缓存没有该字段，播放时按本地文件探测。
-  final String? codecs;
-
-  /// 下载时已知的色彩与杜比视界配置；未知字段保持 null，不按画质档位猜测。
-  final int? colorPrimaries;
-  final int? colorTransfer;
-  final int? colorMatrix;
-  final int? colorRange;
-  final int? dvProfile;
-  final int? dvLevel;
-  final int? dvCompatibilityId;
-  final bool? dvRpuPresentFlag;
-  final bool? dvElPresentFlag;
-  final bool? dvBlPresentFlag;
-
   Type2File({
     required this.id,
     required this.baseUrl,
@@ -263,17 +248,6 @@ class Type2File {
     this.width = 1,
     this.height = 1,
     this.dashDrmType = 0,
-    this.codecs,
-    this.colorPrimaries,
-    this.colorTransfer,
-    this.colorMatrix,
-    this.colorRange,
-    this.dvProfile,
-    this.dvLevel,
-    this.dvCompatibilityId,
-    this.dvRpuPresentFlag,
-    this.dvElPresentFlag,
-    this.dvBlPresentFlag,
   });
 
   factory Type2File.fromJson(Map<String, dynamic> json) => Type2File(
@@ -288,18 +262,7 @@ class Type2File {
     frameRate: json['frame_rate'] as String? ?? '',
     width: json['width'] as int,
     height: json['height'] as int,
-    dashDrmType: json['dash_drm_type'] as int? ?? 0,
-    codecs: json['codecs'] as String?,
-    colorPrimaries: json['color_primaries'] as int?,
-    colorTransfer: json['color_transfer'] as int?,
-    colorMatrix: json['color_matrix'] as int?,
-    colorRange: json['color_range'] as int?,
-    dvProfile: json['dv_profile'] as int?,
-    dvLevel: json['dv_level'] as int?,
-    dvCompatibilityId: json['dv_compatibility_id'] as int?,
-    dvRpuPresentFlag: json['dv_rpu_present_flag'] as bool?,
-    dvElPresentFlag: json['dv_el_present_flag'] as bool?,
-    dvBlPresentFlag: json['dv_bl_present_flag'] as bool?,
+    dashDrmType: json['dash_drm_type'] as int,
   );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -315,17 +278,6 @@ class Type2File {
     'width': width,
     'height': height,
     'dash_drm_type': dashDrmType,
-    'codecs': ?codecs,
-    'color_primaries': ?colorPrimaries,
-    'color_transfer': ?colorTransfer,
-    'color_matrix': ?colorMatrix,
-    'color_range': ?colorRange,
-    'dv_profile': ?dvProfile,
-    'dv_level': ?dvLevel,
-    'dv_compatibility_id': ?dvCompatibilityId,
-    'dv_rpu_present_flag': ?dvRpuPresentFlag,
-    'dv_el_present_flag': ?dvElPresentFlag,
-    'dv_bl_present_flag': ?dvBlPresentFlag,
   };
 }
 

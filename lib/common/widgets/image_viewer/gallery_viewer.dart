@@ -84,10 +84,9 @@ class _GalleryViewerState extends State<GalleryViewer>
   GlobalKey? _key;
   EdgeInsets? _padding;
 
+  late bool _hasInit = false;
   Player? _player;
   VideoController? _videoController;
-  bool _initializingPlayer = false;
-  int _playerGeneration = 0;
 
   late final PageController _pageController;
 
@@ -114,51 +113,21 @@ class _GalleryViewerState extends State<GalleryViewer>
         : url.http2https;
   }
 
-  bool get _isCurrentLivePhoto {
-    final index = _currIndex.value;
-    if (index < 0 || index >= widget.sources.length) return false;
-    return widget.sources[index].sourceType == .livePhoto;
-  }
-
   Future<void> _initPlayer() async {
-    if (_player != null || _initializingPlayer) return;
-    _initializingPlayer = true;
-    final generation = ++_playerGeneration;
-    // 动态照片使用独立播放器和纹理输出，不创建 HDR 主视频宿主，
-    // 也不触碰主播放器的播放会话。
-    bool current() =>
-        mounted && generation == _playerGeneration && _isCurrentLivePhoto;
-    Player? pending;
-    int? openingIndex;
-    try {
-      final player = await Player.create();
-      pending = player;
-      if (!current()) return;
-      final controller = await VideoController.create(player);
-      if (!current()) return;
-      openingIndex = _currIndex.value;
-      final url = widget.sources[openingIndex].liveUrl;
-      if (url == null || url.isEmpty) return;
-      _player = player;
-      _videoController = controller;
-      pending = null;
-      _currIndex.refresh();
-      await player.open(Media(url));
-    } catch (_) {
-      if (current() && openingIndex == _currIndex.value) _releasePlayer();
-    } finally {
-      if (generation == _playerGeneration) _initializingPlayer = false;
-      await pending?.dispose();
+    assert(_player == null);
+    final player = await Player.create();
+    _videoController = await VideoController.create(player);
+    if (!mounted) {
+      player.dispose();
+      _videoController = null;
+      return;
     }
-  }
-
-  void _releasePlayer() {
-    ++_playerGeneration;
-    _initializingPlayer = false;
-    final player = _player;
-    _player = null;
-    _videoController = null;
-    player?.dispose();
+    _player = player;
+    final currItem = widget.sources[_currIndex.value];
+    if (currItem.sourceType == .livePhoto) {
+      player.open(Media(currItem.liveUrl!));
+      _currIndex.refresh();
+    }
   }
 
   @override
@@ -319,7 +288,9 @@ class _GalleryViewerState extends State<GalleryViewer>
 
   @override
   void dispose() {
-    _releasePlayer();
+    _player?.dispose();
+    _player = null;
+    _videoController = null;
     _pageController.dispose();
     _animateController.dispose();
     _tapGestureRecognizer.dispose();
@@ -418,26 +389,17 @@ class _GalleryViewerState extends State<GalleryViewer>
     if (item.sourceType == .livePhoto) {
       if (_player != null) {
         _player!.open(Media(item.liveUrl!));
-      } else if (!_initializingPlayer) {
+      } else if (!_hasInit) {
+        _hasInit = true;
         _initPlayer();
       }
     }
   }
 
   void _onPageChanged(int index) {
-    final next = widget.sources[index];
+    _player?.pause();
+    _playIfNeeded(widget.sources[index]);
     _currIndex.value = index;
-    if (next.sourceType == .livePhoto) {
-      if (_player case final player?) {
-        player
-          ..pause()
-          ..open(Media(next.liveUrl!));
-      } else {
-        _initPlayer();
-      }
-    } else {
-      _releasePlayer();
-    }
     widget.onPageChanged?.call(index);
   }
 

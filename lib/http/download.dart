@@ -7,7 +7,6 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
@@ -61,8 +60,6 @@ abstract final class DownloadHttp {
           Pref.preferCodecs,
         );
         final videoUrl = VideoUtils.getCdnUrl(videoDash.playUrls);
-        // 仅记录实际选中轨道的声明；不从画质档位推断杜比视界或色彩配置。
-        final declaredVideo = StreamMetadata.fromCodec(videoDash.codecs);
 
         entry
           ..typeTag = targetQuality.toString()
@@ -84,9 +81,6 @@ abstract final class DownloadHttp {
           width: videoDash.width ?? 1,
           height: videoDash.height ?? 1,
           dashDrmType: 0,
-          codecs: videoDash.codecs,
-          dvProfile: declaredVideo.dvProfile,
-          dvLevel: declaredVideo.dvLevel,
         );
         List<Type2File>? audioFileList;
         final List<AudioItem>? audioList = dash.audio;
@@ -114,7 +108,6 @@ abstract final class DownloadHttp {
               width: audioDash.width ?? 1,
               height: audioDash.height ?? 1,
               dashDrmType: 0,
-              codecs: audioDash.codecs,
             ),
           ];
           entry.hasDashAudio = true;
@@ -177,7 +170,7 @@ abstract final class DownloadHttp {
           isResolved: true,
           timeLength: 0,
           marlinToken: '',
-          videoCodecId: response.videoCodecid ?? 0,
+          videoCodecId: 0,
           videoProject: true,
           format: response.format!,
           playerError: 0,

@@ -3,18 +3,15 @@ import CoreImage
 import Flutter
 import UIKit
 
-/// Picture-in-Picture for the SDR video texture rendered by media_kit (mpv).
+/// Picture-in-Picture for the video texture rendered by media_kit (mpv).
 ///
 /// mpv renders into `CVPixelBuffer`s owned by a `FlutterTexture` that is
 /// private to media_kit_video, so the engine's texture registry is hooked to
 /// map texture ids to textures and to get notified of new frames. Frames of the
 /// tracked texture are copied and fed to an `AVSampleBufferDisplayLayer`, which
-/// is used as the PiP content source (iOS 15+). 纹理失效、被替换或注销后不再
-/// 读取旧帧；无纹理的 HDR / 系统播放器后端必须走 `piliplus/avplayer`。
+/// is used as the PiP content source (iOS 15+).
 final class PipPlugin: NSObject, FlutterPlugin {
   private static let channelName = "com.example.piliplus/pip"
-  /// 与 `AVPlayerPlugin` 共用的后端占用通知，纹理画中画与系统画中画互斥。
-  private static let backendNotification = Notification.Name("piliplus.ios-pip.backend")
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
@@ -28,12 +25,6 @@ final class PipPlugin: NSObject, FlutterPlugin {
 
   private let channel: FlutterMethodChannel
   private var _session: AnyObject?
-  private var systemPiPHeld = false
-  private var textureHeld = false
-  private var backendObserver: NSObjectProtocol?
-  private let frameLock = NSLock()
-  private var pendingFrames = [Int64: UInt64]()
-  private var frameDrainScheduled = false
 
   @available(iOS 15.0, *)
   private var session: PipSession? {
@@ -44,39 +35,11 @@ final class PipPlugin: NSObject, FlutterPlugin {
   private init(channel: FlutterMethodChannel) {
     self.channel = channel
     super.init()
-    TextureTracker.onFrameAvailable = { [weak self] textureId, generation in
-      guard #available(iOS 15.0, *), let self else { return }
-      self.scheduleFrameAvailable(textureId: textureId, generation: generation)
-    }
-    TextureTracker.onTextureInvalidated = { [weak self] textureId, generation in
-      guard let self else { return }
-      if Thread.isMainThread {
-        self.textureInvalidated(textureId, generation: generation)
-      } else {
-        DispatchQueue.main.async { [weak self] in
-          self?.textureInvalidated(textureId, generation: generation)
-        }
-      }
-    }
-    backendObserver = NotificationCenter.default.addObserver(
-      forName: PipPlugin.backendNotification, object: nil, queue: .main
-    ) { [weak self] notification in
-      guard let self,
-        let info = notification.userInfo,
-        info["backend"] as? String == "system",
-        let held = info["held"] as? Bool
+    TextureTracker.onFrameAvailable = { [weak self] textureId in
+      guard #available(iOS 15.0, *), let session = self?.session,
+        session.textureId == textureId
       else { return }
-      self.systemPiPHeld = held
-      if held, self.session != nil {
-        self.tearDown(error: "已切换到系统画中画")
-      }
-    }
-    postTextureHeld(false, force: true)
-  }
-
-  deinit {
-    if let backendObserver {
-      NotificationCenter.default.removeObserver(backendObserver)
+      session.frameAvailable()
     }
   }
 
@@ -94,26 +57,12 @@ final class PipPlugin: NSObject, FlutterPlugin {
         result(FlutterError(code: "ARGS", message: "textureId is required", details: nil))
         return
       }
-      if systemPiPHeld {
-        tearDown(error: "请先退出系统画中画")
-        result(nil)
-        return
-      }
-      guard let generation = TextureTracker.generation(for: textureId) else {
-        tearDown(error: "当前没有可用的视频纹理")
-        result(nil)
-        return
-      }
       let session: PipSession
-      if let current = self.session, !current.isInvalidated,
-        current.textureId == textureId,
-        current.textureGeneration == generation
-      {
+      if let current = self.session, current.textureId == textureId {
         session = current
       } else {
         tearDown()
-        session = PipSession(textureId: textureId, textureGeneration: generation) {
-          [weak self] method, arguments in
+        session = PipSession(textureId: textureId) { [weak self] method, arguments in
           self?.channel.invokeMethod(method, arguments: arguments)
         }
         session.onStop = { [weak self, weak session] in
@@ -125,7 +74,6 @@ final class PipPlugin: NSObject, FlutterPlugin {
         }
         self.session = session
       }
-      postTextureHeld(true)
       session.configure(
         width: (args["width"] as? NSNumber)?.doubleValue ?? 16,
         height: (args["height"] as? NSNumber)?.doubleValue ?? 9
@@ -138,23 +86,13 @@ final class PipPlugin: NSObject, FlutterPlugin {
       }
       result(nil)
     case "update":
-      if let current = session {
-        if current.isCurrentTexture {
-          current.update(args)
-        } else {
-          tearDown(error: "视频纹理已失效")
-        }
-      }
+      session?.update(args)
       result(nil)
     case "disableAutoEnter":
-      if let current = session {
-        if !current.isCurrentTexture {
-          tearDown(error: "视频纹理已失效")
-        } else {
-          current.autoEnter = false
-          if !current.isActive {
-            tearDown()
-          }
+      if let session {
+        session.autoEnter = false
+        if !session.isActive {
+          tearDown()
         }
       }
       result(nil)
@@ -166,75 +104,10 @@ final class PipPlugin: NSObject, FlutterPlugin {
     }
   }
 
-  private func postTextureHeld(_ held: Bool, force: Bool = false) {
-    guard force || held != textureHeld else { return }
-    textureHeld = held
-    NotificationCenter.default.post(
-      name: PipPlugin.backendNotification, object: nil,
-      userInfo: ["backend": "texture", "held": held])
-  }
-
   @available(iOS 15.0, *)
-  private func scheduleFrameAvailable(textureId: Int64, generation: UInt64) {
-    if Thread.isMainThread {
-      handleFrameAvailable(textureId: textureId, generation: generation)
-      return
-    }
-    frameLock.lock()
-    pendingFrames[textureId] = generation
-    let shouldSchedule = !frameDrainScheduled
-    if shouldSchedule {
-      frameDrainScheduled = true
-    }
-    frameLock.unlock()
-    guard shouldSchedule else { return }
-    DispatchQueue.main.async { [weak self] in
-      self?.drainPendingFrames()
-    }
-  }
-
-  @available(iOS 15.0, *)
-  private func drainPendingFrames() {
-    frameLock.lock()
-    let pending = pendingFrames
-    pendingFrames.removeAll(keepingCapacity: true)
-    frameDrainScheduled = false
-    frameLock.unlock()
-    for (textureId, generation) in pending {
-      handleFrameAvailable(textureId: textureId, generation: generation)
-    }
-  }
-
-  @available(iOS 15.0, *)
-  private func handleFrameAvailable(textureId: Int64, generation: UInt64) {
-    guard let current = session,
-      current.textureId == textureId,
-      current.textureGeneration == generation,
-      current.isCurrentTexture
-    else { return }
-    current.frameAvailable()
-  }
-
-  private func textureInvalidated(_ textureId: Int64, generation: UInt64) {
-    guard #available(iOS 15.0, *), let current = session,
-      current.textureId == textureId,
-      current.textureGeneration == generation
-    else { return }
-    tearDown(error: "视频纹理已失效")
-  }
-
-  @available(iOS 15.0, *)
-  private func tearDown(error: String? = nil) {
-    let hadSession = session != nil
-    if let session {
-      session.invalidate(reason: error)
-      self.session = nil
-    }
-    if !hadSession, let error {
-      channel.invokeMethod(
-        "onStateChanged", arguments: ["active": false, "error": error])
-    }
-    postTextureHeld(false)
+  private func tearDown() {
+    session?.invalidate()
+    session = nil
   }
 }
 
@@ -248,7 +121,6 @@ private final class PipSession: NSObject {
   private static let idleFrameInterval = 0.25
 
   let textureId: Int64
-  let textureGeneration: UInt64
   var onStop: (() -> Void)?
   private(set) var isActive = false
 
@@ -278,21 +150,6 @@ private final class PipSession: NSObject {
   private var lastFrameTime: CFTimeInterval = 0
   /// Whether a frame has been enqueued, PiP shows a black window otherwise.
   private var hasFrame = false
-  private var startTimeout: DispatchWorkItem?
-  private let invalidatedLock = NSLock()
-  private var _invalidated = false
-
-  var isInvalidated: Bool {
-    invalidatedLock.lock()
-    defer { invalidatedLock.unlock() }
-    return _invalidated
-  }
-
-  var isCurrentTexture: Bool {
-    !isInvalidated
-      && TextureTracker.isCurrent(
-        textureId: textureId, generation: textureGeneration)
-  }
 
   // Accessed on `frameQueue` only.
   private let frameQueue = DispatchQueue(label: "com.example.piliplus.pip.frame")
@@ -307,10 +164,7 @@ private final class PipSession: NSObject {
   /// Size of the PiP window in pixels, zero until known.
   private var renderSize = CGSize.zero
 
-  init(
-    textureId: Int64, textureGeneration: UInt64,
-    sendEvent: @escaping (String, Any?) -> Void
-  ) {
+  init(textureId: Int64, sendEvent: @escaping (String, Any?) -> Void) {
     let sourceView = SampleBufferView()
     let displayLayer = sourceView.layer as! AVSampleBufferDisplayLayer
     displayLayer.videoGravity = .resizeAspect
@@ -324,7 +178,6 @@ private final class PipSession: NSObject {
     displayLayer.controlTimebase = timebase
 
     self.textureId = textureId
-    self.textureGeneration = textureGeneration
     self.sendEvent = sendEvent
     self.sourceView = sourceView
     self.displayLayer = displayLayer
@@ -338,10 +191,7 @@ private final class PipSession: NSObject {
     controller.canStartPictureInPictureAutomaticallyFromInline = false
     possibleObservation = controller.observe(\.isPictureInPicturePossible) {
       [weak self] _, _ in
-      DispatchQueue.main.async {
-        guard let self, !self.isInvalidated else { return }
-        self.startIfPending()
-      }
+      DispatchQueue.main.async { self?.startIfPending() }
     }
     // The video is shown inline again once the app is back in the foreground.
     // Starting PiP also posts foreground notifications, and stopping it is
@@ -375,7 +225,7 @@ private final class PipSession: NSObject {
   /// Places the (hidden) source layer where the player usually is, so the
   /// system's start/stop animation roughly matches the inline video.
   func configure(width: Double, height: Double) {
-    guard !isInvalidated, isCurrentTexture, let window = Self.hostWindow() else { return }
+    guard let window = Self.hostWindow() else { return }
     if sourceView.superview !== window {
       // Below the Flutter view: it must be in the window, but not visible.
       window.insertSubview(sourceView, at: 0)
@@ -399,7 +249,6 @@ private final class PipSession: NSObject {
   }
 
   func update(_ args: [String: Any]) {
-    guard !isInvalidated, isCurrentTexture else { return }
     if let value = args["isPlaying"] as? Bool { isPlaying = value }
     if let value = args["isLive"] as? Bool { isLive = value }
     if let value = (args["duration"] as? NSNumber)?.int64Value {
@@ -421,72 +270,43 @@ private final class PipSession: NSObject {
   /// Enters PiP and then leaves the app, so that the video only plays in the
   /// PiP window, as on Android where the whole activity becomes the window.
   func start() {
-    guard !isInvalidated, !controller.isPictureInPictureActive else { return }
+    guard !controller.isPictureInPictureActive else { return }
     pendingStart = true
     backgroundOnStart = true
     startIfPending()
     // Give up if PiP doesn't become possible shortly, so a stale request
     // doesn't start PiP unexpectedly later.
-    guard pendingStart else { return }
-    startTimeout?.cancel()
-    let work = DispatchWorkItem { [weak self] in
-      guard let self, !self.isInvalidated, self.pendingStart else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+      guard let self, self.pendingStart else { return }
       self.pendingStart = false
       self.backgroundOnStart = false
-      self.startTimeout = nil
       self.sendEvent("onStateChanged", ["active": false, "error": "PiP is not possible"])
       self.onStop?()
     }
-    startTimeout = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
   }
 
   private func startIfPending() {
-    guard !isInvalidated, pendingStart, hasFrame, isCurrentTexture,
-      controller.isPictureInPicturePossible
-    else { return }
+    guard pendingStart, hasFrame, controller.isPictureInPicturePossible else { return }
     pendingStart = false
-    startTimeout?.cancel()
-    startTimeout = nil
     controller.startPictureInPicture()
   }
 
   private func updateAutoEnter() {
     // AVKit may start PiP as soon as the app goes to background.
-    guard !isInvalidated else { return }
-    controller.canStartPictureInPictureAutomaticallyFromInline =
-      autoEnter && hasFrame && isCurrentTexture
+    controller.canStartPictureInPictureAutomaticallyFromInline = autoEnter && hasFrame
   }
 
-  func invalidate(reason: String? = nil) {
-    invalidatedLock.lock()
-    if _invalidated {
-      invalidatedLock.unlock()
-      return
-    }
-    _invalidated = true
-    invalidatedLock.unlock()
-
-    if autoEnter { autoEnter = false }
+  func invalidate() {
     pendingStart = false
-    backgroundOnStart = false
-    startTimeout?.cancel()
-    startTimeout = nil
     possibleObservation?.invalidate()
-    possibleObservation = nil
     observers.forEach(NotificationCenter.default.removeObserver)
-    observers.removeAll()
-    controller.canStartPictureInPictureAutomaticallyFromInline = false
     controller.delegate = nil
     if controller.isPictureInPictureActive {
       controller.stopPictureInPicture()
     }
-    let wasActive = isActive
-    isActive = false
-    if wasActive || reason != nil {
-      var values: [String: Any] = ["active": false]
-      if let reason { values["error"] = reason }
-      sendEvent("onStateChanged", values as Any)
+    if isActive {
+      isActive = false
+      sendEvent("onStateChanged", ["active": false])
     }
     // The content source retains its playback delegate (`self`).
     controller.contentSource = nil
@@ -497,10 +317,7 @@ private final class PipSession: NSObject {
 
   /// Must be called on the main thread.
   func frameAvailable(force: Bool = false) {
-    guard !isInvalidated, !frameInFlight,
-      let texture = TextureTracker.texture(
-        for: textureId, generation: textureGeneration)
-    else {
+    guard !frameInFlight, let texture = TextureTracker.texture(for: textureId) else {
       return
     }
     let now = CACurrentMediaTime()
@@ -515,16 +332,10 @@ private final class PipSession: NSObject {
     frameQueue.async { [weak self] in
       guard let self else { return }
       var enqueued = false
-      if !self.isInvalidated, self.isCurrentTexture,
-        let copy = self.copy(source),
-        !self.isInvalidated, self.isCurrentTexture,
-        let sampleBuffer = self.makeSampleBuffer(copy),
-        !self.isInvalidated, self.isCurrentTexture
-      {
+      if let copy = self.copy(source), let sampleBuffer = self.makeSampleBuffer(copy) {
         enqueued = self.enqueue(sampleBuffer)
       }
       DispatchQueue.main.async {
-        guard !self.isInvalidated else { return }
         self.frameInFlight = false
         if enqueued && !self.hasFrame {
           self.hasFrame = true
@@ -668,7 +479,6 @@ extension PipSession: AVPictureInPictureControllerDelegate {
   func pictureInPictureControllerWillStartPictureInPicture(
     _ pictureInPictureController: AVPictureInPictureController
   ) {
-    guard !isInvalidated else { return }
     isActive = true
     stopRequested = false
     restoring = false
@@ -679,7 +489,6 @@ extension PipSession: AVPictureInPictureControllerDelegate {
   func pictureInPictureControllerDidStartPictureInPicture(
     _ pictureInPictureController: AVPictureInPictureController
   ) {
-    guard !isInvalidated else { return }
     if backgroundOnStart {
       backgroundOnStart = false
       Self.moveToBackground()
@@ -690,15 +499,10 @@ extension PipSession: AVPictureInPictureControllerDelegate {
     _ pictureInPictureController: AVPictureInPictureController,
     failedToStartPictureInPictureWithError error: Error
   ) {
-    guard !isInvalidated else { return }
     isActive = false
     backgroundOnStart = false
-    let code = (error as NSError).code
-    sendEvent("onStateChanged", ["active": false, "error": "画中画启动失败 (\(code))"])
-    DispatchQueue.main.async { [weak self] in
-      guard let self, !self.isInvalidated else { return }
-      self.onStop?()
-    }
+    sendEvent("onStateChanged", ["active": false, "error": error.localizedDescription])
+    DispatchQueue.main.async { [weak self] in self?.onStop?() }
   }
 
   func pictureInPictureController(
@@ -706,10 +510,6 @@ extension PipSession: AVPictureInPictureControllerDelegate {
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler:
       @escaping (Bool) -> Void
   ) {
-    guard !isInvalidated else {
-      completionHandler(true)
-      return
-    }
     restoring = true
     completionHandler(true)
   }
@@ -717,17 +517,13 @@ extension PipSession: AVPictureInPictureControllerDelegate {
   func pictureInPictureControllerDidStopPictureInPicture(
     _ pictureInPictureController: AVPictureInPictureController
   ) {
-    guard !isInvalidated else { return }
     isActive = false
     // Neither restored nor stopped by the app: closed from the PiP window.
     let closed = !restoring && !stopRequested
     stopRequested = false
     restoring = false
     sendEvent("onStateChanged", ["active": false, "closed": closed])
-    DispatchQueue.main.async { [weak self] in
-      guard let self, !self.isInvalidated else { return }
-      self.onStop?()
-    }
+    DispatchQueue.main.async { [weak self] in self?.onStop?() }
   }
 }
 
@@ -802,83 +598,25 @@ private final class SampleBufferView: UIView {
 // MARK: - Texture tracking
 
 /// Hooks the engine's `FlutterTextureRegistry` to keep track of registered
-/// textures and to observe their frame updates. 线程安全；锁内只读写登记表，
-/// 不调用 Flutter 原始方法或回调。
+/// textures and to observe their frame updates. Main thread only.
 private enum TextureTracker {
-  private final class Entry {
+  private final class WeakTexture {
     weak var value: FlutterTexture?
-    let generation: UInt64
-    init(_ value: FlutterTexture, generation: UInt64) {
-      self.value = value
-      self.generation = generation
-    }
+    init(_ value: FlutterTexture) { self.value = value }
   }
 
-  private static let lock = NSLock()
-  private static var textures = [Int64: Entry]()
-  private static var nextGeneration: UInt64 = 0
+  private static var textures = [Int64: WeakTexture]()
   private static var installed = false
-  private static var frameCallback: ((Int64, UInt64) -> Void)?
-  private static var invalidatedCallback: ((Int64, UInt64) -> Void)?
 
-  static var onFrameAvailable: ((Int64, UInt64) -> Void)? {
-    get {
-      lock.lock()
-      defer { lock.unlock() }
-      return frameCallback
-    }
-    set {
-      lock.lock()
-      frameCallback = newValue
-      lock.unlock()
-    }
-  }
+  static var onFrameAvailable: ((Int64) -> Void)?
 
-  static var onTextureInvalidated: ((Int64, UInt64) -> Void)? {
-    get {
-      lock.lock()
-      defer { lock.unlock() }
-      return invalidatedCallback
-    }
-    set {
-      lock.lock()
-      invalidatedCallback = newValue
-      lock.unlock()
-    }
-  }
-
-  static func texture(for textureId: Int64, generation: UInt64) -> FlutterTexture? {
-    lock.lock()
-    defer { lock.unlock() }
-    guard let entry = textures[textureId], entry.generation == generation else { return nil }
-    return entry.value
-  }
-
-  static func generation(for textureId: Int64) -> UInt64? {
-    lock.lock()
-    defer { lock.unlock() }
-    guard let entry = textures[textureId], entry.value != nil else { return nil }
-    return entry.generation
-  }
-
-  static func isCurrent(textureId: Int64, generation: UInt64) -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    guard let entry = textures[textureId], entry.generation == generation else {
-      return false
-    }
-    return entry.value != nil
+  static func texture(for textureId: Int64) -> FlutterTexture? {
+    textures[textureId]?.value
   }
 
   static func install(on registry: FlutterTextureRegistry) {
-    guard let cls = object_getClass(registry) else { return }
-    lock.lock()
-    if installed {
-      lock.unlock()
-      return
-    }
+    guard !installed, let cls = object_getClass(registry) else { return }
     installed = true
-    lock.unlock()
 
     let registerSelector = NSSelectorFromString("registerTexture:")
     hook(cls, registerSelector) { original in
@@ -886,47 +624,11 @@ private enum TextureTracker {
       let function = unsafeBitCast(original, to: Function.self)
       let block: @convention(block) (AnyObject, AnyObject) -> Int64 = { this, texture in
         let textureId = function(this, registerSelector, texture)
-        let newTexture = texture as? FlutterTexture
-        var oldGeneration: UInt64?
-        var callback: ((Int64, UInt64) -> Void)?
-        Self.lock.lock()
-        oldGeneration = Self.textures[textureId]?.generation
-        Self.textures = Self.textures.filter { $0.value.value != nil }
-        if let newTexture {
-          Self.nextGeneration &+= 1
-          Self.textures[textureId] = Entry(newTexture, generation: Self.nextGeneration)
-        } else {
-          Self.textures.removeValue(forKey: textureId)
-        }
-        if oldGeneration != nil {
-          callback = Self.invalidatedCallback
-        }
-        Self.lock.unlock()
-        if let oldGeneration, let callback {
-          callback(textureId, oldGeneration)
+        if let texture = texture as? FlutterTexture {
+          Self.textures = Self.textures.filter { $0.value.value != nil }
+          Self.textures[textureId] = WeakTexture(texture)
         }
         return textureId
-      }
-      return unsafeBitCast(block, to: AnyObject.self)
-    }
-
-    let unregisterSelector = NSSelectorFromString("unregisterTexture:")
-    hook(cls, unregisterSelector) { original in
-      typealias Function = @convention(c) (AnyObject, Selector, Int64) -> Void
-      let function = unsafeBitCast(original, to: Function.self)
-      let block: @convention(block) (AnyObject, Int64) -> Void = { this, textureId in
-        var invalidatedGeneration: UInt64?
-        var callback: ((Int64, UInt64) -> Void)?
-        Self.lock.lock()
-        if let entry = Self.textures.removeValue(forKey: textureId) {
-          invalidatedGeneration = entry.generation
-          callback = Self.invalidatedCallback
-        }
-        Self.lock.unlock()
-        function(this, unregisterSelector, textureId)
-        if let invalidatedGeneration, let callback {
-          callback(textureId, invalidatedGeneration)
-        }
       }
       return unsafeBitCast(block, to: AnyObject.self)
     }
@@ -936,18 +638,8 @@ private enum TextureTracker {
       typealias Function = @convention(c) (AnyObject, Selector, Int64) -> Void
       let function = unsafeBitCast(original, to: Function.self)
       let block: @convention(block) (AnyObject, Int64) -> Void = { this, textureId in
-        var info: (UInt64, (Int64, UInt64) -> Void)?
-        Self.lock.lock()
-        if let entry = Self.textures[textureId], entry.value != nil,
-          let callback = Self.frameCallback
-        {
-          info = (entry.generation, callback)
-        }
-        Self.lock.unlock()
         function(this, frameAvailableSelector, textureId)
-        if let info {
-          info.1(textureId, info.0)
-        }
+        Self.onFrameAvailable?(textureId)
       }
       return unsafeBitCast(block, to: AnyObject.self)
     }

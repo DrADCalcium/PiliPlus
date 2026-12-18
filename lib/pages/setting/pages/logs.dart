@@ -1,20 +1,16 @@
 import 'dart:async' show Timer;
-import 'dart:convert' show jsonDecode, utf8;
-import 'dart:io' show Platform;
+import 'dart:convert' show jsonDecode;
 
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/common/widgets/button/icon_button.dart';
 import 'package:PiliPlus/common/widgets/loading_widget/loading_widget.dart';
 import 'package:PiliPlus/common/widgets/selection_text.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:PiliPlus/utils/storage_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:catcher_2/catcher_2.dart';
 import 'package:catcher_2/utils/log_printer.dart';
@@ -22,97 +18,6 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _snackBarDisplayDuration = Duration(seconds: 1);
-
-// 仅导出这些固定的安全字段，避免把设备标识、主机名或账号信息带出。
-const _safeDeviceKeys = <String>[
-  'model',
-  'manufacturer',
-  'systemName',
-  'versionRelease',
-  'versionSdk',
-  'productName',
-  'displayVersion',
-  'buildNumber',
-  'arch',
-  'activeCPUs',
-  'supportedAbis',
-];
-const _safeApplicationKeys = <String>[
-  'appName',
-  'version',
-  'buildNumber',
-  'packageName',
-];
-const _safeCustomKeys = <String>['Commit Hash', 'Build Time', 'MPV Api Version'];
-
-List<String> _whitelistedEntries(Map<String, dynamic> map, List<String> keys) {
-  final lines = <String>[];
-  for (final key in keys) {
-    final value = map[key];
-    if (value == null) continue;
-    final text = DiagnosticsSanitizer.sanitize(value.toString().trim());
-    if (text.isEmpty) continue;
-    lines.add('$key: $text');
-  }
-  return lines;
-}
-
-Map<String, dynamic> _whitelistedMap(
-  Map<String, dynamic> map,
-  List<String> keys,
-) => <String, dynamic>{
-  for (final key in keys)
-    if (map[key] != null) key: map[key],
-};
-
-String _buildSanitizedInfoText(_DeviceInfo? info) {
-  final buffer = StringBuffer()
-    ..writeln('PiliPlus 设备与构建信息')
-    ..writeln(
-      '系统: ${DiagnosticsSanitizer.sanitize(Platform.operatingSystemVersion)}',
-    );
-  if (info != null) {
-    final device = _whitelistedEntries(info.$1, _safeDeviceKeys);
-    final application = _whitelistedEntries(info.$2, _safeApplicationKeys);
-    final custom = _whitelistedEntries(info.$3, _safeCustomKeys);
-    if (device.isNotEmpty) {
-      buffer.writeln('设备信息:');
-      for (final line in device) {
-        buffer.writeln(line);
-      }
-    }
-    if (application.isNotEmpty) {
-      buffer.writeln('应用信息:');
-      for (final line in application) {
-        buffer.writeln(line);
-      }
-    }
-    if (custom.isNotEmpty) {
-      buffer.writeln('编译信息:');
-      for (final line in custom) {
-        buffer.writeln(line);
-      }
-    }
-  }
-  return DiagnosticsSanitizer.sanitize(buffer.toString().trimRight());
-}
-
-String _buildSanitizedReportText(Report report) {
-  final buffer = StringBuffer()
-    ..writeln(
-      '时间: ${DiagnosticsSanitizer.sanitize(report.dateTime.toIso8601String())}',
-    )
-    ..writeln(
-      '错误: ${DiagnosticsSanitizer.sanitize(report.error.toString().trim())}',
-    );
-  final stack = report.stackTrace?.toString();
-  if (stack != null && stack.trim().isNotEmpty && stack.trim() != 'null') {
-    buffer
-      ..writeln('堆栈:')
-      ..writeln(DiagnosticsSanitizer.sanitize(stack));
-  }
-  return DiagnosticsSanitizer.sanitize(buffer.toString().trimRight());
-}
 
 class LogsPage extends StatefulWidget {
   const LogsPage({super.key});
@@ -149,11 +54,11 @@ class _LogsPageState extends State<LogsPage> {
       try {
         final log = Report.fromJson(jsonDecode(i));
         return _ExpandedItem(log);
-      } catch (_) {
+      } catch (e, s) {
         return _ExpandedItem(
           Report(
-            '此条日志格式异常，已跳过原始内容',
-            null,
+            'Parse log failed: $e\n\n\n$i',
+            s,
             DateTime.now(),
             const {},
             const {},
@@ -168,73 +73,19 @@ class _LogsPageState extends State<LogsPage> {
     }
   }
 
-  Future<String> _buildDiagnosticLogText() async {
-    final now = DateTime.now();
-    final info = _deviceInfo?.item;
-    final buffer = StringBuffer()
-      ..writeln('PiliPlus 脱敏诊断日志')
-      ..writeln('时间: ${now.toIso8601String()}')
-      ..writeln(
-        '系统: ${DiagnosticsSanitizer.sanitize(Platform.operatingSystemVersion)}',
-      );
-    if (info != null) {
-      for (final line in _whitelistedEntries(info.$2, _safeApplicationKeys)) {
-        buffer.writeln(line);
-      }
-      for (final line in _whitelistedEntries(info.$1, _safeDeviceKeys)) {
-        buffer.writeln('设备 $line');
-      }
-      for (final line in _whitelistedEntries(info.$3, _safeCustomKeys)) {
-        buffer.writeln(line);
-      }
-    }
-    if (Platform.isIOS) {
-      final failures = LoggerUtils.playbackFailures;
-      buffer.writeln('播放故障记录共 ${failures.length} 条（最新在前）');
-      for (final failure in failures) {
-        buffer.writeln(failure);
-      }
-      try {
-        buffer.writeln(
-          DiagnosticsSanitizer.sanitize(await IosDisplayMonitor.exportReport()),
-        );
-      } catch (_) {
-        buffer.writeln('屏幕能力暂不可用');
-      }
-    }
-    final entries = List<_ExpandedItem<Report>>.of(logsContent);
-    buffer.writeln('错误记录共 ${entries.length} 条');
-    for (final entry in entries) {
-      buffer
-        ..writeln()
-        ..writeln(_buildSanitizedReportText(entry.item));
-    }
-    return DiagnosticsSanitizer.sanitize(buffer.toString().trimRight());
-  }
-
-  Future<void> copyLogs() async {
-    final text = await _buildDiagnosticLogText();
-    await Utils.copyText(
-      '```\n$text```',
+  void copyLogs() {
+    Utils.copyText(
+      '```\n${logsContent.join('\n\n')}```',
       needToast: false,
     );
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('已复制脱敏诊断日志'),
+          content: Text('复制成功'),
           duration: _snackBarDisplayDuration,
         ),
       );
     }
-  }
-
-  Future<void> exportLogs() async {
-    final now = DateTime.now();
-    final text = await _buildDiagnosticLogText();
-    await StorageUtils.saveBytes2File(
-      name: 'PiliPlus_error_logs_${DateFormatUtils.only0_9.format(now)}.txt',
-      bytes: utf8.encode(DiagnosticsSanitizer.sanitize(text)),
-    );
   }
 
   Future<void> clearLogs() async {
@@ -290,11 +141,7 @@ class _LogsPageState extends State<LogsPage> {
               ),
               PopupMenuItem(
                 onTap: copyLogs,
-                child: const Text('复制日志（已脱敏）'),
-              ),
-              PopupMenuItem(
-                onTap: exportLogs,
-                child: const Text('导出错误日志到文件（已脱敏）'),
+                child: const Text('复制日志'),
               ),
               PopupMenuItem(
                 onTap: () =>
@@ -310,9 +157,7 @@ class _LogsPageState extends State<LogsPage> {
           const SizedBox(width: 6),
         ],
       ),
-      body: logsContent.isNotEmpty ||
-              _deviceInfo != null ||
-              LoggerUtils.playbackFailures.isNotEmpty
+      body: logsContent.isNotEmpty || _deviceInfo != null
           ? Padding(
               padding: EdgeInsets.only(
                 left: padding.left + 12,
@@ -320,19 +165,6 @@ class _LogsPageState extends State<LogsPage> {
               ),
               child: CustomScrollView(
                 slivers: [
-                  if (LoggerUtils.playbackFailures.isNotEmpty)
-                    SliverToBoxAdapter(
-                      child: ExpansionTile(
-                        title: const Text('最近的播放故障'),
-                        children: [
-                          for (final entry in LoggerUtils.playbackFailures)
-                            ListTile(
-                              title: Text(entry),
-                              onTap: () => Utils.copyText(entry),
-                            ),
-                        ],
-                      ),
-                    ),
                   if (_deviceInfo != null)
                     SliverToBoxAdapter(
                       child: Padding(
@@ -395,9 +227,7 @@ class _InfoCard extends StatelessWidget {
                   style: const TextStyle(fontWeight: FontWeight.w500),
                 ),
                 TextSpan(
-                  text: DiagnosticsSanitizer.sanitize(
-                    entry.value.toString(),
-                  ),
+                  text: entry.value.toString(),
                 ),
               ],
             ),
@@ -432,11 +262,19 @@ class _InfoCard extends StatelessWidget {
             iconSize: 22,
             tooltip: '复制',
             onPressed: () {
-              final report = _buildSanitizedInfoText(info.item);
+              final report = Report(
+                '',
+                null,
+                DateTime(1970),
+                info.item.$1,
+                info.item.$2,
+                info.item.$3,
+                null,
+              ).formatInfo();
               Utils.copyText('```\n$report```', needToast: false);
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                  content: Text('已将脱敏后的相关信息复制至剪贴板'),
+                  content: Text('已将相关信息复制至剪贴板'),
                   duration: _snackBarDisplayDuration,
                 ),
               );
@@ -458,21 +296,9 @@ class _InfoCard extends StatelessWidget {
         ],
       ),
       if (info.isExpanded) ...[
-        _buildMapSection(
-          colorScheme.primary,
-          '设备信息',
-          _whitelistedMap(info.item.$1, _safeDeviceKeys),
-        ),
-        _buildMapSection(
-          colorScheme.primary,
-          '应用信息',
-          _whitelistedMap(info.item.$2, _safeApplicationKeys),
-        ),
-        _buildMapSection(
-          colorScheme.primary,
-          '编译信息',
-          _whitelistedMap(info.item.$3, _safeCustomKeys),
-        ),
+        _buildMapSection(colorScheme.primary, '设备信息', info.item.$1),
+        _buildMapSection(colorScheme.primary, '应用信息', info.item.$2),
+        _buildMapSection(colorScheme.primary, '编译信息', info.item.$3),
       ],
     ]);
   }
@@ -486,15 +312,8 @@ class _ReportCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = ColorScheme.of(context);
-    final safeError = DiagnosticsSanitizer.sanitize(
-      report.item.error.toString().trim(),
-    );
-    final rawStack = report.item.stackTrace?.toString();
-    final safeStack = rawStack == null
-        ? null
-        : DiagnosticsSanitizer.sanitize(rawStack);
     late final stackTrace = PrettyLogPrinter.formatStackString(
-      safeStack,
+      report.item.stackTrace?.toString(),
       -1,
     );
     final dateTime = DateFormatUtils.longFormatDs.format(report.item.dateTime);
@@ -508,7 +327,7 @@ class _ReportCard extends StatelessWidget {
               crossAxisAlignment: .start,
               children: [
                 Text(
-                  safeError,
+                  report.item.error.toString(),
                   style: const TextStyle(fontWeight: .bold, fontSize: 15),
                   maxLines: 2,
                   overflow: .ellipsis,
@@ -529,11 +348,10 @@ class _ReportCard extends StatelessWidget {
             iconSize: 22,
             tooltip: '复制',
             onPressed: () {
-              final text = _buildSanitizedReportText(report.item);
-              Utils.copyText('```\n$text```', needToast: false);
+              Utils.copyText('```\n$report```', needToast: false);
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text('已将 $dateTime 的脱敏日志复制至剪贴板'),
+                  content: Text('已将 $dateTime 复制至剪贴板'),
                   duration: _snackBarDisplayDuration,
                 ),
               );
@@ -573,7 +391,7 @@ class _ReportCard extends StatelessWidget {
             border: .all(color: colorScheme.outline.withValues(alpha: 0.5)),
           ),
           child: SelectionText(
-            safeError,
+            report.item.error.toString(),
             style: TextStyle(
               fontFamily: 'Monospace',
               color: colorScheme.onSurfaceVariant,

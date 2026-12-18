@@ -6,7 +6,7 @@ import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/dv_probe.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/windows_selection.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 
 import 'package:window_manager/window_manager.dart';

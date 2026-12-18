@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:PiliPlus/common/assets.dart';
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/cropped_image.dart';
@@ -35,9 +36,6 @@ import 'package:PiliPlus/pages/video/post_panel/popup_menu_text.dart';
 import 'package:PiliPlus/pages/video/post_panel/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/backend_feature_bounds.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
-import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
@@ -46,7 +44,6 @@ import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/gesture_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
-import 'package:PiliPlus/plugin/pl_player/view/flutter_subtitle_view.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/app_bar_ani.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/backward_seek.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/bottom_control.dart';
@@ -54,19 +51,22 @@ import 'package:PiliPlus/plugin/pl_player/widgets/common_btn.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/forward_seek.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/mpv_convert_webp.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/play_pause_btn.dart';
-import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
+import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
+import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
+import 'package:PiliPlus/utils/ios/pip_helper.dart';
 import 'package:PiliPlus/utils/mobile_observer.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/utils.dart';
-import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:collection/collection.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -135,7 +135,7 @@ class _LevelDrag {
 class _PLVideoPlayerState extends State<PLVideoPlayer>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   late AnimationController _animationController;
-  late final VideoController? videoController;
+  late VideoController videoController;
   late final CommonIntroController introController = widget.introController!;
   PgcIntroController get pgcController => introController as PgcIntroController;
   UgcIntroController get ugcController => introController as UgcIntroController;
@@ -155,33 +155,18 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   GestureType? _gestureType;
   Offset? _initialFocalPoint;
   _LevelDrag? _levelDrag;
-  final Set<int> _activePointers = <int>{};
-
-  void _notifyZoomBlocked() {
-    final bounds = plPlayerController.backendBounds;
-    if (bounds.supportsZoomPan) return;
-    final reason = bounds.zoomPanBlockedReason;
-    if (reason == null) return;
-    EasyThrottle.throttle(
-      'plPlayerZoomBlocked',
-      const Duration(milliseconds: 800),
-      () => SmartDialog.showToast(reason),
-    );
-  }
 
   /// Native HDR/DV output lives in a child HWND, so Flutter's Transform cannot
   /// move it. These gestures drive mpv's video-* properties instead.
   bool _windowsPanning = false;
   Offset? _windowsPanLast;
   double? _windowsZoomGestureStart;
-  bool _nativeGeometrySyncScheduled = false;
-  Timer? _nativeGeometryRetry;
-  int _nativeGeometryRetries = 0;
+  bool _windowsGeometrySyncScheduled = false;
+  Timer? _windowsGeometryRetry;
+  int _windowsGeometryRetries = 0;
 
   WindowsGeometryStore get _windowsGeometry =>
       plPlayerController.windowsGeometry;
-  WindowsGeometryStore get _iosGeometry => plPlayerController.iosGeometry;
-  double? _iosZoomGestureStart;
 
   bool _pauseDueToPauseUponEnteringBackgroundMode = false;
 
@@ -305,14 +290,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       vsync: this,
       duration: const Duration(milliseconds: 100),
     );
-    videoController = plPlayerController.videoController;
+    videoController = plPlayerController.videoController!;
     if (videoController is WindowsOutput) {
       _windowsGeometry.addListener(_onWindowsGeometryChanged);
       _onWindowsGeometryChanged();
-    }
-    if (videoController is IosVideoOutput) {
-      _iosGeometry.addListener(_onIosGeometryChanged);
-      _onIosGeometryChanged();
     }
 
     if (PlatformUtils.isMobile) {
@@ -383,13 +364,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (Platform.isIOS) {
-      plPlayerController.onIosAppLifecycle(state);
-      return;
-    }
+    // Keep playing in the PiP window.
+    if (Platform.isIOS && IOSPipHelper.isActive) return;
     if (!plPlayerController.continuePlayInBackground.value) {
       if (const <AppLifecycleState>[.paused, .detached].contains(state)) {
-        if (plPlayerController.enginePlaying) {
+        final player = plPlayerController.videoPlayerController;
+        if (player != null && player.state.playing) {
           _pauseDueToPauseUponEnteringBackgroundMode = true;
           plPlayerController.pause();
         }
@@ -440,16 +420,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     _endLevelDrag(cancel: true);
     _brightnessTimer?.cancel();
     _brightnessListener?.cancel();
-    _nativeGeometryRetry?.cancel();
+    _windowsGeometryRetry?.cancel();
     _resetSubPaddingIfNeeded();
     _controlsListener?.cancel();
     _animationController.dispose();
     _transformationController.dispose();
     if (videoController is WindowsOutput) {
       _windowsGeometry.removeListener(_onWindowsGeometryChanged);
-    }
-    if (videoController is IosVideoOutput) {
-      _iosGeometry.removeListener(_onIosGeometryChanged);
     }
     _removeDmAction();
     if (PlatformUtils.isMobile) {
@@ -555,12 +532,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       BottomControlType.superResolution => Obx(
         () {
           final type = plPlayerController.superResolutionType.value;
-          final bounds = plPlayerController.backendBounds;
-          final suffix = bounds.suspendsAnime4KForHdr
-              ? '（HDR 暂挂）'
-              : !bounds.supportsAnime4K
-              ? '（当前不可用）'
-              : '';
           return PopupMenuButton<SuperResolutionType>(
             tooltip: '超分辨率',
             requestFocus: false,
@@ -588,7 +559,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Text(
-                '${type.label}$suffix',
+                type.label,
                 style: const TextStyle(color: Colors.white, fontSize: 13),
               ),
             ),
@@ -690,33 +661,29 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       BottomControlType.fit => Obx(
         () {
           final fit = plPlayerController.videoFit.value;
-          final bounds = plPlayerController.backendBounds;
           return PopupMenuButton<VideoFitType>(
             tooltip: '画面比例',
             requestFocus: false,
             initialValue: fit,
             color: Colors.black.withValues(alpha: 0.8),
             itemBuilder: (context) {
-              return VideoFitType.values.map(
-                (boxFit) {
-                  final supported = bounds.supportsFit(boxFit);
-                  return PopupMenuItem<VideoFitType>(
-                    height: 35,
-                    padding: const EdgeInsets.only(left: 30),
-                    value: boxFit,
-                    onTap: () => plPlayerController.toggleVideoFit(boxFit),
-                    child: Text(
-                      supported ? boxFit.desc : '${boxFit.desc}（不支持）',
-                      style: TextStyle(
-                        color: supported
-                            ? Colors.white
-                            : const Color(0x80FFFFFF),
-                        fontSize: 13,
+              return VideoFitType.values
+                  .map(
+                    (boxFit) => PopupMenuItem<VideoFitType>(
+                      height: 35,
+                      padding: const EdgeInsets.only(left: 30),
+                      value: boxFit,
+                      onTap: () => plPlayerController.toggleVideoFit(boxFit),
+                      child: Text(
+                        boxFit.desc,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
                       ),
                     ),
-                  );
-                },
-              ).toList();
+                  )
+                  .toList();
             },
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -902,9 +869,22 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                       if (currentVideoQa.code == item.quality) {
                         return;
                       }
-                      await videoDetailController.selectVideoQuality(
-                        item.quality!,
-                      );
+                      final int quality = item.quality!;
+                      final newQa = VideoQuality.fromCode(quality);
+                      videoDetailController
+                        ..plPlayerController.cacheVideoQa = newQa.code
+                        ..currentVideoQa.value = newQa
+                        ..updatePlayer();
+
+                      // update
+                      if (!plPlayerController.tempPlayerConf) {
+                        GStorage.setting.put(
+                          await ConnectivityUtils.isWiFi
+                              ? SettingBoxKey.defaultVideoQa
+                              : SettingBoxKey.defaultVideoQaCellular,
+                          quality,
+                        );
+                      }
                     },
                     child: Text(
                       item.newDesc ?? item.quality.toString(),
@@ -1093,11 +1073,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onScaleUpdate(double scale) {
-    if (!plPlayerController.backendBounds.supportsZoomPan) {
-      showRestoreScaleBtn.value = false;
-      _notifyZoomBlocked();
-      return;
-    }
     showRestoreScaleBtn.value = scale != 1.0;
   }
 
@@ -1133,7 +1108,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         ..seekToPos = null;
     } else {
       plPlayerController.position.value =
-          plPlayerController.currentPosition.inSeconds;
+          plPlayerController.videoPlayerController?.state.position.inSeconds ??
+          0;
     }
     plPlayerController.onSeekEnd();
   }
@@ -1364,10 +1340,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   (bool, bool)? _pendingFullScreenToggle;
 
   void _onPointerDown(PointerDownEvent event) {
-    if (PlatformUtils.isMobile) {
-      _activePointers.add(event.pointer);
-      if (_activePointers.length >= 2) _notifyZoomBlocked();
-    }
     if (PlatformUtils.isDesktop) {
       final buttons = event.buttons;
       final isSecondaryBtn = buttons == kSecondaryMouseButton;
@@ -1402,7 +1374,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPointerUp(PointerUpEvent event) {
-    _activePointers.remove(event.pointer);
     final pending = _pendingFullScreenToggle;
     if (pending == null || event.buttons != 0) {
       return;
@@ -1420,24 +1391,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
-    _activePointers.remove(event.pointer);
     _endLevelDrag(cancel: true);
     _pendingFullScreenToggle = null;
   }
 
   void _onPointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
     if (plPlayerController.controlsLock.value) return;
-    if (videoController is IosVideoOutput &&
-        (event.scale != 1 || !_iosGeometry.value.isDefault)) {
-      if (_gestureType == .horizontal) _onHorizontalDragEnd();
-      _gestureType = null;
-      return;
-    }
-    if (event.scale != 1.0 &&
-        !plPlayerController.backendBounds.supportsZoomPan) {
-      _notifyZoomBlocked();
-      return;
-    }
     if (_gestureType == null) {
       final pan = event.pan;
       if (pan.distanceSquared < 1) return;
@@ -1505,12 +1464,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       valueListenable: output.ready,
       builder: (context, _, _) => LayoutBuilder(
         builder: (context, constraints) {
-          _scheduleNativeGeometrySync(
-            output,
-            _windowsGeometry,
-            constraints.biggest,
-            () => output.ready.value,
-          );
+          _scheduleWindowsGeometrySync(output, constraints.biggest);
           return Listener(
             behavior: HitTestBehavior.opaque,
             onPointerSignal: _onWindowsPointerSignal,
@@ -1530,48 +1484,39 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     );
   }
 
-  void _scheduleNativeGeometrySync(
-    Object output,
-    WindowsGeometryStore geometry,
-    Size viewport,
-    bool Function() ready,
-  ) {
-    if (_nativeGeometrySyncScheduled) return;
-    _nativeGeometrySyncScheduled = true;
+  void _scheduleWindowsGeometrySync(WindowsOutput output, Size viewport) {
+    if (_windowsGeometrySyncScheduled) return;
+    _windowsGeometrySyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _nativeGeometrySyncScheduled = false;
-      if (mounted) _syncNativeGeometry(output, geometry, viewport, ready);
+      _windowsGeometrySyncScheduled = false;
+      if (mounted) _syncWindowsGeometry(output, viewport);
     });
   }
 
-  void _syncNativeGeometry(
-    Object output,
-    WindowsGeometryStore geometry,
-    Size viewport,
-    bool Function() ready,
-  ) {
+  void _syncWindowsGeometry(WindowsOutput output, Size viewport) {
     final player = plPlayerController.videoPlayerController;
-    bool currentAndReady() =>
-        mounted &&
-        identical(plPlayerController.videoController, output) &&
-        ready();
     if (player == null ||
-        !viewport.isFinite ||
-        viewport.isEmpty ||
-        !currentAndReady()) {
+        !identical(plPlayerController.videoController, output) ||
+        !output.ready.value) {
       return;
     }
-    geometry
-      ..bind(player, ready: currentAndReady)
+    _windowsGeometry
+      ..bind(
+        player,
+        ready: () =>
+            mounted &&
+            output.ready.value &&
+            identical(plPlayerController.videoController, output),
+      )
       ..updateViewport(viewport);
-    final info = geometry.refreshVideoInfo();
-    _nativeGeometryRetry?.cancel();
+    final info = _windowsGeometry.refreshVideoInfo();
+    _windowsGeometryRetry?.cancel();
     if (info != null) {
-      _nativeGeometryRetries = 0;
-    } else if (mounted && _nativeGeometryRetries < 20) {
-      _nativeGeometryRetries++;
-      _nativeGeometryRetry = Timer(const Duration(milliseconds: 250), () {
-        if (mounted) _syncNativeGeometry(output, geometry, viewport, ready);
+      _windowsGeometryRetries = 0;
+    } else if (mounted && _windowsGeometryRetries < 20) {
+      _windowsGeometryRetries++;
+      _windowsGeometryRetry = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) _syncWindowsGeometry(output, viewport);
       });
     }
   }
@@ -1579,45 +1524,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   void _onWindowsGeometryChanged() {
     if (!mounted || !plPlayerController.nativeHdr) return;
     showRestoreScaleBtn.value = !_windowsGeometry.value.isDefault;
-  }
-
-  void _onIosGeometryChanged() {
-    if (mounted) showRestoreScaleBtn.value = !_iosGeometry.value.isDefault;
-  }
-
-  bool get _iosGestureReady {
-    final output = videoController;
-    return output is IosVideoOutput &&
-        !plPlayerController.controlsLock.value &&
-        plPlayerController.isIosGeometryReady(output);
-  }
-
-  void _onIosMultiTouchStart(ScaleStartDetails _) {
-    _iosZoomGestureStart = _iosGestureReady ? _iosGeometry.value.zoom : null;
-  }
-
-  void _onIosMultiTouchUpdate(ScaleUpdateDetails details) {
-    final start = _iosZoomGestureStart;
-    if (start == null || !_iosGestureReady || details.pointerCount < 2) return;
-    final flipX = plPlayerController.flipX.value;
-    final flipY = plPlayerController.flipY.value;
-    final previous = details.localFocalPoint - details.focalPointDelta;
-    final delta = details.focalPointDelta;
-    _iosGeometry
-      ..zoomAt(
-        start * details.scale,
-        focal: Offset(
-          flipX ? maxWidth - previous.dx : previous.dx,
-          flipY ? maxHeight - previous.dy : previous.dy,
-        ),
-      )
-      ..panBy(
-        Offset(flipX ? -delta.dx : delta.dx, flipY ? -delta.dy : delta.dy),
-      );
-  }
-
-  void _onIosMultiTouchEnd(ScaleEndDetails _) {
-    _iosZoomGestureStart = null;
   }
 
   void _onWindowsPointerDown(PointerDownEvent event) {
@@ -1721,22 +1627,6 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       fontSize: 12,
     );
     final isLive = plPlayerController.isLive;
-    final detailController = widget.videoDetailController;
-    final backend = plPlayerController.playbackBackend;
-    // 受控验证（P8 本地样片、P9 在线双轨）不挂原视频字幕，也不触碰原字幕网络。
-    final isVerificationSession =
-        plPlayerController.isVerificationSession ||
-        plPlayerController.isLocalVerification ||
-        (detailController?.isLocalVerificationActive ?? false);
-    final hasFormalSystemSession =
-        detailController != null &&
-        backend == PlaybackBackend.avPlayerFormal &&
-        plPlayerController.systemFor(detailController.videoPlayerKey) != null;
-    final useFlutterSubtitle =
-        !isLive &&
-        detailController != null &&
-        !isVerificationSession &&
-        (hasFormalSystemSession || backend == PlaybackBackend.iosMpvEdr);
 
     final child = Stack(
       fit: StackFit.passthrough,
@@ -1752,36 +1642,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         if (widget.danmuWidget case final danmaku?)
           Positioned.fill(top: 4, child: danmaku),
 
-        if (detailController case final detail? when useFlutterSubtitle)
-          Positioned.fill(
-            child: IgnorePointer(
-              ignoring: !plPlayerController.enableDragSubtitle,
-              child: Obx(() {
-                final document =
-                    detail.vttSubtitlesIndex.value > 0 &&
-                        detail.cid.value == plPlayerController.cid
-                    ? detail.subtitleDocument.value
-                    : null;
-                return FlutterSubtitleView(
-                  controller: plPlayerController,
-                  document: document,
-                  configuration: plPlayerController.subtitleConfig.value,
-                  playbackSpeed: plPlayerController.playbackSpeed,
-                  delay: Duration(milliseconds: detail.subtitleDelayMs.value),
-                  enableDragSubtitle: plPlayerController.enableDragSubtitle,
-                  onUpdatePadding: plPlayerController.onUpdatePadding,
-                );
-              }),
-            ),
-          ),
-        if (videoController case final subtitleController?
-            when !isLive && !useFlutterSubtitle)
+        if (!isLive)
           Positioned.fill(
             child: IgnorePointer(
               ignoring: !plPlayerController.enableDragSubtitle,
               child: Obx(
                 () => SubtitleView(
-                  controller: subtitleController,
+                  controller: videoController,
                   configuration: plPlayerController.subtitleConfig.value,
                   enableDragSubtitle: plPlayerController.enableDragSubtitle,
                   onUpdatePadding: plPlayerController.onUpdatePadding,
@@ -2091,12 +1958,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                       ),
                       onPressed: () async {
                         showRestoreScaleBtn.value = false;
-                        if (videoController is WindowsOutput) {
+                        if (plPlayerController.nativeHdr) {
                           _windowsGeometry.reset();
-                          return;
-                        }
-                        if (videoController is IosVideoOutput) {
-                          _iosGeometry.reset();
                           return;
                         }
                         final animController = AnimationController(
@@ -2305,15 +2168,58 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         ],
 
         Obx(() {
-          final buffering = plPlayerController.isBuffering.value;
           if (plPlayerController.dataStatus.loading ||
-              (buffering && plPlayerController.playerStatus.isPlaying)) {
-            return PlayerBuffering(
-              buffered: buffering ? plPlayerController.buffered.value : null,
-              onTap: plPlayerController.refreshPlayer,
+              (plPlayerController.isBuffering.value &&
+                  plPlayerController.playerStatus.isPlaying)) {
+            return Center(
+              child: GestureDetector(
+                onTap: plPlayerController.refreshPlayer,
+                child: Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      colors: [Colors.black26, Colors.transparent],
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Image.asset(
+                        Assets.buffering,
+                        height: 25,
+                        cacheHeight: 25.cacheSize(context),
+                        semanticLabel: "加载中",
+                        color: Colors.white,
+                      ),
+                      if (plPlayerController.isBuffering.value)
+                        Obx(() {
+                          final buffered = plPlayerController.buffered.value;
+                          if (buffered == 0) {
+                            return const Text(
+                              '加载中...',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                              ),
+                            );
+                          }
+                          return Text(
+                            DurationUtils.formatDuration(buffered),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
+                          );
+                        }),
+                    ],
+                  ),
+                ),
+              ),
             );
+          } else {
+            return const SizedBox.shrink();
           }
-          return const SizedBox.shrink();
         }),
 
         /// 点击 快进/快退
@@ -2393,149 +2299,76 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   Widget get _videoWidget {
-    final texture = videoController;
-    final iosNative = texture is IosVideoOutput;
-    final native = texture == null || iosNative;
-    if (texture is IosVideoOutput) {
-      _scheduleNativeGeometrySync(
-        texture,
-        _iosGeometry,
-        Size(maxWidth, maxHeight),
-        () => plPlayerController.isIosGeometryReady(texture),
-      );
-    }
     return Container(
       clipBehavior: .none,
       width: maxWidth,
       height: maxHeight,
-      color: native ? Colors.transparent : widget.fill,
+      color: widget.fill,
       child: Obx(
-        () {
-          final bounds = plPlayerController.backendBounds;
-          return MouseInteractiveViewer(
-            scaleEnabled:
-                !iosNative &&
-                !plPlayerController.controlsLock.value &&
-                bounds.supportsZoomPan,
-            pointerSignalFallback: plPlayerController.enableScrollVolume
-                ? _onPointerSignal
-                : null,
-            onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
-            onPointerPanZoomEnd: _onPointerPanZoomEnd,
-            onPointerDown: _onPointerDown,
-            onPointerUp: _onPointerUp,
-            onPointerCancel: _onPointerCancel,
-            onMultiTouchStart: iosNative ? _onIosMultiTouchStart : null,
-            onMultiTouchUpdate: iosNative ? _onIosMultiTouchUpdate : null,
-            onMultiTouchEnd: iosNative ? _onIosMultiTouchEnd : null,
-            onPanStart: _onPanStart,
-            onPanUpdate: _onPanUpdate,
-            onPanEnd: _onPanEnd,
-            onScaleUpdate: _onScaleUpdate,
-            scaleGestureRecognizer: _scaleGestureRecognizer,
-            panEnabled: false,
-            minScale: plPlayerController.enableShrinkVideoSize ? 0.75 : 1,
-            maxScale: 2.0,
-            boundaryMargin: plPlayerController.enableShrinkVideoSize
-                ? const .all(double.infinity)
-                : .zero,
-            panAxis: .aligned,
-            transformationController: _transformationController,
-            childKey: _videoKey,
-            child: RepaintBoundary(
-              key: _videoKey,
-              child: native
-                  ? const ColoredBox(color: Colors.transparent)
-                  : Obx(
-                      () {
-                        final videoFit = plPlayerController.videoFit.value;
-                        return Transform.flip(
-                          flipX: plPlayerController.flipX.value,
-                          flipY: plPlayerController.flipY.value,
-                          child: FittedBox(
-                            fit: videoFit.boxFit,
-                            alignment: widget.alignment,
-                            child: SimpleVideo(
-                              controller: texture,
-                              fill: widget.fill,
-                              aspectRatio: videoFit.aspectRatio,
-                            ),
-                          ),
-                        );
-                      },
+        () => MouseInteractiveViewer(
+          scaleEnabled: !plPlayerController.controlsLock.value,
+          pointerSignalFallback: plPlayerController.enableScrollVolume
+              ? _onPointerSignal
+              : null,
+          onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
+          onPointerPanZoomEnd: _onPointerPanZoomEnd,
+          onPointerDown: _onPointerDown,
+          onPointerUp: _onPointerUp,
+          onPointerCancel: _onPointerCancel,
+          onPanStart: _onPanStart,
+          onPanUpdate: _onPanUpdate,
+          onPanEnd: _onPanEnd,
+          onScaleUpdate: _onScaleUpdate,
+          scaleGestureRecognizer: _scaleGestureRecognizer,
+          panEnabled: false,
+          minScale: plPlayerController.enableShrinkVideoSize ? 0.75 : 1,
+          maxScale: 2.0,
+          boundaryMargin: plPlayerController.enableShrinkVideoSize
+              ? const .all(double.infinity)
+              : .zero,
+          panAxis: .aligned,
+          transformationController: _transformationController,
+          childKey: _videoKey,
+          child: RepaintBoundary(
+            key: _videoKey,
+            child: Obx(
+              () {
+                final videoFit = plPlayerController.videoFit.value;
+                return Transform.flip(
+                  flipX: plPlayerController.flipX.value,
+                  flipY: plPlayerController.flipY.value,
+                  child: FittedBox(
+                    fit: videoFit.boxFit,
+                    alignment: widget.alignment,
+                    child: SimpleVideo(
+                      controller: videoController,
+                      fill: widget.fill,
+                      aspectRatio: videoFit.aspectRatio,
                     ),
+                  ),
+                );
+              },
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
 
-  bool _isHdrVideoItem(VideoItem item) => !TrackSelection.ordinary(item);
-
-  String? _webpVideoUrl(VideoItem item) {
-    final direct = item.baseUrl?.trim();
-    if (direct != null && direct.isNotEmpty) return direct;
-    final urls = item.playUrls.toList();
-    if (urls.isEmpty) return null;
-    try {
-      final selected = VideoUtils.getCdnUrl(urls).trim();
-      return selected.isEmpty ? null : selected;
-    } on Object {
-      return null;
-    }
-  }
-
   Future<void> _screenshotWebp() async {
+    if (plPlayerController.nativeHdr) {
+      SmartDialog.showToast('HDR 输出暂不支持动态截图');
+      return;
+    }
+    final videoInfo = videoDetailController.data;
+    final ids = videoInfo.dash!.video!.availableVideoQualities;
+    final video = videoDetailController.findVideoByQa(ids.min);
+
+    String? url = video.baseUrl;
+    if (url == null) return;
+    VideoQuality qa = video.quality;
+
     final ctr = plPlayerController;
-    final detail = videoDetailController;
-    final videoInfo = detail.data;
-    final tracks = videoInfo.dash?.video;
-    if (tracks == null || tracks.isEmpty) {
-      SmartDialog.showToast('没有可导出的视频轨道');
-      return;
-    }
-    final ids = tracks.availableVideoQualities;
-    if (ids.isEmpty) {
-      SmartDialog.showToast('没有可导出的视频轨道');
-      return;
-    }
-    late final VideoItem video;
-    try {
-      video = detail.findVideoByQa(ids.min);
-    } catch (_) {
-      SmartDialog.showToast('无法确定要导出的视频轨道');
-      return;
-    }
-    String? url = _webpVideoUrl(video);
-    if (url == null) {
-      SmartDialog.showToast('缺少视频地址，无法导出');
-      return;
-    }
-    bool sourceHdr = _isHdrVideoItem(video);
-    final initialSupport = ctr.backendBounds.webpExport(sourceHdr: sourceHdr);
-    if (!initialSupport.supported) {
-      SmartDialog.showToast(initialSupport.reason ?? '当前输出不支持导出动态截图');
-      return;
-    }
-
-    final session = ctr.playbackSessionId;
-    final contentCid = detail.cid.value;
-    final contentBvid = detail.bvid;
-    final contentAid = detail.aid;
-    final backend = ctr.backendBounds.backend;
-    final firstVideo = detail.firstVideo;
-    bool stillCurrent() =>
-        mounted &&
-        !detail.isClosed &&
-        detail.cid.value == contentCid &&
-        detail.bvid == contentBvid &&
-        detail.aid == contentAid &&
-        identical(detail.firstVideo, firstVideo) &&
-        identical(detail.data, videoInfo) &&
-        ctr.playbackSessionId == session &&
-        ctr.backendBounds.backend == backend;
-
     final theme = Theme.of(context);
     final currentPos = ctr.positionInMilliseconds / 1000.0;
     final duration = ctr.durationInMilliseconds / 1000.0;
@@ -2545,26 +2378,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       category: SegmentType.sponsor,
       actionType: ActionType.skip,
     );
-    final wasPlaying = ctr.enginePlaying;
-    if (wasPlaying) {
-      try {
-        await ctr.pause();
-      } on Object {
-        // 暂停失败仍允许继续选择片段，只是结束时无需恢复播放。
-      }
-      if (!stillCurrent()) return;
-    }
-    Future<void> restorePlayback() async {
-      if (wasPlaying && stillCurrent() && !ctr.enginePlaying) {
-        await ctr.play();
-      }
-    }
+    final isPlay = ctr.playerStatus.isPlaying;
+    if (isPlay) ctr.pause();
 
-    VideoQuality qa = video.quality;
     WebpPreset preset = WebpPreset.def;
-    final formats = videoInfo.supportFormats ?? const <FormatItem>[];
 
-    if (!mounted) return;
     final success =
         await showDialog<bool>(
           context: context,
@@ -2580,49 +2398,27 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                   currentPos: () => currentPos,
                   videoDuration: duration,
                 ),
-                PopupMenuText<int>(
+                PopupMenuText(
                   title: '选择画质',
                   value: () => qa.code,
                   onSelected: (value) {
-                    final VideoItem candidate;
-                    try {
-                      candidate = detail.findVideoByQa(value);
-                    } catch (_) {
-                      SmartDialog.showToast('所选画质不可用');
-                      return false;
-                    }
-                    final candidateUrl = _webpVideoUrl(candidate);
-                    if (candidateUrl == null) {
-                      SmartDialog.showToast('所选画质缺少视频地址，无法导出');
-                      return false;
-                    }
-                    final candidateHdr = _isHdrVideoItem(candidate);
-                    final support = ctr.backendBounds.webpExport(
-                      sourceHdr: candidateHdr,
-                    );
-                    if (!support.supported) {
-                      SmartDialog.showToast(
-                        support.reason ?? '当前输出不支持导出该轨道',
-                      );
-                      return false;
-                    }
-                    url = candidateUrl;
-                    qa = candidate.quality;
-                    sourceHdr = candidateHdr;
+                    final video = videoDetailController.findVideoByQa(value);
+                    url = video.baseUrl;
+                    qa = video.quality;
                     return false;
                   },
-                  itemBuilder: (context) => formats
+                  itemBuilder: (context) => videoInfo.supportFormats!
                       .map(
-                        (i) => PopupMenuItem<int>(
-                          enabled: i.quality != null && ids.contains(i.quality),
-                          value: i.quality ?? -1,
+                        (i) => PopupMenuItem(
+                          enabled: ids.contains(i.quality),
+                          value: i.quality,
                           child: Text(i.newDesc ?? ''),
                         ),
                       )
                       .toList(),
                   getSelectTitle: (_) => qa.shortDesc,
                 ),
-                PopupMenuText<WebpPreset>(
+                PopupMenuText(
                   title: 'webp预设',
                   value: () => preset,
                   onSelected: (value) {
@@ -2630,12 +2426,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                     return false;
                   },
                   itemBuilder: (context) => WebpPreset.values
-                      .map(
-                        (i) => PopupMenuItem<WebpPreset>(
-                          value: i,
-                          child: Text(i.name),
-                        ),
-                      )
+                      .map((i) => PopupMenuItem(value: i, child: Text(i.name)))
                       .toList(),
                   getSelectTitle: (i) => '${i.name}(${i.desc})',
                 ),
@@ -2667,61 +2458,20 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           ),
         ) ??
         false;
-    if (!mounted) return;
-    if (!stillCurrent()) {
-      if (success) {
-        SmartDialog.showToast('播放内容已变化，已取消导出');
-      }
-      return;
-    }
-    if (!success) {
-      await restorePlayback();
-      return;
-    }
-    final exportUrl = url;
-    if (exportUrl == null || exportUrl.trim().isEmpty) {
-      SmartDialog.showToast('缺少视频地址，无法导出');
-      await restorePlayback();
-      return;
-    }
-    if (!segment.first.isFinite ||
-        !segment.second.isFinite ||
-        segment.first < 0 ||
-        segment.second <= segment.first) {
-      SmartDialog.showToast('导出时间段无效');
-      await restorePlayback();
-      return;
-    }
-    final exportBounds = ctr.backendBounds;
-    final exportSupport = exportBounds.webpExport(sourceHdr: sourceHdr);
-    if (!exportSupport.supported) {
-      SmartDialog.showToast(exportSupport.reason ?? '当前输出不支持导出动态截图');
-      await restorePlayback();
-      return;
-    }
+    if (!success) return;
 
     final progress = 0.0.obs;
-    final baseName =
-        '$contentCid-${segment.first.toStringAsFixed(3)}_${segment.second.toStringAsFixed(3)}';
-    final name = '$baseName.webp';
-    var file = '';
-    var attempt = 0;
-    do {
-      final stamp = DateTime.now().microsecondsSinceEpoch;
-      final suffix = attempt == 0 ? '$stamp' : '${stamp}_$attempt';
-      file = '$tmpDirPath/${baseName}_$suffix.webp';
-      attempt++;
-    } while (File(file).existsSync());
+    final name =
+        '${ctr.cid}-${segment.first.toStringAsFixed(3)}_${segment.second.toStringAsFixed(3)}.webp';
+    final file = '$tmpDirPath/$name';
 
     final mpv = MpvConvertWebp(
-      exportUrl,
+      url!,
       file,
       segment.first,
       segment.second,
       progress: progress,
       preset: preset,
-      bounds: exportBounds,
-      sourceHdr: sourceHdr,
     );
     final future = mpv.convert().whenComplete(
       () => SmartDialog.dismiss(status: SmartStatus.loading),
@@ -2734,36 +2484,16 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         if (progress.value < 1.0) {
           mpv.dispose();
         }
-        var ok = false;
-        try {
-          ok = await future;
-        } on Object {
-          ok = false;
+        if (await future) {
+          await ImageUtils.saveFileImg(
+            filePath: file,
+            fileName: name,
+            needToast: true,
+          );
+        } else {
+          SmartDialog.showToast('转码出现错误或已取消');
         }
-        if (ok) {
-          if (stillCurrent()) {
-            await ImageUtils.saveFileImg(
-              filePath: file,
-              fileName: name,
-              needToast: true,
-            );
-          } else {
-            try {
-              final temp = File(file);
-              if (temp.existsSync()) temp.deleteSync();
-            } on Object {
-              // 清理旧会话临时文件失败不影响提示。
-            }
-            if (mounted) {
-              SmartDialog.showToast('播放内容已变化，未保存导出文件');
-            }
-          }
-        } else if (mounted) {
-          SmartDialog.showToast(mpv.failureReason ?? '转码出现错误或已取消');
-        }
-        if (mounted) {
-          await restorePlayback();
-        }
+        if (isPlay) ctr.play();
       },
     );
   }

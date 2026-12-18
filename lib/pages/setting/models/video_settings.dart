@@ -6,7 +6,6 @@ import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/pages/setting/models/model.dart';
 import 'package:PiliPlus/pages/setting/widgets/ordered_multi_select_dialog.dart';
 import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/dynamic_range_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
 import 'package:PiliPlus/utils/filtering_text.dart';
@@ -137,14 +136,6 @@ List<SettingsModel> get videoSettings => [
         '首选解码格式：${(Pref.preferCodecsCellular.map((i) => i.name).join(","))}，请根据设备支持情况与需求调整',
     onTap: _showCellularCodecsDialog,
   ),
-  if (Platform.isIOS)
-    NormalModel(
-      title: '视频动态范围',
-      leading: const Icon(Icons.hdr_on_outlined),
-      getSubtitle: () =>
-          '当前：${Pref.dynamicRangeMode.label}。仅影响视频输出策略，不修改系统 HDR 设置',
-      onTap: _showDynamicRangeModeDialog,
-    ),
   if (kDebugMode || Platform.isAndroid)
     NormalModel(
       title: '音频输出设备',
@@ -407,28 +398,6 @@ Future<void> _showCellularCodecsDialog(
     await GStorage.setting.put(
       SettingBoxKey.preferCodecsCellular,
       res.map((i) => i.name).toList(),
-    );
-    setState();
-  }
-}
-
-Future<void> _showDynamicRangeModeDialog(
-  BuildContext context,
-  VoidCallback setState,
-) async {
-  final res = await showDialog<DynamicRangeMode>(
-    context: context,
-    builder: (context) => SelectDialog<DynamicRangeMode>(
-      title: '视频动态范围',
-      value: Pref.dynamicRangeMode,
-      values: DynamicRangeMode.values.map((e) => (e, e.label)).toList(),
-      subtitleBuilder: (context, index, mode) => Text(mode.description),
-    ),
-  );
-  if (res != null) {
-    await GStorage.setting.put(
-      SettingBoxKey.dynamicRangeMode,
-      res.storageValue,
     );
     setState();
   }
