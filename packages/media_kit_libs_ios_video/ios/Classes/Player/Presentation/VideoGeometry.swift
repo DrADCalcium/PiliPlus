@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Coordinates are UIKit points. Fit precedes gesture zoom. Flips operate
 /// in viewport space after rotation, exactly like the original video-only

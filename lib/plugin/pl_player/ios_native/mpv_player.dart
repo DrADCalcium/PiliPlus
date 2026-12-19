@@ -108,7 +108,8 @@ final class IosMpvPlayer extends PlatformPlayer implements NativePlayer {
         errorController.add(switch (reason) {
           'network' => 'Failed to open https://',
           'codec' => 'Could not open codec',
-          'renderer' => 'Cannot open native output',
+          'renderer' =>
+            'Cannot open native output (${event['step']} ${event['code']})',
           'expired401' || 'expired403' || 'expired404' || 'expired410' =>
             'Failed to open https:// (${(reason as String).substring(7)})',
           _ => 'Cannot open media',
