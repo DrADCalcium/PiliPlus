@@ -10,7 +10,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private let close = UIButton(type: .system)
   private let table = UITableView(frame: .zero, style: .plain)
   private let options: PlayerMap
-  private let rows: [PlayerMap]
+  private var rows: [PlayerMap]
   private var finish: FlutterResult?
   private let update: (PlayerMap) -> Void
   private var compact: Bool { options.flag("popup") }
@@ -111,6 +111,17 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       title.frame = CGRect(x: 14, y: 0, width: max(1, w - 60), height: 45)
       close.frame = CGRect(x: w - 45, y: 0, width: 45, height: 45)
       table.frame = CGRect(x: 0, y: 45, width: w, height: max(1, h - 45))
+    }
+  }
+
+  func changeNote(_ data: PlayerMap) {
+    guard let request = data["request"] as? Int, request == options["request"] as? Int,
+          let row = data["index"] as? Int, rows.indices.contains(row), finish != nil else { return }
+    rows[row]["note"] = data.string("note")
+    let index = IndexPath(row: row, section: 0)
+    if let cell = table.cellForRow(at: index) {
+      cell.detailTextLabel?.text = data.string("note")
+      cell.setNeedsLayout()
     }
   }
 

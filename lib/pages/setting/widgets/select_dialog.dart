@@ -10,7 +10,6 @@ import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:material_ui/material_ui.dart';
 
 class SelectDialog<T> extends StatelessWidget {
@@ -82,12 +81,57 @@ class CdnSelectDialog extends StatefulWidget {
 }
 
 class _CdnSelectDialogState extends State<CdnSelectDialog> {
-  late final List<ValueNotifier<String?>> _cdnResList;
-  late final List<CancelToken?> _tokens;
-  late final bool _cdnSpeedTest;
+  late final CdnSpeedProbe probe;
 
   @override
   void initState() {
+    super.initState();
+    probe = CdnSpeedProbe(widget.sample);
+  }
+
+  @override
+  void dispose() {
+    probe.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SelectDialog<CDNService>(
+      title: 'CDN 设置',
+      values: CDNService.values.map((i) => (i, i.desc)).toList(),
+      value: VideoUtils.cdnService,
+      subtitleBuilder: probe.enabled
+          ? (context, index, type) {
+              final item = probe.result(index);
+              return ValueListenableBuilder(
+                valueListenable: item,
+                builder: (context, value, _) {
+                  return Text(
+                    value ?? '---',
+                    style: const TextStyle(fontSize: 13),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  );
+                },
+              );
+            }
+          : null,
+    );
+  }
+}
+
+/// One cancellable measurement session shared by both presentations.
+final class CdnSpeedProbe {
+  late final List<ValueNotifier<String?>> _cdnResList;
+  late final List<CancelToken?> _tokens;
+  late final bool _cdnSpeedTest;
+  bool mounted = true;
+  final BaseItem? sample;
+  bool get enabled => _cdnSpeedTest;
+  ValueNotifier<String?> result(int index) => _cdnResList[index];
+
+  CdnSpeedProbe(this.sample) {
     _cdnSpeedTest = Pref.cdnSpeedTest;
     if (_cdnSpeedTest) {
       _dio =
@@ -109,11 +153,11 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
       _tokens = List.generate(length, (_) => CancelToken());
       _startSpeedTest();
     }
-    super.initState();
   }
 
-  @override
   void dispose() {
+    if (!mounted) return;
+    mounted = false;
     if (_cdnSpeedTest) {
       for (final e in _tokens) {
         e?.cancel();
@@ -123,7 +167,6 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
       }
       _dio.close(force: true);
     }
-    super.dispose();
   }
 
   Future<BaseItem> _getSampleUrl() async {
@@ -141,10 +184,10 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
 
   Future<void> _startSpeedTest() async {
     try {
-      final videoItem = widget.sample ?? await _getSampleUrl();
+      final videoItem = sample ?? await _getSampleUrl();
       await _testAllCdnServices(videoItem);
     } catch (e) {
-      if (kDebugMode) debugPrint('CDN speed test failed: $e');
+      // A signed CDN URL may occur in the original exception.
     }
   }
 
@@ -211,6 +254,7 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
   }
 
   void _updateSpeedResult(int index, int downloaded, int duration) {
+    if (!mounted || duration <= 0) return;
     final speed = (downloaded / duration).toStringAsPrecision(3);
     _cdnResList[index].value = '${speed}MB/s';
   }
@@ -219,50 +263,13 @@ class _CdnSelectDialogState extends State<CdnSelectDialog> {
     _tokens
       ..[index]?.cancel()
       ..[index] = null;
+    if (!mounted) return;
     final item = _cdnResList[index];
     if (item.value != null) return;
-
-    if (kDebugMode) debugPrint('CDN speed test error: $error');
-    if (!mounted) return;
-    String message;
-    if (error is DioException) {
-      final statusCode = error.response?.statusCode;
-      if (statusCode != null && 400 <= statusCode && statusCode < 500) {
-        message = '此视频可能无法替换为该CDN';
-      } else {
-        message = error.toString();
-      }
-    } else {
-      message = error.toString();
-    }
-    if (message.isEmpty) {
-      message = '测速失败';
-    }
+    final status = error is DioException ? error.response?.statusCode : null;
+    final message = status != null && status >= 400 && status < 500
+        ? '此视频可能无法替换为该CDN'
+        : '测速失败';
     item.value = message;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SelectDialog<CDNService>(
-      title: 'CDN 设置',
-      values: CDNService.values.map((i) => (i, i.desc)).toList(),
-      value: VideoUtils.cdnService,
-      subtitleBuilder: _cdnSpeedTest
-          ? (context, index, type) {
-              final item = _cdnResList[index];
-              return ValueListenableBuilder(
-                valueListenable: item,
-                builder: (context, value, _) {
-                  return Text(
-                    value ?? '---',
-                    style: const TextStyle(fontSize: 13),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  );
-                },
-              );
-            }
-          : null,
-    );
   }
 }

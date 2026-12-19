@@ -263,6 +263,22 @@ Future<void> testHUD(void Function(String) record) async {
   await overlay.invokeMethod('closePanel');
   if ((await sheet)?['index'] != -1)
     throw StateError('Native panel did not cancel');
+  for (final options in [
+    {'title': '定时关闭', 'time': true, 'minutes': 75},
+    {
+      'title': '播放地址',
+      'fields': [
+        {'label': 'Video Url', 'value': 'test', 'url': true},
+        {'label': 'Audio Url', 'value': '', 'url': true},
+      ],
+    },
+  ]) {
+    final prompt = overlay.invokeMapMethod('form', options);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await overlay.invokeMethod('closePanel');
+    if (await prompt != null) throw StateError('Form cancellation failed');
+  }
+  record('Swift schedule picker and source editor cancel OK');
   await overlay.invokeMethod('controls', {...menu, 'visible': false});
   if ((await overlay.invokeMapMethod('diagnostics'))?['thin'] != true) {
     throw StateError('Missing thin bar');

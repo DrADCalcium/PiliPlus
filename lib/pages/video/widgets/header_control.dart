@@ -781,32 +781,7 @@ class HeaderControlState extends State<HeaderControl>
                   dense: true,
                   onTap: () async {
                     Get.back();
-                    try {
-                      final result = await FilePicker.pickFile(
-                        type: .custom,
-                        allowedExtensions: SubtitleUtils.exts,
-                      );
-                      if (result != null) {
-                        final file = result.xFile;
-                        final path = file.path;
-                        final name = file.name;
-                        final length = videoDetailCtr.subtitles.length;
-                        await videoDetailCtr.loadFileSubtitle(
-                          path: path,
-                          fileName: name,
-                        );
-                        videoDetailCtr.subtitles.add(
-                          Subtitle(
-                            id: null,
-                            lan: '',
-                            lanDoc: name.split('.').firstOrNull ?? name,
-                          ),
-                        );
-                        await videoDetailCtr.setSubtitle(length + 1);
-                      }
-                    } catch (e) {
-                      SmartDialog.showToast('加载字幕失败');
-                    }
+                    await PlayerFileActions.load(videoDetailCtr);
                   },
                   leading: const Icon(Icons.file_open_outlined, size: 20),
                   title: const Text('加载字幕', style: titleStyle),
@@ -901,7 +876,7 @@ class HeaderControlState extends State<HeaderControl>
     String? dynamicRange,
     IosDisplayMonitor? iosDisplay,
   }) {
-    final snapshot = _PlaybackInfoSnapshot.capture(
+    final snapshot = PlaybackInfoSnapshot.capture(
       controller: controller,
       player: player,
       dynamicRange: dynamicRange,
@@ -915,13 +890,7 @@ class HeaderControlState extends State<HeaderControl>
     }
 
     Future<void> saveDiagnosticFile() async {
-      final text = DiagnosticsSanitizer.sanitize(snapshot.exportText);
-      final now = DateTime.now();
-      await StorageUtils.saveBytes2File(
-        name:
-            'PiliPlus_playback_diagnostics_${DateFormat('yyyyMMdd_HHmmss').format(now)}.txt',
-        bytes: utf8.encode(text),
-      );
+      await snapshot.save();
     }
 
     showDialog(
@@ -1317,48 +1286,7 @@ class HeaderControlState extends State<HeaderControl>
             return DialogOption(
               onPressed: () async {
                 Get.back();
-                final url = item.subtitleUrl;
-                if (url == null || url.isEmpty) return;
-                try {
-                  final Uint8List bytes;
-                  switch (format) {
-                    case .vtt || .srt:
-                      var subtitle = format == .vtt
-                          ? videoDetailCtr.vttSubtitles[i]?.id
-                          : null;
-                      if (subtitle == null) {
-                        final res = await VideoHttp.getSubtitles(
-                          url,
-                          format: format,
-                        );
-                        if (res == null) return;
-                        subtitle = res;
-                        if (format == .vtt) {
-                          videoDetailCtr.vttSubtitles[i] = (
-                            isData: true,
-                            id: res,
-                          );
-                        }
-                      }
-                      bytes = utf8.encode(subtitle);
-                    case .json:
-                      final res = await SubtitleUtils.getSubtitle(url);
-                      if (res == null) return;
-                      bytes = res;
-                  }
-                  final videoDetail = introController.videoDetail.value;
-                  final name =
-                      '${videoDetail.title}-${videoDetail.owner?.name}(${videoDetail.owner?.mid})-${videoDetailCtr.bvid}-${videoDetailCtr.cid.value}-${item.lanDoc}.${format.name}'
-                          .replaceAll(
-                            Platform.isWindows ? RegExp(r'[<>:/\\|?*"]') : '/',
-                            '_',
-                          );
-                  // Reserved characters may not be used in file names. See: https://docs.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions
-                  StorageUtils.saveBytes2File(name: name, bytes: bytes);
-                } catch (_) {
-                  Utils.reportError('保存字幕失败');
-                  SmartDialog.showToast('保存字幕失败');
-                }
+                await PlayerFileActions.exportSubtitle(videoDetailCtr, introController, i, format);
               },
               child: Text(item.lanDoc ?? item.lan),
             );
@@ -2404,15 +2332,100 @@ class _WindowsGeometrySettings extends StatelessWidget {
   }
 }
 
-class _PlaybackInfoRow {
-  const _PlaybackInfoRow(this.title, this.value);
+/// Shared by the Flutter menu and the iOS player. These functions run only
+/// after the user requests file selection or a specific export.
+abstract final class PlayerFileActions {
+  static Future<void> load(VideoDetailController videoDetailCtr) async {
+    final content = videoDetailCtr.cid.value;
+    try {
+      final result = await FilePicker.pickFile(
+        type: .custom,
+        allowedExtensions: SubtitleUtils.exts,
+      );
+      if (result != null && !videoDetailCtr.isClosed && videoDetailCtr.cid.value == content) {
+        final file = result.xFile;
+        final path = file.path;
+        final name = file.name;
+        final length = videoDetailCtr.subtitles.length;
+        await videoDetailCtr.loadFileSubtitle(
+          path: path,
+          fileName: name,
+        );
+        videoDetailCtr.subtitles.add(
+          Subtitle(
+            id: null,
+            lan: '',
+            lanDoc: name.split('.').firstOrNull ?? name,
+          ),
+        );
+        await videoDetailCtr.setSubtitle(length + 1);
+      }
+    } catch (e) {
+      SmartDialog.showToast('加载字幕失败');
+    }
+  }
+
+  static Future<void> exportSubtitle(
+    VideoDetailController videoDetailCtr,
+    CommonIntroController introController,
+    int i,
+    SubtitleFormat format,
+  ) async {
+    final item = videoDetailCtr.subtitles[i];
+    final url = item.subtitleUrl;
+    if (url == null || url.isEmpty) return;
+    try {
+      final Uint8List bytes;
+      switch (format) {
+        case .vtt || .srt:
+          var subtitle = format == .vtt
+              ? videoDetailCtr.vttSubtitles[i]?.id
+              : null;
+          if (subtitle == null) {
+            final res = await VideoHttp.getSubtitles(
+              url,
+              format: format,
+            );
+            if (res == null) return;
+            subtitle = res;
+            if (format == .vtt) {
+              videoDetailCtr.vttSubtitles[i] = (
+                isData: true,
+                id: res,
+              );
+            }
+          }
+          bytes = utf8.encode(subtitle);
+        case .json:
+          final res = await SubtitleUtils.getSubtitle(url);
+          if (res == null) return;
+          bytes = res;
+      }
+      final videoDetail = introController.videoDetail.value;
+      final name =
+          '${videoDetail.title}-${videoDetail.owner?.name}(${videoDetail.owner?.mid})-${videoDetailCtr.bvid}-${videoDetailCtr.cid.value}-${item.lanDoc}.${format.name}'
+              .replaceAll(
+                Platform.isWindows ? RegExp(r'[<>:/\\|?*"]') : '/',
+                '_',
+              );
+      // Reserved characters may not be used in file names. See: https://docs.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions
+      await StorageUtils.saveBytes2File(name: name, bytes: bytes);
+    } catch (_) {
+      Utils.reportError('保存字幕失败');
+      SmartDialog.showToast('保存字幕失败');
+    }
+  }
+}
+
+class PlaybackInfoRow {
+  const PlaybackInfoRow(this.title, this.value);
 
   final String title;
   final String value;
 }
 
-class _PlaybackInfoSnapshot {
-  const _PlaybackInfoSnapshot({
+class PlaybackInfoSnapshot {
+  const PlaybackInfoSnapshot({
     required this.hasController,
     required this.structuredReport,
     required this.structuredExportReport,
@@ -2420,7 +2433,7 @@ class _PlaybackInfoSnapshot {
     required this.rows,
   });
 
-  factory _PlaybackInfoSnapshot.capture({
+  factory PlaybackInfoSnapshot.capture({
     PlPlayerController? controller,
     Object? player,
     String? dynamicRange,
@@ -2480,7 +2493,7 @@ class _PlaybackInfoSnapshot {
       }
     }
 
-    return _PlaybackInfoSnapshot(
+    return PlaybackInfoSnapshot(
       hasController: controller != null,
       structuredReport: structured,
       structuredExportReport: structuredExport,
@@ -2493,7 +2506,17 @@ class _PlaybackInfoSnapshot {
   final String? structuredReport;
   final String? structuredExportReport;
   final String? dynamicRange;
-  final List<_PlaybackInfoRow> rows;
+  final List<PlaybackInfoRow> rows;
+
+  Future<void> save() async {
+    final text = DiagnosticsSanitizer.sanitize(exportText);
+    final now = DateTime.now();
+    await StorageUtils.saveBytes2File(
+      name:
+          'PiliPlus_playback_diagnostics_${DateFormat('yyyyMMdd_HHmmss').format(now)}.txt',
+      bytes: utf8.encode(text),
+    );
+  }
 
   bool get isEmpty =>
       structuredReport == null &&
@@ -2519,7 +2542,7 @@ class _PlaybackInfoSnapshot {
   }
 }
 
-List<_PlaybackInfoRow> _readPlayerInfoRows(Object? player) {
+List<PlaybackInfoRow> _readPlayerInfoRows(Object? player) {
   if (player == null) return const [];
 
   String? sanitize(Object? value) {
@@ -2616,11 +2639,11 @@ List<_PlaybackInfoRow> _readPlayerInfoRows(Object? player) {
   }
 
   return [
-    _PlaybackInfoRow('Resolution', readResolution()),
-    _PlaybackInfoRow('Media', readMediaCount()),
-    _PlaybackInfoRow('rate', readRate()),
-    _PlaybackInfoRow('Volume', readVolume()),
-    _PlaybackInfoRow('hwdec', readHwdec()),
+    PlaybackInfoRow('Resolution', readResolution()),
+    PlaybackInfoRow('Media', readMediaCount()),
+    PlaybackInfoRow('rate', readRate()),
+    PlaybackInfoRow('Volume', readVolume()),
+    PlaybackInfoRow('hwdec', readHwdec()),
   ];
 }
 

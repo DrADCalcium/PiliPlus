@@ -53,10 +53,11 @@ final class IosMenuItem {
     bool multiline = false,
     this.tap,
     this.hold,
+    this.liveNote,
   }) : change = null,
        data = {
          'label': label,
-         'note': ?note,
+         'note': ?liveNote?.value ?? note,
          'enabled': enabled,
          'selected': selected,
          'detail': detail,
@@ -69,15 +70,18 @@ final class IosMenuItem {
     String label,
     bool active,
     ValueChanged<bool> changed, {
+    bool enabled = true,
     String? note,
     IconData? icon,
   }) : data = {
          'label': label,
          'toggle': true,
+         'enabled': enabled,
          'value': active,
          'note': ?note,
          if (icon != null) ...iosGlyph(icon),
        },
+       liveNote = null,
        tap = null,
        hold = null,
        change = ((value, end) {
@@ -108,12 +112,14 @@ final class IosMenuItem {
          'unit': unit,
          'factor': factor,
        },
+       liveNote = null,
        tap = null,
        hold = null,
        change = ((value, end) {
          if (value is num && (end || continuous)) changed(value.toDouble());
        });
 
+  final ValueNotifier<String?>? liveNote;
   final PlayerFields data;
   final VoidCallback? tap;
   final VoidCallback? hold;
@@ -125,6 +131,15 @@ final class IosMenu {
   final IosPresentation view;
   final _offsets = <String, double>{};
   int _request = 0;
+  final _unlisten = <VoidCallback>[];
+
+  void _stopWatching() {
+    for (final stop in _unlisten) {
+      stop();
+    }
+    _unlisten.clear();
+  }
+
   List<IosMenuItem>? _active;
   bool get shown => _active != null;
   bool _closed = false;
@@ -140,6 +155,7 @@ final class IosMenu {
         i >= current.length) {
       return;
     }
+    if (current[i].data['enabled'] == false) return;
     current[i].change?.call(args['value'], args['ended'] == true);
   }
 
@@ -154,7 +170,23 @@ final class IosMenu {
   }) async {
     if (!view.ready || _closed || items.isEmpty) return false;
     final serial = ++_request;
+    _stopWatching();
     _active = items;
+    for (final (index, item) in items.indexed) {
+      final note = item.liveNote;
+      if (note == null) continue;
+      void sendNote() {
+        if (_closed || serial != _request) return;
+        view.send('panelNote', {
+          'request': serial,
+          'index': index,
+          'note': note.value ?? '',
+        });
+      }
+
+      note.addListener(sendNote);
+      _unlisten.add(() => note.removeListener(sendNote));
+    }
     final offsetKey = key ?? title;
     final result = await view.request<Map>('panel', {
       'request': serial,
@@ -168,6 +200,7 @@ final class IosMenu {
       'rows': [for (final item in items) item.data],
     });
     if (_closed || _request != serial) return false;
+    _stopWatching();
     _active = null;
     if (result == null) return false;
     if (result['offset'] case final num offset) {
@@ -188,6 +221,7 @@ final class IosMenu {
   void close() {
     _request++;
     if (shown) view.send('closePanel');
+    _stopWatching();
     _active = null;
   }
 

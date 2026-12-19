@@ -46,7 +46,17 @@ class ShutdownTimerService {
 
   bool _isWaiting = false;
   bool get isWaiting => _isWaiting;
-  bool _waitUntilCompleted = false;
+  bool waitUntilCompleted = false;
+
+  static const scheduleMinutes = {0, 15, 30, 45, 60};
+  int get selectedMinutes => _durationInMinutes;
+  bool get exitAfterTimer => _shutdownType == .exit;
+  set exitAfterTimer(bool value) => _shutdownType = value ? .exit : .pause;
+  String durationLabel(int minutes) => minutes == 0 ? '禁用' : _format(minutes);
+  void schedule(int minutes) {
+    if (minutes < 0 || minutes > 24 * 60 + 59) return;
+    _startShutdownTimer(minutes);
+  }
 
   void _stopTimer() {
     if (_shutdownTimer != null) {
@@ -83,7 +93,7 @@ class ShutdownTimerService {
         final isPlaying =
             this.isPlaying?.call() ?? player?.playerStatus.isPlaying ?? false;
         if (isPlaying) {
-          if (_waitUntilCompleted) {
+          if (waitUntilCompleted) {
             _isWaiting = true;
           } else {
             _durationInMinutes = 0;
@@ -92,7 +102,7 @@ class ShutdownTimerService {
           }
         }
       case .exit:
-        if (_waitUntilCompleted) {
+        if (waitUntilCompleted) {
           final isPlaying =
               this.isPlaying?.call() ??
               PlPlayerController.instance?.playerStatus.isPlaying ??
@@ -239,10 +249,9 @@ class ShutdownTimerService {
     required bool isFullScreen,
     bool isLive = false,
   }) {
-    const Set<int> scheduleTimeMinutes = {0, 15, 30, 45, 60};
     const TextStyle titleStyle = TextStyle(fontSize: 14);
     if (isLive) {
-      _waitUntilCompleted = false;
+      waitUntilCompleted = false;
     }
 
     final child = ShutdownPanel(
@@ -266,7 +275,7 @@ class ShutdownTimerService {
                   ],
                 ),
                 const SizedBox(height: 10),
-                ...{...scheduleTimeMinutes, _durationInMinutes}
+                ...{...scheduleMinutes, _durationInMinutes}
                     .sorted(Comparable.compare)
                     .map(
                       (minutes) => ListTile(
@@ -301,7 +310,7 @@ class ShutdownTimerService {
                   Builder(
                     builder: (context) {
                       void onChanged([_]) {
-                        _waitUntilCompleted = !_waitUntilCompleted;
+                        waitUntilCompleted = !waitUntilCompleted;
                         (context as Element).markNeedsBuild();
                       }
 
@@ -313,7 +322,7 @@ class ShutdownTimerService {
                           alignment: .centerRight,
                           scale: 0.8,
                           child: Switch(
-                            value: _waitUntilCompleted,
+                            value: waitUntilCompleted,
                             onChanged: onChanged,
                           ),
                         ),

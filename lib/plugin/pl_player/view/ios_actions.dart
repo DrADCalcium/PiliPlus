@@ -247,6 +247,18 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     if (phase != 'tap' && phase != 'hold') return;
     final hold = phase == 'hold';
     switch (id) {
+      case 'settings':
+        _iosSettings();
+      case 'dmOptions':
+        _iosDanmakuSettings();
+      case 'schedule':
+        _iosSchedule();
+      case 'route':
+        _iosRoutes();
+      case 'gain':
+        _iosGain();
+      case 'info':
+        _iosDiagnostics();
       case 'chrome':
         p.controls = !p.showControls.value;
       case 'lock':
@@ -432,7 +444,7 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     return shown;
   }
 
-  void _qualityPicker() {
+  void _qualityPicker({bool detailed = false}) {
     final p = plPlayerController;
     if (p.isLive) {
       final live = _liveBar.liveRoomCtr;
@@ -448,19 +460,32 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     }
     final detail = videoDetailController;
     final available = detail.data.dash?.video?.availableVideoQualities;
-    _sheet('画质', [
+    if (available == null) {
+      SmartDialog.showToast('当前视频不支持选择画质');
+      return;
+    }
+    _sheet(detailed ? '选择画质' : '画质', [
+      if (detailed)
+        IosMenuItem(
+          '画质说明',
+          icon: Icons.info_outline,
+          tap: () => SmartDialog.showToast(
+            '标灰画质需要bilibili会员（已是会员？请关闭无痕模式）；4k和杜比视界播放效果可能不佳',
+          ),
+        ),
       for (final format in detail.data.supportFormats ?? [])
         if (format.quality case final int quality)
           IosMenuItem(
             format.newDesc ?? quality.toString(),
             selected: detail.currentVideoQa.value?.code == quality,
-            enabled: available?.contains(quality) == true,
+            enabled: available.contains(quality),
             tap: () {
-              if (detail.currentVideoQa.value?.code != quality) {
+              if (detail.currentVideoQa.value?.code != quality ||
+                  detailed && detail.canRetryCurrentQuality) {
                 detail.selectVideoQuality(quality);
               }
             },
           ),
-    ], anchor: 'qa');
+    ], anchor: detailed ? null : 'qa');
   }
 }

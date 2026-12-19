@@ -22,6 +22,8 @@ import 'package:PiliPlus/models/common/sponsor_block/post_segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/super_resolution_type.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
+import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
@@ -29,6 +31,8 @@ import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/live_room/widgets/bottom_control.dart'
     as live_bottom;
 import 'package:PiliPlus/pages/live_room/widgets/header_control.dart';
+import 'package:PiliPlus/pages/setting/models/play_settings.dart' show kMaxVolume, kMinVolume;
+import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart' show CdnSpeedProbe;
 import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/pgc/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/controller.dart';
@@ -48,7 +52,10 @@ import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
+import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
+import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/gesture_type.dart';
@@ -62,7 +69,12 @@ import 'package:PiliPlus/plugin/pl_player/widgets/forward_seek.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/mpv_convert_webp.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/play_pause_btn.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
+import 'package:PiliPlus/services/shutdown_timer_service.dart' show ShutdownTimerService, shutdownTimerService;
+import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
+import 'package:PiliPlus/utils/connectivity_utils.dart';
+import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
@@ -98,6 +110,8 @@ import 'package:screen_brightness_platform_interface/screen_brightness_platform_
 
 part 'ios_actions.dart';
 part 'ios_controls.dart';
+part 'ios_settings.dart';
+part 'ios_overlay_settings.dart';
 part 'widgets.dart';
 
 class PLVideoPlayer extends StatefulWidget {
@@ -158,6 +172,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   IosDanmaku? _nativeDanmaku;
   final _nativePlaying = false.obs;
   IosMenu? _nativeMenu;
+  int _formSerial = 0;
+  bool _formOpen = false;
+  late final VoidCallback _openIosSettings = _iosSettings;
+  late final bool Function() _closeIosPanel = _dismissIosPanel;
   Future<void> _nativeSpeed = Future<void>.value();
   int _previewRevision = 0;
   int? _previewPage;
@@ -183,6 +201,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       _nativePlaying.value = player.enginePlaying;
       player.addEngineStatusListener(_nativeStatus);
       _nativeMenu = IosMenu(view);
+      if (!player.isLive) player.iosOpenSettings = _openIosSettings;
+      player.iosDismissPanel = _closeIosPanel;
     }
     final adapter = _nativeDanmaku = IosDanmaku(
       view, () => player.playbackSpeed, () => player.positionInMilliseconds,
@@ -534,6 +554,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     if (_presentation?.interactive == true) {
       _cancelIosGesture();
       plPlayerController.removeEngineStatusListener(_nativeStatus);
+      if (identical(plPlayerController.iosDismissPanel, _closeIosPanel)) {
+        plPlayerController.iosDismissPanel = null;
+      }
+      if (identical(plPlayerController.iosOpenSettings, _openIosSettings)) {
+        plPlayerController.iosOpenSettings = null;
+      }
+      _dismissIosPanel();
       _nativeMenu?.dispose();
     } else {
       _tapGestureRecognizer.dispose();

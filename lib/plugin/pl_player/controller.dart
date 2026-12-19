@@ -167,6 +167,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _isVertical = false;
 
   final iosRotation = 0.obs;
+  VoidCallback? iosOpenSettings;
+  bool Function()? iosDismissPanel;
   int? get iosPresentationEngine {
     if (!IosPlayerOptions.current.useOverlays || isVerificationSession) return null;
     if (_system case final system?) return system.id;
@@ -5780,7 +5782,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       SettingBoxKey.subtitleFontScale: subtitleFontScale,
       SettingBoxKey.subtitleFontScaleFS: subtitleFontScaleFS,
       SettingBoxKey.subtitlePaddingH: subtitlePaddingH,
-      SettingBoxKey.subtitlePaddingB: subtitlePaddingB,
+      SettingBoxKey.subtitlePaddingB: tmpSubtitlePaddingB ?? subtitlePaddingB,
       SettingBoxKey.subtitleBgOpacity: subtitleBgOpacity,
       SettingBoxKey.subtitleStrokeWidth: subtitleStrokeWidth,
       SettingBoxKey.subtitleFontWeight: subtitleFontWeight,
@@ -6084,6 +6086,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
 
+    if (iosDismissPanel?.call() == true) return;
     if (controlsLock.value) {
       onLockControl(false);
       return;

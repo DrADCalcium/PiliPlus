@@ -53,6 +53,24 @@ final class PlayerControls: UIView {
   private var previewHeight: CGFloat = 81
   private var listeners = [NSObjectProtocol]()
   private(set) var panel: PlayerPanel?
+  private var form: PlayerForm?
+
+  func closePanels() {
+    panel?.cancel()
+    form?.cancel()
+  }
+
+  func showForm(_ options: PlayerMap, result: @escaping FlutterResult) {
+    guard let window else { return result(nil) }
+    closePanels()
+    interrupt()
+    let entry = PlayerForm(options: options) { [weak self] value in
+      self?.form = nil
+      result(value)
+    }
+    form = entry
+    entry.present(in: window)
+  }
   var skipping: Bool { skipCount > 0 }
   private var live: Bool { config.flag("live") }
   var presented: Bool { config.flag("visible") && !config.flag("lock") }
@@ -163,7 +181,7 @@ final class PlayerControls: UIView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { interrupt(); panel?.cancel() }
+    if window == nil { interrupt(); closePanels() }
     refreshClock()
   }
 
@@ -194,7 +212,7 @@ final class PlayerControls: UIView {
     bottom.frame = CGRect(x: 0, y: h - bottomHeight, width: bounds.width, height: bottomHeight)
     topFade.frame = top.bounds
     bottomFade.frame = bottom.bounds
-    navigation.frame = CGRect(x: inset.left, y: inset.top + 12 + (hasClock ? 14 : 0), width: w, height: 34)
+    navigation.frame = CGRect(x: inset.left, y: inset.top + 12, width: w, height: 34)
     social.frame = CGRect(x: inset.left, y: navigation.frame.maxY, width: w, height: 34)
     transport.frame = CGRect(x: inset.left + pad, y: bottomHeight - inset.bottom - (live ? 47 : 46),
                              width: max(0, w - 2 * pad), height: 34)
@@ -313,6 +331,7 @@ final class PlayerControls: UIView {
     case "time":
       progress.progress(values.value("position"), total: values.value("total"), buffered: values.value("buffer"))
       updateTime()
+    case "panelNote": panel?.changeNote(values)
     case "thumbnail": thumbnail(values)
     case "dmMenu": showMessage(values)
     case "dmClose": if !dismissMessage() { canvas.resume() }
@@ -327,7 +346,7 @@ final class PlayerControls: UIView {
 
   func showPanel(_ options: PlayerMap, result: @escaping FlutterResult) {
     guard let window else { return result(nil) }
-    panel?.cancel()
+    closePanels()
     interrupt()
     let key = options.string("anchor")
     let button = transport.buttons[key] ?? navigation.buttons[key] ?? social.buttons[key]

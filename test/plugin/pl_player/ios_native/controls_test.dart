@@ -141,6 +141,27 @@ void main() {
     });
     expect(calls, hasLength(2));
   });
+  test(
+    'live notes detach on dismiss and ignore updates for a replaced panel',
+    () async {
+      final speed = ValueNotifier<String?>(null);
+      final pending = open([IosMenuItem('CDN', liveNote: speed)]);
+      speed.value = '2 MB/s';
+      expect(calls.last.method, 'panelNote');
+      expect(calls.last.arguments, {
+        'request': 1,
+        'index': 0,
+        'note': '2 MB/s',
+      });
+      menu.close();
+      speed.value = '4 MB/s';
+      expect(calls.last.method, 'closePanel');
+      replies.single.complete({'index': 0});
+      expect(await pending, isFalse);
+      speed.dispose();
+    },
+  );
+
   test('a stale sheet or a disabled row cannot dispatch an action', () async {
     var tapped = 0;
     final first = open([IosMenuItem('选集', tap: () => tapped++)]);

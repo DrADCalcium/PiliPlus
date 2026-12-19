@@ -740,10 +740,13 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                           style: const ButtonStyle(
                             padding: WidgetStatePropertyAll(EdgeInsets.zero),
                           ),
-                          onPressed: () =>
-                              (videoDetailController.headerCtrKey.currentState
-                                      as HeaderControlState?)
-                                  ?.showSettingSheet(),
+                          onPressed: () {
+                                final controller = videoDetailController;
+                                final action = controller.plPlayerController.iosOpenSettings;
+                                if (action != null) return action();
+                                (controller.headerCtrKey.currentState as HeaderControlState?)
+                                    ?.showSettingSheet();
+                              },
                           icon: Icon(
                             Icons.more_vert_outlined,
                             size: 19,

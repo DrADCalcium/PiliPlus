@@ -87,11 +87,14 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       guard let self, Self.registry.object(forKey: self.key) === self else { return result(nil) }
       let data = call.arguments as? [String: Any] ?? [:]
       switch call.method {
+      case "form":
+        guard let controls = self.root.controls else { return result(nil) }
+        controls.showForm(data, result: result)
       case "panel":
         guard let controls = self.root.controls else { return result(nil) }
         controls.showPanel(data, result: result)
       case "closePanel":
-        self.root.controls?.panel?.cancel()
+        self.root.controls?.closePanels()
         result(true)
       case "sync":
         if let media = data["media"] as? Double, let speed = data["rate"] as? Double {
@@ -121,7 +124,7 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
   func view() -> UIView { root }
 
   deinit {
-    root.controls?.panel?.cancel()
+    root.controls?.closePanels()
     channel.setMethodCallHandler(nil)
     if Self.registry.object(forKey: key) === self { Self.registry.removeObject(forKey: key) }
   }
