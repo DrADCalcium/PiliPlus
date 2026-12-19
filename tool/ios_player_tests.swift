@@ -15,7 +15,56 @@ struct PlayerTests {
     try testLease()
     testGeometry()
     testOverlay()
+    testControls()
     print("Native player tests passed")
+  }
+
+  static func testControls() {
+    let size = CGSize(width: 400, height: 240)
+    let p = PlayerGesture(size: size, config: ["quick":true, "levels":true, "slideFS":true])
+    precondition(p.doubleTap(99.9) == .left && p.doubleTap(100) == .center)
+    precondition(p.doubleTap(299) == .center && p.doubleTap(300) == .right)
+    precondition(PlayerGesture(size: size, config: [:]).doubleTap(0) == .center)
+    let center = CGPoint(x: 200, y: 120)
+    precondition(p.direction(from: center, to: CGPoint(x: 230, y: 130)) == nil)
+    precondition(p.direction(from: center, to: CGPoint(x: 231, y: 130)) == .horizontal)
+    precondition(p.direction(from: center, to: CGPoint(x: 200, y: 150)) == .fullScreen)
+    precondition(p.direction(from: CGPoint(x: 40, y: 120), to: CGPoint(x: 40, y: 100)) == .brightness)
+    precondition(p.direction(from: CGPoint(x: 360, y: 120), to: CGPoint(x: 360, y: 150)) == .volume)
+    precondition(!p.supportsPan(at: CGPoint(x: 24.9, y: 100)) && p.supportsPan(at: CGPoint(x: 25, y: 100)))
+    precondition(p.requestedScreen(dy: -3, current: false) == true)
+    let reverse = PlayerGesture(size: size, config: ["slideFS":true,"reverse":true])
+    precondition(reverse.requestedScreen(dy: -3, current: true) == false)
+    precondition(reverse.requestedScreen(dy: -2.5, current: true) == nil)
+    precondition(p.isCancel(CGPoint(x: 50,y: 30)) && p.isCancel(CGPoint(x: 350,y: 30)))
+    precondition(!p.isCancel(CGPoint(x: 51, y: 30)) && !p.isCancel(CGPoint(x: 30, y: 31)))
+    precondition(p.drag(origin: 10000, distance: 10, scale: 60000, total: 30000) == 11500)
+    precondition(p.drag(origin: 10000, distance: -100, scale: 60000, total: 30000) == 0)
+    precondition(p.drag(origin: 10000, distance: 300, scale: 60000, total: 30000) == 30000)
+    for mode in ["live", "lock"] {
+      let g = PlayerGesture(size: size, config: [mode:true, "quick":true])
+      precondition(g.doubleTap(0) == nil && g.direction(from: center, to: CGPoint(x: 300,y: 120)) == nil)
+    }
+    for (name, embedded, full) in [("alwaysShow",true,true),("alwaysHide",false,false),
+                                  ("onlyShowFullScreen",false,true),("onlyHideFullScreen",true,false)] {
+      for isFull in [false,true] {
+        for seeking in [false,true] {
+          let visible = PlayerBarGeometry.thinBar(name, full:isFull, controls:false, seeking:seeking, live:false)
+          precondition(visible == (seeking || (isFull ? full : embedded)))
+          precondition(!PlayerBarGeometry.thinBar(name, full:isFull, controls:true, seeking:seeking, live:false))
+          precondition(!PlayerBarGeometry.thinBar(name, full:isFull, controls:false, seeking:seeking, live:true))
+        }
+      }
+    }
+    let small = PlayerBarGeometry(available: 400, leading: 190, trailing: 310, titled: false)
+    precondition(small.scale == 0.8 && small.right == 152)
+    let wide = PlayerBarGeometry(available: 700, leading: 160, trailing: 200, titled: true)
+    precondition(wide.title == 340 && wide.right == 500)
+    for x in [CGFloat(4), 150, 399] {
+      let a = PlayerGesture.bubble(point: CGPoint(x: x, y: 220), item: CGRect(x: 0, y: 210, width: 400, height: 20),
+                                   width: 400, height: 240, count: 4)
+      precondition(a.frame.minX >= 8 && a.frame.maxX <= 392 && a.above && a.arrowX <= 154 && a.arrowX >= 6)
+    }
   }
 
   static func testOverlay() {

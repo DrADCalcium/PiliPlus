@@ -1,0 +1,103 @@
+import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+
+/// The two sides scale as one unit only when their intrinsic widths collide.
+/// A title takes just the remaining space and never pushes the actions away.
+struct PlayerBarGeometry {
+  let scale: CGFloat
+  let right: CGFloat
+  let title: CGFloat
+
+  init(available: CGFloat, leading: CGFloat, trailing: CGFloat, titled: Bool) {
+    let room = max(0, available)
+    let combined = max(0, leading + trailing)
+    scale = titled || combined == 0 ? 1 : min(1, room / combined)
+    title = max(0, room - combined)
+    right = room - trailing * scale
+  }
+
+  static func thinBar(_ policy: String, full: Bool, controls: Bool, seeking: Bool, live: Bool) -> Bool {
+    guard !live && !controls else { return false }
+    if seeking { return true }
+    switch policy {
+    case "alwaysShow": return true
+    case "onlyShowFullScreen": return full
+    case "onlyHideFullScreen": return !full
+    default: return false
+    }
+  }
+}
+
+struct PlayerGesture {
+  enum Pan { case horizontal, brightness, volume, fullScreen }
+  enum Tap { case center, left, right }
+  let size: CGSize
+  let locked: Bool
+  let live: Bool
+  let quick: Bool
+  let levels: Bool
+  let fullScreen: Bool
+  let reverse: Bool
+
+  init(size: CGSize, config: [String: Any]) {
+    self.size = size
+    locked = config["lock"] as? Bool == true
+    live = config["live"] as? Bool == true
+    quick = config["quick"] as? Bool == true
+    levels = config["levels"] as? Bool == true
+    fullScreen = config["slideFS"] as? Bool == true
+    reverse = config["reverse"] as? Bool == true
+  }
+
+  func doubleTap(_ x: CGFloat) -> Tap? {
+    if live || locked || size.width <= 0 { return nil }
+    if !quick { return .center }
+    if x < size.width / 4 { return .left }
+    if x < size.width * 0.75 { return .center }
+    return .right
+  }
+
+  func supportsPan(at point: CGPoint) -> Bool {
+    !locked && point.x >= 25 && point.x <= size.width - 25 &&
+      point.y >= 25 && point.y <= size.height - 25
+  }
+
+  func direction(from start: CGPoint, to end: CGPoint) -> Pan? {
+    guard supportsPan(at: start) else { return nil }
+    let x = abs(end.x - start.x), y = abs(end.y - start.y)
+    if x * x + y * y < 1 { return nil }
+    if x > 3 * y { return live ? nil : .horizontal }
+    guard y > 3 * x else { return nil }
+    if end.x < size.width / 3 { return levels ? .brightness : nil }
+    if end.x >= size.width * 2 / 3 { return levels ? .volume : nil }
+    return fullScreen ? .fullScreen : nil
+  }
+
+  func requestedScreen(dy: CGFloat, current: Bool) -> Bool? {
+    guard !locked && fullScreen && abs(dy) > 2.5 else { return nil }
+    let value = (dy < 0) != reverse
+    return value == current ? nil : value
+  }
+
+  func isCancel(_ point: CGPoint) -> Bool {
+    point.y <= size.height * 0.125 &&
+      (point.x <= size.width * 0.125 || point.x >= size.width * 0.875)
+  }
+
+  func drag(origin: Double, distance: CGFloat, scale: Double, total: Double) -> Double {
+    guard size.width > 0, total > 0, !live && !locked else { return origin }
+    let delta = (scale * Double(distance / size.width)).rounded()
+    return max(0, min(total, origin + delta))
+  }
+
+  static func bubble(point: CGPoint, item: CGRect, width: CGFloat, height: CGFloat,
+                     count: Int) -> (frame: CGRect, arrowX: CGFloat, above: Bool) {
+    let w = min(max(0, width - 16), CGFloat(count) * 40)
+    let x = max(8, min(width - w - 8, point.x - w / 2))
+    let above = item.maxY + 37 > height && item.minY >= 37
+    let y = above ? item.minY - 37 : min(max(0, height - 35), item.maxY + 2)
+    return (CGRect(x: x, y: y, width: w, height: 35), min(w - 6, max(6, point.x - x)), above)
+  }
+}
