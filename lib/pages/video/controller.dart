@@ -496,7 +496,10 @@ class VideoDetailController extends GetxController
   // 亮度
   double? brightness;
 
-  int? _rotate = PlatformUtils.isDesktop ? 0 : null;
+  int? _rotate =
+      PlatformUtils.isDesktop || IosPlayerOptions.current.nativeGeometry
+      ? 0
+      : null;
   int calcRotate(int value) => (_rotate! + value) % 360;
   set rotate(int value) {
     if (_rotate == value) return;
@@ -504,6 +507,11 @@ class VideoDetailController extends GetxController
     final blocked = bounds.rotationBlockedReason;
     if (blocked != null) {
       SmartDialog.showToast(blocked);
+      return;
+    }
+    if (plPlayerController.iosViewport != null) {
+      _rotate = value;
+      plPlayerController.iosRotation.value = value;
       return;
     }
     final player = plPlayerController.videoPlayerController;

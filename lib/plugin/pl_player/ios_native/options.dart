@@ -62,6 +62,7 @@ final class IosPlayerOptions {
       stage.index >= IosPlayerStage.overlays.index && danmaku;
   bool get useControls =>
       stage == IosPlayerStage.native && controls && useOverlays;
+  bool get nativeGeometry => stage.index >= IosPlayerStage.engines.index;
   bool get includeSdr => useNativeMpv && sdr;
   bool get includeLive => includeSdr && live;
   bool get keepHdrTrack =>

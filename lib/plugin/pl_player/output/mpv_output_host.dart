@@ -1,6 +1,8 @@
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_surface.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -91,6 +93,7 @@ final class MpvOutputHost {
     if (_ios case final mount?) {
       return mount.bind(player, hwdec, vf: _iosDolbyVf);
     }
+    if (player is IosMpvPlayer) return IosSdrOutput(player);
     final hwnd = _hwnd;
     if (hwnd == null) {
       return VideoController.create(

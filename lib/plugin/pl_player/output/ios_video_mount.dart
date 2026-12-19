@@ -4,7 +4,10 @@ import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_surface.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/viewport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
+import 'package:flutter/services.dart' show StandardMessageCodec;
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -132,11 +135,18 @@ final class IosVideoMount {
     }
   }
 
+  final IosViewport? viewport = IosPlayerOptions.current.useNativeMpv
+      ? IosViewport()
+      : null;
+
   Widget buildView() => IgnorePointer(
     child: UiKitView(
       key: ObjectKey(this),
       viewType: IosHdrSurface.viewType,
+      creationParams: viewport?.arguments,
+      creationParamsCodec: const StandardMessageCodec(),
       onPlatformViewCreated: (id) {
+        viewport?.attach();
         if (_cancelled) return;
         if (_created.isCompleted) {
           onFailure('视频宿主已被替换');

@@ -439,6 +439,9 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
       result(attachedViews.contains { $0.attachedHandle == handleValue && $0.hasPresentedFrame })
     case "outputEvidence":
       let view = attachedViews.first { $0.attachedHandle == handleValue }
+      if let w = args["width"] as? Int, let h = args["height"] as? Int {
+        (view?.superview as? VideoViewport)?.setVideoSize(CGSize(width: w, height: h))
+      }
       view?.commitEdrState(metadataPeak: args["metadataPeak"] as? Double)
       result(view?.layerEvidence)
     #endif

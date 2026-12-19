@@ -10,6 +10,7 @@ struct PlayerTests {
     try testDashIndex()
     try await testTransport()
     try testLease()
+    testGeometry()
     print("Native player tests passed")
   }
 
@@ -113,6 +114,35 @@ struct PlayerTests {
     await media.cancel(closing: true)
     let stale = try? await media.bytes(1, offset: 0, end: 1, initial: true)
     precondition(stale == nil)
+  }
+
+  static func testGeometry() {
+    var g = VideoGeometry()
+    g.viewport = CGSize(width: 400, height: 300)
+    g.source = CGSize(width: 160, height: 90)
+    let sizes: [(CGFloat, CGFloat)] = [
+      (400,300),(400,225),(1600.0/3,300),(400,225),(1600.0/3,300),
+      (160,90),(160,90),(400,300),(400,225)
+    ]
+    for (index, fit) in VideoGeometry.Fit.allCases.enumerated() {
+      g.fit = fit
+      precondition(abs(g.frame.width - sizes[index].0) < 0.001 && abs(g.frame.height - sizes[index].1) < 0.001)
+      precondition(abs(g.frame.midX - 200) < 0.001 && abs(g.frame.midY - 150) < 0.001)
+    }
+    g.fit = .contain
+    g.quarterTurns = 1
+    precondition(g.frame.width == 168.75 && g.frame.height == 300)
+    g.quarterTurns = 0
+    g.flipX = true
+    g.pinch(factor: 3, previous: CGPoint(x: 100, y: 150), current: CGPoint(x: 100, y: 150))
+    precondition(g.zoom == 2 && g.offset.x == 100)
+    g.pinch(factor: 1, previous: .zero, current: CGPoint(x: 9999, y: -9999))
+    precondition(g.offset == CGPoint(x: 200, y: -75))
+    g.shrink = true
+    g.pinch(factor: 0.1, previous: .zero, current: .zero)
+    precondition(g.zoom == 0.75 && g.offset == .zero)
+    g.reset()
+    precondition(g.zoom == 1 && g.flipX)
   }
 
   static func testLease() throws {

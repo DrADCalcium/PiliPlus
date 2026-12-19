@@ -32,6 +32,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   private var channel: FlutterMethodChannel?
   private var events: FlutterEventChannel?
   private var dash: NativeDashPlugin?
+  private var viewport: FlutterMethodChannel?
 
   static func register(with registrar: FlutterPluginRegistrar) -> AVPlayerPlugin {
     let plugin = AVPlayerPlugin()
@@ -47,6 +48,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     plugin.channel = channel
     plugin.events = events
     plugin.dash = NativeDashPlugin(messenger: messenger)
+    plugin.viewport = VideoViewport.register(messenger)
     plugin.observePiPBackend()
     return plugin
   }
@@ -78,7 +80,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
       self?.hostWindowChanged(host)
     }
     hosts[viewId] = host
-    return AVPlayerPlatformView(host: host, viewId: viewId) { [weak self] id in
+    return AVPlayerPlatformView(host: host, viewId: viewId, arguments: args) { [weak self] id in
       DispatchQueue.main.async { self?.dropHost(id) }
     }
   }
@@ -255,6 +257,11 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   }
 
   private func send(_ event: [String: Any]) {
+    if let id = event["session"] as? Int, let w = event["width"] as? Int, let h = event["height"] as? Int {
+      for host in hosts.values where host.boundSession == id {
+        (host.superview as? VideoViewport)?.setVideoSize(CGSize(width: w, height: h))
+      }
+    }
     if let id = event["session"] as? Int, let wire = wires[id] {
       if let event = wire.event(event) { sink?(event) }
     } else {

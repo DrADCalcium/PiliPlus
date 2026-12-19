@@ -50,7 +50,7 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?)
     -> FlutterPlatformView {
     let key = ((args as? [String: Any])?["session"] as? Int) ?? 0
-    return SdrPlatformView(frame: frame, display: sessions[key]?.display)
+    return SdrPlatformView(frame: frame, display: sessions[key]?.display, arguments: args)
   }
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -105,7 +105,8 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
           DispatchQueue.main.async { [weak self] in
             if self?.sessions[id] === session { self?.sessions[id] = nil }
             display?.close()
-            result(FlutterError(code: "mpv-init", message: "Native player unavailable", details: nil))
+            result(FlutterError(code: "mpv-init", message: "Native player unavailable",
+                                details: (error as? MpvFailure).map { String(describing: $0) }))
           }
         }
       }

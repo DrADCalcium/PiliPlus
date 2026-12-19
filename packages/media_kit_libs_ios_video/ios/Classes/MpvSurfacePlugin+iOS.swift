@@ -26,7 +26,7 @@ extension MpvSurfacePlugin {
   ) -> FlutterPlatformView {
     let view = MpvHostView(frame: frame)
     adopt(view, viewId: viewId)
-    return MpvPlatformView(hostView: view)
+    return MpvPlatformView(hostView: view, arguments: args)
   }
 
   @objc func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {

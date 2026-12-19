@@ -13,7 +13,7 @@ config = pathlib.Path(".dart_tool/package_config.json").resolve()
 packages = {p["name"]: p["rootUri"] for p in json.loads(config.read_text())["packages"]}
 out = pathlib.Path(sys.argv[1]) / "lib" / "ios_native"
 out.mkdir()
-for name in ("mpv_player.dart", "player_wire.dart", "sdr_output.dart"):
+for name in ("mpv_player.dart", "player_wire.dart", "sdr_output.dart", "viewport.dart"):
     original = (pathlib.Path("lib/plugin/pl_player/ios_native") / name).read_text()
     (out / name).write_text(original.replace("package:PiliPlus/plugin/pl_player/", "package:player_smoke/"))
 deps = {"flutter": {"sdk": "flutter"}}

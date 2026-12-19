@@ -31,6 +31,10 @@ final class AVPlayerHostView: UIView {
     playerLayer.player = session?.player
     boundSession = session?.id
     guard let session else { return }
+    if let viewport = superview as? VideoViewport {
+      playerLayer.videoGravity = .resize
+      viewport.setVideoSize(session.player.currentItem?.presentationSize ?? .zero)
+    }
     let id = session.id
     readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) {
       [weak self] layer, _ in
@@ -48,6 +52,7 @@ final class AVPlayerHostView: UIView {
   }
 
   func setGravity(_ fit: String) {
+    if superview is VideoViewport { playerLayer.videoGravity = .resize; return }
     switch fit {
     case "fill": playerLayer.videoGravity = .resize
     case "cover": playerLayer.videoGravity = .resizeAspectFill
@@ -61,8 +66,10 @@ final class AVPlayerPlatformView: NSObject, FlutterPlatformView {
   let viewId: Int64
   private let onDispose: (Int64) -> Void
 
-  init(host: AVPlayerHostView, viewId: Int64, onDispose: @escaping (Int64) -> Void) {
+  private let surface: UIView
+  init(host: AVPlayerHostView, viewId: Int64, arguments: Any?, onDispose: @escaping (Int64) -> Void) {
     self.host = host
+    self.surface = VideoViewport.wrap(host, args: arguments)
     self.viewId = viewId
     self.onDispose = onDispose
     super.init()
@@ -70,6 +77,6 @@ final class AVPlayerPlatformView: NSObject, FlutterPlatformView {
 
   deinit { onDispose(viewId) }
 
-  func view() -> UIView { host }
+  func view() -> UIView { surface }
 }
 #endif

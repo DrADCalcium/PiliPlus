@@ -37,6 +37,7 @@ import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/backend_feature_bounds.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
@@ -1427,8 +1428,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   void _onPointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
     if (plPlayerController.controlsLock.value) return;
-    if (videoController is IosVideoOutput &&
-        (event.scale != 1 || !_iosGeometry.value.isDefault)) {
+    if ((videoController is IosVideoOutput ||
+            plPlayerController.iosViewport != null) &&
+        (event.scale != 1 ||
+            !_iosGeometry.value.isDefault ||
+            plPlayerController.iosViewport?.adjusted == true)) {
       if (_gestureType == .horizontal) _onHorizontalDragEnd();
       _gestureType = null;
       return;
@@ -1586,6 +1590,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   bool get _iosGestureReady {
+    if (plPlayerController.iosViewport != null) {
+      return !plPlayerController.controlsLock.value &&
+          plPlayerController.backendBounds.supportsZoomPan;
+    }
     final output = videoController;
     return output is IosVideoOutput &&
         !plPlayerController.controlsLock.value &&
@@ -1593,7 +1601,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onIosMultiTouchStart(ScaleStartDetails _) {
-    _iosZoomGestureStart = _iosGestureReady ? _iosGeometry.value.zoom : null;
+    _iosZoomGestureStart = _iosGestureReady
+        ? plPlayerController.iosViewport != null
+              ? 1
+              : _iosGeometry.value.zoom
+        : null;
   }
 
   void _onIosMultiTouchUpdate(ScaleUpdateDetails details) {
@@ -1603,6 +1615,17 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     final flipY = plPlayerController.flipY.value;
     final previous = details.localFocalPoint - details.focalPointDelta;
     final delta = details.focalPointDelta;
+    if (plPlayerController.iosViewport case final viewport?) {
+      _iosZoomGestureStart = details.scale;
+      viewport
+          .pinch(details.scale / start, previous, details.localFocalPoint)
+          .then((adjusted) {
+            if (mounted && identical(plPlayerController.iosViewport, viewport)) {
+              showRestoreScaleBtn.value = adjusted;
+            }
+          });
+      return;
+    }
     _iosGeometry
       ..zoomAt(
         start * details.scale,
@@ -2095,6 +2118,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                           _windowsGeometry.reset();
                           return;
                         }
+                        if (plPlayerController.iosViewport
+                            case final viewport?) {
+                          viewport.reset();
+                          return;
+                        }
                         if (videoController is IosVideoOutput) {
                           _iosGeometry.reset();
                           return;
@@ -2394,9 +2422,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   Widget get _videoWidget {
     final texture = videoController;
-    final iosNative = texture is IosVideoOutput;
+    final iosNative =
+        texture is IosVideoOutput || plPlayerController.iosViewport != null;
     final native = texture == null || iosNative;
-    if (texture is IosVideoOutput) {
+    if (texture is IosVideoOutput && plPlayerController.iosViewport == null) {
       _scheduleNativeGeometrySync(
         texture,
         _iosGeometry,
@@ -2444,7 +2473,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             childKey: _videoKey,
             child: RepaintBoundary(
               key: _videoKey,
-              child: native
+              child: texture is IosSdrOutput
+                  ? plPlayerController.iosSurface(
+                      texture.buildView(),
+                      alignment: widget.alignment,
+                    )
+                  : native
                   ? const ColoredBox(color: Colors.transparent)
                   : Obx(
                       () {

@@ -391,6 +391,7 @@ final class PlaybackReport {
   String get backendLabel => switch (backend) {
     PlaybackBackend.none => '无视频输出',
     PlaybackBackend.texture => 'mpv 普通纹理输出',
+    PlaybackBackend.iosMpvSdr => 'iOS mpv SDR 原生图层',
     PlaybackBackend.windowsNative => 'Windows 原生 D3D11 输出（mpv）',
     PlaybackBackend.iosMpvEdr => 'iOS mpv EDR 原生图层',
     PlaybackBackend.avPlayerFormal => dolbyVision == true

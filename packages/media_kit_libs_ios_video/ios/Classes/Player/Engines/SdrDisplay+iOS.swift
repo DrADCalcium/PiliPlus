@@ -80,6 +80,7 @@ final class SdrDisplay {
 
   func mount(_ view: SdrVideoView) {
     host = view
+    view.videoSize = size
     view.layer.addSublayer(layer)
     view.setNeedsLayout()
   }
@@ -141,7 +142,12 @@ final class SdrDisplay {
 }
 
 final class SdrVideoView: UIView {
-  var videoSize = CGSize.zero { didSet { setNeedsLayout() } }
+  var videoSize = CGSize.zero {
+    didSet {
+      (superview as? VideoViewport)?.setVideoSize(videoSize)
+      setNeedsLayout()
+    }
+  }
   weak var display: SdrDisplay?
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -155,13 +161,15 @@ final class SdrVideoView: UIView {
 
 final class SdrPlatformView: NSObject, FlutterPlatformView {
   private let host: SdrVideoView
-  init(frame: CGRect, display: SdrDisplay?) {
+  private let surface: UIView
+  init(frame: CGRect, display: SdrDisplay?, arguments: Any?) {
     host = SdrVideoView(frame: frame)
+    surface = VideoViewport.wrap(host, args: arguments)
     super.init()
     host.clipsToBounds = true
     host.display = display
     display?.mount(host)
   }
-  func view() -> UIView { host }
+  func view() -> UIView { surface }
 }
 #endif

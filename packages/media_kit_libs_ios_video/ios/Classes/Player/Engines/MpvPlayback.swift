@@ -63,24 +63,31 @@ final class MpvPlayback {
     wake.resume()
     do {
       var settings = [
-        "config": "no", "load-scripts": "no", "input-default-bindings": "no",
+        "config": "no", "input-default-bindings": "no",
         "terminal": "no", "idle": "yes", "pause": "yes", "keep-open": "yes",
         "vid": "no", "audio-display": "no", "network-timeout": "5",
         "prefetch-playlist": "yes", "osd-level": "0", "sub-ass": "no",
         "sub-visibility": "no", "secondary-sub-visibility": "no",
         "subs-fallback": "yes", "subs-with-matching-audio": "yes",
       ]
+      // Mpv.framework is built without scripting. Its missing optional
+      // load-scripts switch must not prevent the client from starting.
+      _ = api.setOption(mpv, "load-scripts", "no")
       for (key, value) in options { settings[key] = value }
       for (key, value) in settings {
-        guard !key.utf8.contains(0), !value.utf8.contains(0),
-              api.setOption(mpv, key, value) >= 0 else { throw MpvFailure.property }
+        guard !key.utf8.contains(0), !value.utf8.contains(0) else { throw MpvFailure.property }
+        let status = api.setOption(mpv, key, value)
+        if status < 0 {
+          let label = key.range(of: "^[a-z0-9-]{1,64}$", options: .regularExpression) != nil ? key : "unknown"
+          throw MpvFailure.option(label, status)
+        }
       }
       guard api.initialize(mpv) >= 0 else { throw MpvFailure.initialize }
       _ = api.log(mpv, "error")
       for (i, name) in Self.properties.enumerated() {
         // String mode lets libmpv suppress unchanged notifications. NONE
         // fires on every possible dependency change, including video frames.
-        guard api.observe(mpv, UInt64(i + 1), name, 1) >= 0 else { throw MpvFailure.initialize }
+        guard api.observe(mpv, UInt64(i + 1), name, 1) >= 0 else { throw MpvFailure.observe(name) }
       }
       api.wakeup(mpv, { context in
         guard let context else { return }

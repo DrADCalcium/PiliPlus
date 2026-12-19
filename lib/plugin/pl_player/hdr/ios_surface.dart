@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_hdr_mapping.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -1029,12 +1030,20 @@ final class IosHdrSurface {
 
   Future<IosLayerEvidence?> inspect() async {
     if (_cancelled || _handle == null) return null;
-    final peak = _mapping.metadataPeak(_player.getProperty);
     try {
+      if (_player case final IosMpvPlayer player) {
+        await player.refresh(evidence:true);
+        if (_cancelled || player.disposed) return null;
+      }
+      final peak = _mapping.metadataPeak(_player.getProperty);
       final raw = await _channel
           .invokeMapMethod<String, Object?>('outputEvidence', {
             'handle': _handle,
             'metadataPeak': peak,
+            if (_player is IosMpvPlayer) ...{
+              'width':_player.state.width,
+              'height':_player.state.height,
+            },
           })
           .timeout(_timeout);
       if (_cancelled) return null;

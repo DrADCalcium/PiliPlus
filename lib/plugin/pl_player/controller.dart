@@ -33,7 +33,10 @@ import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/viewport.dart';
 import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/verification_matrix.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
@@ -162,6 +165,33 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool isLive = false;
 
   bool _isVertical = false;
+
+  final iosRotation = 0.obs;
+  IosViewport? get iosViewport {
+    final video = _videoController;
+    if (video is IosSdrOutput) return video.viewport;
+    return _iosMount?.viewport ?? _system?.viewport;
+  }
+
+  Widget iosSurface(Widget child, {Alignment alignment = Alignment.center}) {
+    final viewport = iosViewport;
+    if (viewport == null) {
+      return Transform.flip(
+        flipX: flipX.value,
+        flipY: flipY.value,
+        child: child,
+      );
+    }
+    viewport.configure(
+      fit: videoFit.value.name,
+      angle: iosRotation.value,
+      flipX: flipX.value,
+      flipY: flipY.value,
+      shrink: enableShrinkVideoSize,
+      alignment: alignment,
+    );
+    return child;
+  }
 
   final Rx<VideoFitType> videoFit = Rx(.contain);
 
@@ -457,9 +487,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       await _requestIosEdrPip(autoEnter: false);
       return;
     }
-    if (backend == PlaybackBackend.texture) {
-      if (videoPlayerController case NativePlayer(:final state)) {
-        if (videoController?.id.value case final textureId?) {
+    if (backend == PlaybackBackend.texture ||
+        backend == PlaybackBackend.iosMpvSdr) {
+      if (videoPlayerController case final NativePlayer player) {
+        final state = player.state;
+        final source = player is IosMpvPlayer
+            ? player.handle
+            : videoController?.id.value;
+        if (source case final textureId?) {
           IOSPipHelper.enter(
             textureId,
             width: state.width == 0 ? width : state.width,
@@ -1375,6 +1410,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     final output = _videoController;
     if (output is WindowsOutput) return PlaybackBackend.windowsNative;
+    if (output is IosSdrOutput) return PlaybackBackend.iosMpvSdr;
     if (_iosMount != null || output is IosVideoOutput) {
       return PlaybackBackend.iosMpvEdr;
     }
@@ -1398,6 +1434,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       backend: backend,
       audioOnly: onlyPlayAudio.value,
       hdrActive: hdrActive,
+      nativeGeometry: iosViewport != null,
       audioNormalizationEnabled: Platform.isAndroid && enableAudioNormalization,
     );
   }
@@ -2552,6 +2589,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               ? 'EDR 兼容画中画处理器未提供'
               : 'EDR 画中画需切换已验证的系统兼容输出',
         );
+      } else if (backend == PlaybackBackend.iosMpvSdr) {
+        parts.add('原生视频缓冲区画中画');
       } else if (backend == PlaybackBackend.texture) {
         parts.add('使用纹理画中画');
       }
@@ -3107,7 +3146,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (output != null) ...[
         'DXGI ${output.display['colorSpace'] ?? "未知"} · ${output.display['bitsPerColor'] ?? "?"} bpc',
         'D3D11 → ${output.target ?? "待确认"} · ${property('video-target-params/primaries')} / ${property('video-target-params/gamma')}',
-      ] else
+      ] else if (controller is IosSdrOutput)
+        'Swift libmpv · AVSampleBufferDisplayLayer · SDR 输出'
+      else
         'Flutter 纹理 · SDR 输出',
       backendBounds.report,
     ].join('\n');
@@ -3980,6 +4021,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           candidates.any((e) => e.output != VideoOutputKind.texture);
       native = nativePreview;
       this.isLive = isLive;
+      if (IosPlayerOptions.current.nativeGeometry) {
+        iosRotation.value = rotate ?? 0;
+      }
       _videoType = videoType ?? VideoType.ugc;
       this.width = width;
       this.height = height;
@@ -4007,6 +4051,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
       if (!current()) return;
       if (nativeHdr ||
+          _videoPlayerController is IosMpvPlayer ||
           ((nativePreview || (candidates.isEmpty && !systemWanted)) &&
               _videoPlayerController != null)) {
         await _releaseOutput();
@@ -4662,13 +4707,54 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       opt['autosync'] = autosync;
     }
 
-    final player = await Player.create(
-      configuration: PlayerConfiguration(
-        vo: host.vo,
-        logLevel: kDebugMode ? .warn : .error,
-        options: opt,
-      ),
+    final options = IosPlayerOptions.current;
+    final nativeEdr =
+        host.candidate.output == VideoOutputKind.iosEdr && options.useNativeMpv;
+    final nativeSdr =
+        host.candidate.output == VideoOutputKind.texture &&
+        (isLive ? options.includeLive : options.includeSdr);
+    final configuration = PlayerConfiguration(
+      vo: nativeSdr ? 'libmpv' : host.vo,
+      logLevel: kDebugMode ? .warn : .error,
+      options: {
+        ...opt,
+        if (nativeEdr) 'keepaspect': 'no',
+        if (nativeSdr) ...{
+          'hwdec': IosHdrSurface.hwdecOption(hwdec),
+          'scale': 'bilinear',
+          'dscale': 'bilinear',
+          'dither': 'no',
+          'hdr-compute-peak': 'no',
+          'correct-downscaling': 'no',
+          'linear-downscaling': 'no',
+          'sigmoid-upscaling': 'no',
+        },
+      },
     );
+    Player player;
+    if (nativeEdr || nativeSdr) {
+      try {
+        player = await IosMpvPlayer.create(
+          owner: _iosMount?.owner ?? _playOwner ?? this,
+          configuration: configuration,
+        );
+      } on Object {
+        if (options.strict || !current()) rethrow;
+        _recordPlaybackFallback(
+          PlaybackFallbackReason.surfaceRejected,
+          detail: 'Swift mpv 初始化失败，保留当前音视频轨道并重试原播放器',
+        );
+        player = await Player.create(
+          configuration: PlayerConfiguration(
+            vo: host.vo,
+            logLevel: configuration.logLevel,
+            options: {...opt, if (nativeEdr) 'keepaspect': 'no'},
+          ),
+        );
+      }
+    } else {
+      player = await Player.create(configuration: configuration);
+    }
 
     try {
       if (!current()) throw StateError('Open superseded');
@@ -4755,7 +4841,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         ...liveBuffer
       else
         ...buffer,
-      'video-rotate': ?rotate?.toString(),
+      if (iosViewport == null) 'video-rotate': ?rotate?.toString(),
     };
 
     // Never open a DV video via the texture path if audio-only mode

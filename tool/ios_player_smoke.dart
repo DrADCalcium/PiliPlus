@@ -109,7 +109,18 @@ Future<void> testNative(String clip, void Function(String) record) async {
     owner: Object(),
     configuration: const PlayerConfiguration(
       vo: 'libmpv',
-      options: {'ao': 'null', 'vid': 'no', 'hwdec': 'no'},
+      options: {
+        'ao': 'null',
+        'vid': 'no',
+        'hwdec': 'no',
+        'scale': 'bilinear',
+        'dscale': 'bilinear',
+        'dither': 'no',
+        'hdr-compute-peak': 'no',
+        'correct-downscaling': 'no',
+        'linear-downscaling': 'no',
+        'sigmoid-upscaling': 'no',
+      },
     ),
   );
   try {
@@ -122,6 +133,13 @@ Future<void> testNative(String clip, void Function(String) record) async {
           child: SizedBox(width: 320, height: 192, child: output.buildView()),
         ),
       ),
+    );
+    output.viewport.configure(
+      fit: 'contain',
+      angle: 0,
+      flipX: false,
+      flipY: false,
+      shrink: false,
     );
     mount(1);
     await WidgetsBinding.instance.endOfFrame;

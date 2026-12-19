@@ -4,9 +4,7 @@ import 'package:flutter/foundation.dart' show immutable;
 /// 一次功能可用性检查的结果。不支持时一定给出可展示的中文原因。
 @immutable
 final class BackendFeatureSupport {
-  const BackendFeatureSupport.supported()
-    : supported = true,
-      reason = null;
+  const BackendFeatureSupport.supported() : supported = true, reason = null;
 
   const BackendFeatureSupport.unsupported(String value)
     : supported = false,
@@ -25,6 +23,7 @@ enum PlaybackBackend {
   texture('普通纹理'),
   windowsNative('Windows 原生输出'),
   iosMpvEdr('iOS mpv EDR'),
+  iosMpvSdr('iOS mpv SDR'),
   avPlayerFormal('系统播放器'),
   avPlayerVerification('系统播放器验证');
 
@@ -33,12 +32,14 @@ enum PlaybackBackend {
   final String label;
 
   bool get isMpv =>
-      this == texture || this == windowsNative || this == iosMpvEdr;
+      this == texture ||
+      this == windowsNative ||
+      this == iosMpvEdr ||
+      this == iosMpvSdr;
 
-  bool get isAvPlayer =>
-      this == avPlayerFormal || this == avPlayerVerification;
+  bool get isAvPlayer => this == avPlayerFormal || this == avPlayerVerification;
 
-  bool get isIosNative => this == iosMpvEdr || isAvPlayer;
+  bool get isIosNative => this == iosMpvEdr || this == iosMpvSdr || isAvPlayer;
 }
 
 /// 当前后端与输出能做什么、不能做什么。
@@ -53,6 +54,7 @@ final class BackendFeatureBounds {
     required this.hdrActive,
     required this.audioNormalizationEnabled,
     required this.hdrShadersVerified,
+    required this.nativeGeometry,
   });
 
   factory BackendFeatureBounds.resolve({
@@ -61,9 +63,11 @@ final class BackendFeatureBounds {
     bool hdrActive = false,
     bool audioNormalizationEnabled = false,
     bool? hdrShadersVerified,
+    bool nativeGeometry = false,
   }) {
     return BackendFeatureBounds._(
       backend: backend,
+      nativeGeometry: nativeGeometry && backend.isIosNative,
       audioOnly: audioOnly,
       hdrActive: hdrActive,
       audioNormalizationEnabled: audioNormalizationEnabled,
@@ -73,6 +77,7 @@ final class BackendFeatureBounds {
   }
 
   final PlaybackBackend backend;
+  final bool nativeGeometry;
 
   /// 纯听模式没有可截取、可导出的视频画面。
   final bool audioOnly;
@@ -94,8 +99,10 @@ final class BackendFeatureBounds {
 
   Set<VideoFitType> get supportedFits {
     if (!hasVideoLayer) return const {};
+    if (nativeGeometry) return VideoFitType.values.toSet();
     return switch (backend) {
-      PlaybackBackend.texture => VideoFitType.values.toSet(),
+      PlaybackBackend.texture ||
+      PlaybackBackend.iosMpvSdr => VideoFitType.values.toSet(),
       PlaybackBackend.windowsNative => VideoFitType.values.toSet(),
       PlaybackBackend.iosMpvEdr => const {VideoFitType.contain},
       PlaybackBackend.avPlayerFormal ||
@@ -116,8 +123,7 @@ final class BackendFeatureBounds {
       return audioOnly ? '纯音频播放没有视频画面' : '当前没有可用的视频画面';
     }
     return switch (backend) {
-      PlaybackBackend.iosMpvEdr =>
-        'iOS HDR 原生输出仅支持「自动」画面比例，无法应用「${type.desc}」',
+      PlaybackBackend.iosMpvEdr => 'iOS HDR 原生输出仅支持「自动」画面比例，无法应用「${type.desc}」',
       PlaybackBackend.avPlayerFormal || PlaybackBackend.avPlayerVerification =>
         '系统播放器仅支持「拉伸」「自动」「裁剪」，无法应用「${type.desc}」',
       _ => '当前输出不支持「${type.desc}」画面比例',
@@ -135,7 +141,8 @@ final class BackendFeatureBounds {
     return audioOnly ? '纯音频播放没有视频画面' : '当前没有可用的视频画面';
   }
 
-  bool get supportsRotation => hasVideoLayer && backend.isMpv;
+  bool get supportsRotation =>
+      hasVideoLayer && (nativeGeometry || backend.isMpv);
 
   String? get rotationBlockedReason {
     if (supportsRotation) return null;
@@ -145,7 +152,8 @@ final class BackendFeatureBounds {
     return '系统播放器不支持画面旋转';
   }
 
-  bool get supportsZoomPan => hasVideoLayer && backend.isMpv;
+  bool get supportsZoomPan =>
+      hasVideoLayer && (nativeGeometry || backend.isMpv);
 
   String? get zoomPanBlockedReason {
     if (supportsZoomPan) return null;
@@ -234,7 +242,8 @@ final class BackendFeatureBounds {
       return const BackendFeatureSupport.unsupported('纯音频播放没有可截取画面');
     }
     return switch (backend) {
-      PlaybackBackend.texture => const BackendFeatureSupport.supported(),
+      PlaybackBackend.texture ||
+      PlaybackBackend.iosMpvSdr => const BackendFeatureSupport.supported(),
       PlaybackBackend.windowsNative => const BackendFeatureSupport.supported(),
       PlaybackBackend.iosMpvEdr => const BackendFeatureSupport.unsupported(
         'iOS EDR 输出暂无经核实的 SDR 取帧转换，已阻止截图以避免黑图或偏色',
@@ -259,6 +268,7 @@ final class BackendFeatureBounds {
     }
     switch (backend) {
       case PlaybackBackend.texture:
+      case PlaybackBackend.iosMpvSdr:
         if (sourceHdr) {
           return const BackendFeatureSupport.unsupported(
             '所选片源为 HDR/杜比视界，暂无经核实的 SDR 转码路径，已阻止导出以避免黑图或偏色',
@@ -286,13 +296,17 @@ final class BackendFeatureBounds {
     final normalized = audioNormalization;
     final screenshotSupport = screenshot;
     final webp = webpExport();
-    final fitText = switch (backend) {
-      PlaybackBackend.texture || PlaybackBackend.windowsNative => '全部模式',
-      PlaybackBackend.iosMpvEdr => '仅自动',
-      PlaybackBackend.avPlayerFormal ||
-      PlaybackBackend.avPlayerVerification => '仅拉伸/自动/裁剪',
-      PlaybackBackend.none => '无',
-    };
+    final fitText = nativeGeometry
+        ? '全部模式'
+        : switch (backend) {
+            PlaybackBackend.texture ||
+            PlaybackBackend.iosMpvSdr ||
+            PlaybackBackend.windowsNative => '全部模式',
+            PlaybackBackend.iosMpvEdr => '仅自动',
+            PlaybackBackend.avPlayerFormal ||
+            PlaybackBackend.avPlayerVerification => '仅拉伸/自动/裁剪',
+            PlaybackBackend.none => '无',
+          };
     final shaderText = anime4kAvailableNow
         ? '可用'
         : (anime4kUnavailableReason ?? '不可用');
@@ -309,9 +323,7 @@ final class BackendFeatureBounds {
       screenshotSupport.supported
           ? '截图 可用'
           : '截图 不可用：${screenshotSupport.reason}',
-      webp.supported
-          ? '动态 WebP 可用'
-          : '动态 WebP 不可用：${webp.reason}',
+      webp.supported ? '动态 WebP 可用' : '动态 WebP 不可用：${webp.reason}',
     ].join('\n');
   }
 }

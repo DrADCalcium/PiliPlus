@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/player_wire.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/viewport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:flutter/services.dart';
@@ -114,11 +115,18 @@ final class SystemPlayerSession {
   static SystemPlayerSession create(SystemPlaybackInput input, Object owner) =>
       SystemPlayerSession._(++_nextId, input, owner);
 
+  final IosViewport? viewport=IosPlayerOptions.current.nativeGeometry?IosViewport():null;
+
   Widget buildView() => IgnorePointer(
     child: UiKitView(
       key: ObjectKey(this),
       viewType: viewType,
-      onPlatformViewCreated: _mount,
+      creationParams: viewport?.arguments,
+      creationParamsCodec: const StandardMessageCodec(),
+      onPlatformViewCreated: (id) {
+        viewport?.attach();
+        _mount(id);
+      },
     ),
   );
 

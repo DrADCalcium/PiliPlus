@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:media_kit/media_kit.dart';
 
 final class _PrerollFailure implements Exception {
@@ -145,7 +146,32 @@ final class IosPreroll {
     if (_finishFuture != null) {
       return Future<void>.error(StateError('预播放流程已结束'));
     }
+    if (_player case final IosMpvPlayer player) return _beginNative(player);
     return Future<void>.sync(_begin);
+  }
+
+  Future<void> _beginNative(IosMpvPlayer player) async {
+    _ensureCurrent();
+    await player.refresh();
+    _ensureCurrent();
+    final mute = player.getProperty('mute');
+    if (mute != 'yes' && mute != 'no') throw StateError('静音状态未知');
+    _wasMuted = mute == 'yes';
+    _startTimePos = _samplePosition();
+    try {
+      await player.preroll(start: true);
+      _ensureCurrent();
+      _started = true;
+      _deadline = Timer(advanceLimit, () {
+        if (!_started || !_isUsable()) return;
+        _deadlineReached = true;
+        _stopTimePos = _samplePosition();
+        _forcePauseAndMute();
+      });
+    } on Object {
+      _forcePauseAndMute();
+      rethrow;
+    }
   }
 
   void _begin() {
@@ -215,6 +241,18 @@ final class IosPreroll {
     _deadline?.cancel();
     try {
       if (!_deadlineReached) _stopTimePos = _samplePosition();
+      if (_player case final IosMpvPlayer player) {
+        await player.preroll(start: false, mute: true);
+        _ensureCurrent();
+        if (restore) {
+          if (!live && !_canSkipSeek()) {
+            await player.seek(start).timeout(const Duration(seconds: 2));
+            _ensureCurrent();
+          }
+          await player.preroll(start: false, mute: _wasMuted!);
+        }
+        return;
+      }
       _write('pause', 'yes', '无法强制暂停');
       if (_flag(_read('pause', '无法确认暂停状态')) != 'yes') {
         throw const _PrerollFailure('无法确认暂停状态，保持静音暂停');

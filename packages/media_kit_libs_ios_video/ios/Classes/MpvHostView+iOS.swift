@@ -510,10 +510,10 @@ final class MpvHostView: UIView {
 
 /// Thin `FlutterPlatformView` wrapper returning `MpvHostView` from `view()`.
 final class MpvPlatformView: NSObject, FlutterPlatformView {
-  private let hostView: MpvHostView
+  private let hostView: UIView
 
-  init(hostView: MpvHostView) {
-    self.hostView = hostView
+  init(hostView: MpvHostView, arguments: Any? = nil) {
+    self.hostView = VideoViewport.wrap(hostView, args: arguments)
     super.init()
   }
 

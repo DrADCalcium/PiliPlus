@@ -1326,11 +1326,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
               fit: StackFit.expand,
               children: [
                 Obx(
-                  () => Transform.flip(
-                    flipX: controller.flipX.value,
-                    flipY: controller.flipY.value,
-                    child: system.buildView(),
-                  ),
+                  () => controller.iosSurface(system.buildView()),
                 ),
                 if (!presented)
                   const ColoredBox(
@@ -1354,11 +1350,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
               fit: StackFit.expand,
               children: [
                 Obx(
-                  () => Transform.flip(
-                    flipX: controller.flipX.value,
-                    flipY: controller.flipY.value,
-                    child: mount.buildView(),
-                  ),
+                  () => controller.iosSurface(mount.buildView()),
                 ),
                 if (!mount.presented)
                   IosVideoMask(

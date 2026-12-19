@@ -6,7 +6,7 @@ import Glibc
 #endif
 
 enum MpvFailure: Error {
-  case missingSymbol, initialize, unsupported, property, command, closed, render
+  case option(String, Int32), observe(String), missingSymbol(String), initialize, unsupported, property, command, closed, render
 }
 
 /// Public libmpv client ABI. Use the single copy of Mpv.framework already
@@ -47,7 +47,7 @@ final class MpvLibrary {
   #endif
 
   static func symbol<T>(_ name: String) throws -> T {
-    guard let image, let symbol = dlsym(image, "mpv_" + name) else { throw MpvFailure.missingSymbol }
+    guard let image, let symbol = dlsym(image, "mpv_" + name) else { throw MpvFailure.missingSymbol(name) }
     return unsafeBitCast(symbol, to: T.self)
   }
 
