@@ -1,5 +1,6 @@
 // Simulator-only entry point. The fixture is a four-second 160x96 H.264
 // color bar clip with silent mono AAC. No user media or network is needed.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -41,6 +42,7 @@ Future<void> main() async {
     record('Surface registration: $info');
     final clip = File('$docs/sdr.mp4');
     if (!clip.existsSync()) throw StateError('Missing test media');
+    await testHUD(record).timeout(const Duration(seconds: 15));
     await testNative(clip.path, record).timeout(const Duration(seconds: 80));
     for (final mode in ['sdr', 'audio', 'live-photo-video', 'sdr']) {
       record('Opening $mode');
@@ -101,6 +103,79 @@ Future<void> main() async {
   } catch (error, stack) {
     record('FAIL $error\n$stack');
   }
+}
+
+Future<void> testHUD(void Function(String) record) async {
+  final ready = Completer<int>();
+  runApp(
+    Directionality(
+      textDirection: TextDirection.ltr,
+      child: Center(
+        child: SizedBox(
+          width: 320,
+          height: 192,
+          child: UiKitView(
+            viewType: 'piliplus/player-hud',
+            creationParams: const {'engine': -9000},
+            creationParamsCodec: const StandardMessageCodec(),
+            onPlatformViewCreated: ready.complete,
+          ),
+        ),
+      ),
+    ),
+  );
+  final overlay = MethodChannel('piliplus/player-hud/${await ready.future}');
+  await WidgetsBinding.instance.endOfFrame;
+  await overlay.invokeMethod('sync', {'media': 1.0, 'rate': 0.0});
+  await overlay.invokeMethod('running', {'running': true});
+  await overlay.invokeMethod('clear', {'epoch': 1});
+  await overlay.invokeMethod('style', {
+    'font': 15.0,
+    'weight': 4,
+    'stroke': 1.0,
+  });
+  await overlay.invokeMethod('subtitle', {
+    'visible': true,
+    'drag': true,
+    'font': 16.0,
+  });
+  await overlay.invokeMethod('cues', {
+    'external': true,
+    'cues': [
+      [0, 2000000, '第一行\nsecond line'],
+    ],
+  });
+  await overlay.invokeMethod('messages', {
+    'epoch': 1,
+    'batch': [
+      {'id': 1, 'text': '原生弹幕', 'at': 1000, 'type': 'top'},
+      {
+        'id': 2,
+        'text': '滚动',
+        'at': 1000,
+        'type': 'scroll',
+        'own': true,
+        'vip': true,
+      },
+      {'id': 1, 'text': '不可重复', 'at': 1000, 'type': 'bottom'},
+    ],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 120));
+  final status = await overlay.invokeMapMethod('stats');
+  if (status?['visible'] != 2 ||
+      status?['queued'] != 2 ||
+      status?['caption'] != true) {
+    throw StateError('Overlay mismatch $status');
+  }
+  final hit = await overlay.invokeMapMethod('hit', {'x': 160.0, 'y': 16.0});
+  if (hit?['id'] != 1) throw StateError('No hit on centered fixed comment');
+  await overlay.invokeMethod('resumeMessage');
+  await overlay.invokeMethod('sync', {'media': 2.0, 'rate': 0.0});
+  await overlay.invokeMethod('clear', {'epoch': 2});
+  final end = await overlay.invokeMapMethod('stats');
+  if (end?['caption'] != false || end?['visible'] != 0)
+    throw StateError('Overlay still visible');
+  record('Swift captions, deduplication, hit and seek OK');
 }
 
 Future<void> testNative(String clip, void Function(String) record) async {

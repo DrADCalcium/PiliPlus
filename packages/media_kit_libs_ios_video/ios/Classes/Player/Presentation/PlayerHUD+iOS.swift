@@ -1,0 +1,118 @@
+#if os(iOS)
+import AVFoundation
+import Flutter
+import UIKit
+
+final class PlayerHUDFactory: NSObject, FlutterPlatformViewFactory {
+  private let messenger: FlutterBinaryMessenger
+  init(_ registrar: FlutterPluginRegistrar) {
+    messenger = registrar.messenger()
+    super.init()
+    registrar.register(self, withId: "piliplus/player-hud")
+  }
+
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?)
+    -> FlutterPlatformView {
+    PlayerHUD(frame: frame, id: viewId, args: args as? [String: Any] ?? [:], messenger: messenger)
+  }
+}
+
+/// A view-scoped channel prevents late actions from an outgoing full-screen
+/// host being delivered to a new one. Positive engine keys denote AVPlayer,
+/// negative keys denote Swift mpv. Neither is a native pointer.
+final class PlayerHUD: NSObject, FlutterPlatformView {
+  private static let registry = NSMapTable<NSNumber, PlayerHUD>.strongToWeakObjects()
+  private let key: NSNumber
+  let root = UIView()
+  let canvas = OverlayCanvas()
+  let channel: FlutterMethodChannel
+  let viewport: Int
+  private var mpv = [String: String]()
+  private var source = 0
+
+  static func active(_ engine: Int) -> PlayerHUD? {
+    registry.object(forKey: NSNumber(value: engine))
+  }
+
+  init(frame: CGRect, id: Int64, args: [String: Any], messenger: FlutterBinaryMessenger) {
+    key = NSNumber(value: args["engine"] as? Int ?? 0)
+    viewport = args["viewport"] as? Int ?? 0
+    channel = FlutterMethodChannel(name: "piliplus/player-hud/\(id)", binaryMessenger: messenger)
+    super.init()
+    root.frame = frame
+    root.backgroundColor = .clear
+    root.clipsToBounds = true
+    canvas.live = args["live"] as? Bool == true
+    canvas.frame = root.bounds
+    canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    root.addSubview(canvas)
+    canvas.captions.onPadding = { [weak self] value in self?.send("padding", ["bottom": value]) }
+    Self.registry.setObject(self, forKey: key)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self, Self.registry.object(forKey: self.key) === self else { return result(nil) }
+      let data = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "sync":
+        if let media = data["media"] as? Double, let speed = data["rate"] as? Double {
+          self.canvas.engine(media: media, speed: speed)
+        }
+        result(true)
+      case "captionBegin":
+        let point = CGPoint(x: data["x"] as? Double ?? 0, y: data["y"] as? Double ?? 0)
+        result(self.canvas.captions.beginDrag(point))
+      case "captionMove":
+        self.canvas.captions.drag(CGFloat(data["dy"] as? Double ?? 0))
+        result(true)
+      case "captionEnd":
+        self.canvas.captions.endDrag(cancelled: data["cancel"] as? Bool == true)
+        result(true)
+      default: result(self.canvas.command(call.method, data))
+      }
+    }
+  }
+
+  func view() -> UIView { root }
+
+  deinit {
+    channel.setMethodCallHandler(nil)
+    if Self.registry.object(forKey: key) === self { Self.registry.removeObject(forKey: key) }
+  }
+
+  func send(_ name: String, _ args: [String: Any] = [:]) {
+    guard Self.registry.object(forKey: key) === self else { return }
+    channel.invokeMethod(name, arguments: args)
+  }
+
+  func observe(_ player: AVPlayer) {
+    let time = player.currentTime().seconds
+    guard time.isFinite && time >= 0 else { return }
+    canvas.engine(media: time, speed: player.timeControlStatus == .playing ? Double(player.rate) : 0)
+  }
+
+  func observeMpv(_ event: [String: Any]) {
+    guard let delta = event["properties"] as? [String: String],
+          let next = event["source"] as? Int, next >= source else { return }
+    if next > source {
+      source = next
+      mpv.removeAll()
+      canvas.captions.embedded = ""
+    }
+    for name in ["time-pos", "playing", "speed", "seeking", "paused-for-cache", "sub-text", "secondary-sub-text"] {
+      if let value = delta[name] { mpv[name] = value }
+    }
+    if delta["sub-text"] != nil || delta["secondary-sub-text"] != nil {
+      canvas.captions.embedded = [mpv["sub-text"], mpv["secondary-sub-text"]]
+        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+      _ = canvas.captions.update(at: canvas.mediaTime)
+    }
+    let playing = mpv["playing"] == "yes" && mpv["paused-for-cache"] != "yes" && mpv["seeking"] != "yes"
+    guard let media = Double(mpv["time-pos"] ?? "") else { return }
+    canvas.engine(media: media, speed: playing ? (Double(mpv["speed"] ?? "") ?? 1) : 0,
+                  seek: event["seek"] as? Int)
+  }
+}
+#endif

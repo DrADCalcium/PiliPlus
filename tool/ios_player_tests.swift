@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -11,7 +14,58 @@ struct PlayerTests {
     try await testTransport()
     try testLease()
     testGeometry()
+    testOverlay()
     print("Native player tests passed")
+  }
+
+  static func testOverlay() {
+    var time = OverlayTime()
+    precondition(time.sync(media: 2, host: 12, rate: 1.5))
+    precondition(time.at(14) == 5)
+    precondition(!time.sync(media: 5.02, host: 14, rate: 1.5))
+    precondition(time.sync(media: 5, host: 14, rate: 0))
+    precondition(time.at(500) == 5)
+    precondition(time.sync(media: 2, host: 500, rate: 2))
+    precondition(time.at(501) == 4 && !time.sync(media: .nan, host: 502, rate: 1))
+    var cues = SubtitleTimeline([[0, 500000, "甲"], [500000, 1000000, "乙"],
+                                 [1400000, 2000000, "下一行"], [1, 2, "invalid"]])
+    precondition(cues.cues.count == 3 && cues.lookup(0.5).text == "乙")
+    cues.delay = 0.25
+    precondition(cues.lookup(0).next == 0.25 && cues.lookup(0.5).text == "甲")
+    precondition(cues.lookup(1.25).text == nil && cues.lookup(1.25).next == 1.65)
+    cues.delay = -1
+    precondition(cues.lookup(0.5).text == "下一行" && cues.lookup(1).text == nil)
+    func dm(_ id: Int, _ kind: String = "scroll") -> OverlayMessage {
+      OverlayMessage(["id":id, "at": id * 100, "text":"弹幕", "type":kind])!
+    }
+    var queue = OverlayQueue()
+    queue.reset(1)
+    precondition(queue.enqueue([dm(2), dm(1), dm(2)], epoch: 1, now: 0) == 2)
+    precondition(queue.pop(until: 0.1)?.id == 1 && queue.next == 0.2)
+    precondition(queue.enqueue([dm(1),dm(3)], epoch: 1, now: 0.15) == 1)
+    precondition(queue.pop(until: 1)?.id == 2 && queue.pop(until: 1)?.id == 3 && queue.next == nil)
+    queue.reset(2)
+    precondition(queue.enqueue([dm(1)], epoch: 1, now: 0) == 0)
+    precondition(queue.enqueue([dm(1)], epoch: 2, now: 0) == 1)
+    var slots = DanmakuTracks()
+    let size = CGSize(width: 320, height: 52)
+    let style = DanmakuStyle()
+    precondition(style.lanes(height: 52) == 1 && style.lanes(height: 10) == 0)
+    let a = slots.place(dm(1), at: 0, width: 80, size: size, style: style)!
+    precondition(a.x(at: 2, width: 320) == 220 && a.end == 8)
+    precondition(slots.place(dm(2), at: 2, width: 240, size: size, style: style) == nil)
+    precondition(slots.place(dm(3), at: 2, width: 80, size: size, style: style) != nil)
+    precondition(slots.place(dm(4, "top"), at: 2, width: 80, size: size, style: style)?.lane == 0)
+    precondition(slots.place(dm(5, "bottom"), at: 2, width: 80, size: size, style: style) == nil)
+    let alt = DanmakuStyle(["fallback":true, "massive":true, "fixed":true])
+    let dense = slots.place(dm(6, "bottom"), at: 2, width: 80, size: size, style: alt)!
+    precondition(dense.scrolling && dense.duration == 10 && dense.speed == 40)
+    slots.suspend(6)
+    precondition(slots.place(dm(7), at: 15, width: 16, size: size, style: style) == nil)
+    slots.resume(dense)
+    precondition(slots.place(dm(7), at: 15, width: 16, size: size, style: style) != nil)
+    let hidden = DanmakuStyle(["hide":["scroll", "top"]])
+    precondition(slots.place(dm(8, "top"), at: 16, width: 80, size: size, style: hidden) == nil)
   }
 
   private actor MediaFixture {

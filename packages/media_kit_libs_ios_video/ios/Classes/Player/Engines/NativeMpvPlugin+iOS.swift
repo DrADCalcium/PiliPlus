@@ -72,6 +72,7 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
       let publish: ([String: Any]) -> Void = { [weak self, weak session] update in
         DispatchQueue.main.async {
           guard let self, let session, self.sessions[id] === session else { return }
+          PlayerHUD.active(-id)?.observeMpv(update)
           var raw = update
           raw["session"] = id
           if let event = session.wire.event(raw) {
