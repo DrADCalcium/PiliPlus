@@ -5332,6 +5332,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   bool tripling = false;
 
+  /// A native menu can outlive the action that opened it.
+  void cancelHideTask() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
   /// 隐藏控制条
   void hideTaskControls() {
     _timer?.cancel();
@@ -5481,7 +5487,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (isLive) {
       return;
     }
-    if (controlsLock.value) {
+    if (val && controlsLock.value) {
       return;
     }
     if (longPressStatus.value == val) {

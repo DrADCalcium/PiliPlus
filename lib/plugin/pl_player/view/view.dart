@@ -28,6 +28,7 @@ import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/live_room/widgets/bottom_control.dart'
     as live_bottom;
+import 'package:PiliPlus/pages/live_room/widgets/header_control.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/pgc/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/controller.dart';
@@ -42,7 +43,10 @@ import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/menu.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
@@ -65,7 +69,11 @@ import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
+import 'package:PiliPlus/utils/ios/pip_helper.dart';
 import 'package:PiliPlus/utils/mobile_observer.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
@@ -88,6 +96,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:screen_brightness_platform_interface/screen_brightness_platform_interface.dart';
 
+part 'ios_actions.dart';
+part 'ios_controls.dart';
 part 'widgets.dart';
 
 class PLVideoPlayer extends StatefulWidget {
@@ -146,6 +156,17 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   IosPresentation? _presentation;
   IosDanmaku? _nativeDanmaku;
+  final _nativePlaying = false.obs;
+  IosMenu? _nativeMenu;
+  Future<void> _nativeSpeed = Future<void>.value();
+  int _previewRevision = 0;
+  int? _previewPage;
+  bool _nativeSeeking = false;
+  bool _nativeTriple = false;
+  bool _nativeHolding = false;
+  void _nativeStatus(PlayerStatus status) {
+    _nativePlaying.value = status == PlayerStatus.playing;
+  }
   int _tapSequence = 0;
   bool _captionDrag = false;
 
@@ -156,13 +177,19 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     if (engine == null || viewport == null) return;
     final view = _presentation = IosPresentation(
       engine: engine, viewport: viewport.id, live: player.isLive,
-      interactive: false, onAction: _iosAction,
+      interactive: IosPlayerOptions.current.useControls, onAction: _iosAction,
     );
+    if (view.interactive) {
+      _nativePlaying.value = player.enginePlaying;
+      player.addEngineStatusListener(_nativeStatus);
+      _nativeMenu = IosMenu(view);
+    }
     final adapter = _nativeDanmaku = IosDanmaku(
       view, () => player.playbackSpeed, () => player.positionInMilliseconds,
     );
     view.onAttach = () {
       if (!mounted || player.iosPresentationEngine != view.engine) return;
+      _previewPage = null;
       view.send('sync', {
         'media': player.currentPosition.inMicroseconds / Duration.microsecondsPerSecond,
         'rate': player.enginePlaying && !player.isBuffering.value ? player.playbackSpeed : 0.0,
@@ -173,6 +200,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   Future<Object?> _iosAction(String action, Map args) async {
     if (!mounted || _presentation?.engine != plPlayerController.iosPresentationEngine) return null;
+    if (_presentation?.interactive == true && action != 'padding') {
+      _handleNativeAction(action, args);
+      return null;
+    }
     if (action == 'padding' && args['bottom'] is num) {
       plPlayerController.onUpdatePadding(
         plPlayerController.subtitleConfig.value.padding.copyWith(
@@ -186,7 +217,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   Widget _iosOverlays(IosPresentation view) {
     final player = plPlayerController;
     final detail = widget.videoDetailController;
-    final host = view.buildView();
+    final host = view.buildView(size: Size(maxWidth, maxHeight));
     if (player.isLive || detail == null) return host;
     return Obx(() {
       final external = detail.vttSubtitlesIndex.value > 0 &&
@@ -314,10 +345,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       }
     }
 
-    if (visible) {
-      _animationController.forward();
-    } else {
-      _animationController.reverse();
+    if (_presentation?.interactive != true) {
+      if (visible) {
+        _animationController.forward();
+      } else {
+        _animationController.reverse();
+      }
     }
 
     if (widget.videoDetailController case final controller?) {
@@ -408,6 +441,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       });
     }
 
+    if (_presentation?.interactive == true) return;
     if (plPlayerController.enableTapDm) {
       _tapGestureRecognizer = ImmediateTapGestureRecognizer(
         onTapDown: plPlayerController.enableShowDanmakuAdaptive.value
@@ -445,6 +479,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (Platform.isIOS) {
+      if (_presentation?.interactive == true && state != AppLifecycleState.resumed) {
+        _cancelIosGesture();
+      }
       plPlayerController.onIosAppLifecycle(state);
       return;
     }
@@ -494,10 +531,16 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   void dispose() {
     removeObserverMobile(this);
     _danmakuListener?.cancel();
-    _tapGestureRecognizer.dispose();
-    _longPressRecognizer?.dispose();
-    _doubleTapGestureRecognizer.dispose();
-    _scaleGestureRecognizer.dispose();
+    if (_presentation?.interactive == true) {
+      _cancelIosGesture();
+      plPlayerController.removeEngineStatusListener(_nativeStatus);
+      _nativeMenu?.dispose();
+    } else {
+      _tapGestureRecognizer.dispose();
+      _longPressRecognizer?.dispose();
+      _doubleTapGestureRecognizer.dispose();
+      _scaleGestureRecognizer.dispose();
+    }
     _endLevelDrag(cancel: true);
     _brightnessTimer?.cancel();
     _brightnessListener?.cancel();
@@ -1010,28 +1053,18 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       ),
     };
 
-    final isNotFileSource = !plPlayerController.isFileSource;
-
-    List<BottomControlType> userSpecifyItemLeft = [
-      .playOrPause,
-      .time,
-      if (!isNotFileSource || anySeason) ...[.pre, .next],
-    ];
-
-    final flag =
-        isFullScreen || plPlayerController.isDesktopPip || maxWidth >= 500;
-    final List<BottomControlType> userSpecifyItemRight = [
-      if (isNotFileSource && plPlayerController.showDmChart) .dmChart,
-      if (plPlayerController.isAnim) .superResolution,
-      if (plPlayerController.showViewPoints) .viewPoints,
-      if (isNotFileSource && anySeason) .episode,
-      if (flag) .fit,
-      if (isNotFileSource) .aiTranslate,
-      .subtitle,
-      .speed,
-      if (isNotFileSource && flag) .qa,
-      if (!plPlayerController.isDesktopPip) .fullscreen,
-    ];
+    final order = bottomControlOrder(
+      file: plPlayerController.isFileSource,
+      season: anySeason,
+      chart: plPlayerController.showDmChart,
+      anime: plPlayerController.isAnim,
+      chapters: plPlayerController.showViewPoints,
+      fullScreen: isFullScreen,
+      desktopPip: plPlayerController.isDesktopPip,
+      width: maxWidth,
+    );
+    final userSpecifyItemLeft = order.left;
+    final userSpecifyItemRight = order.right;
     return PlayerBar(
       left: Row(
         mainAxisSize: .min,
@@ -1822,6 +1855,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   Widget build(BuildContext context) {
     maxWidth = widget.maxWidth;
     maxHeight = widget.maxHeight;
+    if (_presentation?.interactive == true) return _buildIosPlayer();
     final isFullScreen = this.isFullScreen;
     final primary = isFullScreen && colorScheme.isLight
         ? colorScheme.inversePrimary
@@ -2938,7 +2972,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     if (_timeRegExp.firstMatch(data) case final timeStr?) {
       final offset = DurationUtils.parseDuration(timeStr.group(0));
       if (0 < offset &&
-          offset * 1000 < videoDetailController.data.timeLength!) {
+          offset * 1000 < (videoDetailController.data.timeLength ?? plPlayerController.durationInMilliseconds)) {
         return offset;
       }
     }

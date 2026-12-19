@@ -1,11 +1,31 @@
 import 'dart:async';
 
 import 'package:PiliPlus/plugin/pl_player/output/subtitle_clock.dart';
-import 'package:flutter/foundation.dart';
+import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart' show Factory;
+import 'package:flutter/gestures.dart'
+    show EagerGestureRecognizer, PointerDownEvent, OneSequenceGestureRecognizer;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit_video/media_kit_video.dart'
     show SubtitleViewConfiguration;
+
+/// Leave edge drags to the enclosing page and its interactive back gesture.
+/// The central surface must win before a parent scrollable consumes the pan.
+final class IosPlayerGestureArena extends EagerGestureRecognizer {
+  IosPlayerGestureArena(this.bounds);
+  final Size Function() bounds;
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    final point = event.localPosition;
+    final size = bounds();
+    return point.dx >= 25 &&
+        point.dy >= 25 &&
+        point.dx <= size.width - 25 &&
+        point.dy <= size.height - 25 &&
+        super.isPointerAllowed(event);
+  }
+}
 
 typedef PresentationAction = FutureOr<Object?> Function(
   String action,
@@ -89,7 +109,9 @@ final class IosPresentation {
   }
 
   void set(String key, Map<String, Object> value) {
-    if (_closed || mapEquals(_state[key], value)) return;
+    if (_closed || const DeepCollectionEquality().equals(_state[key], value)) {
+      return;
+    }
     _state[key] = value;
     send(key, value);
   }
@@ -134,7 +156,9 @@ final class IosPresentation {
     });
   }
 
-  Widget buildView() {
+  Size _size = Size.zero;
+  Widget buildView({Size size = Size.zero}) {
+    _size = size;
     final view = UiKitView(
       key: ObjectKey(this),
       viewType: 'piliplus/player-hud',
@@ -144,6 +168,12 @@ final class IosPresentation {
         'viewport': viewport,
         'live': live,
         'controls': interactive,
+      },
+      gestureRecognizers: {
+        if (interactive)
+          Factory<OneSequenceGestureRecognizer>(
+            () => IosPlayerGestureArena(() => _size),
+          ),
       },
       onPlatformViewCreated: attach,
     );

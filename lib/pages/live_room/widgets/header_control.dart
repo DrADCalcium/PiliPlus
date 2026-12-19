@@ -35,6 +35,7 @@ class LiveHeaderControl extends StatefulWidget {
     required this.isPortrait,
     required this.liveController,
     required this.onlineWidget,
+    this.onShowRank,
   });
 
   final String? title;
@@ -45,6 +46,7 @@ class LiveHeaderControl extends StatefulWidget {
   final bool isPortrait;
   final LiveRoomController liveController;
   final Widget onlineWidget;
+  final VoidCallback? onShowRank;
 
   @override
   State<LiveHeaderControl> createState() => _LiveHeaderControlState();

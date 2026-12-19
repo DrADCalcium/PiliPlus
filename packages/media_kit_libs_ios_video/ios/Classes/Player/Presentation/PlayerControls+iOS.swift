@@ -22,7 +22,13 @@ final class PlayerControls: UIView {
   private let lockBar = PlayerBar()
   private let screenshot = PlayerBar()
   private let spinner = UIActivityIndicatorView(style: .medium)
-  private let info = UILabel()
+  private var clock: Timer?
+  private let clockFormat: DateFormatter = {
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "HH:mm"
+    return format
+  }()
   private let topToast = UILabel()
   private let meter = UILabel()
   private let skipLabel = UILabel()
@@ -52,7 +58,27 @@ final class PlayerControls: UIView {
   var presented: Bool { config.flag("visible") && !config.flag("lock") }
   private var accent: UIColor { progressConfig.color("accent") }
   private var extraRow: Bool { config.flag("social") }
-  private var hasClock: Bool { !config.string("clock").isEmpty }
+  private func refreshClock() {
+    clock?.invalidate()
+    clock = nil
+    guard window != nil, presented, let button = navigation.buttons["clock"] else { return }
+    var prefix = ""
+    if config.flag("battery") {
+      let device = UIDevice.current
+      let wasMonitoring = device.isBatteryMonitoringEnabled
+      if !wasMonitoring { device.isBatteryMonitoringEnabled = true }
+      let level = device.batteryLevel
+      if !wasMonitoring { device.isBatteryMonitoringEnabled = false }
+      if level >= 0 { prefix = "\(Int((level * 100).rounded()))%   " }
+    }
+    let now = Date()
+    button.caption.text = prefix + clockFormat.string(from: now)
+    button.accessibilityLabel = button.caption.text
+    let delay = 60.05 - now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
+    clock = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+      self?.refreshClock()
+    }
+  }
 
   init(canvas: OverlayCanvas, viewport: Int, emit: @escaping (String, PlayerMap) -> Void) {
     self.canvas = canvas
@@ -71,11 +97,7 @@ final class PlayerControls: UIView {
     }
     top.addSubview(navigation)
     top.addSubview(social)
-    top.addSubview(info)
     bottom.addSubview(transport)
-    info.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-    info.textColor = .white
-    info.textAlignment = .right
     progress.onSeek = { [weak self] phase, value in self?.seek(phase, value) }
     addSubview(progress)
     for view in [lockBar, screenshot] {
@@ -129,6 +151,7 @@ final class PlayerControls: UIView {
   deinit {
     for listener in listeners { NotificationCenter.default.removeObserver(listener) }
     skipTask?.cancel()
+    clock?.invalidate()
   }
 
   func interrupt() {
@@ -141,6 +164,7 @@ final class PlayerControls: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil { interrupt(); panel?.cancel() }
+    refreshClock()
   }
 
   private var area: UIEdgeInsets {
@@ -157,7 +181,7 @@ final class PlayerControls: UIView {
     let w = max(0, bounds.width - inset.left - inset.right)
     let h = bounds.height
     let pad: CGFloat = live ? 14 : 10
-    let topHeight: CGFloat = 58 + inset.top + (extraRow ? 34 : 0) + (hasClock ? 14 : 0)
+    let topHeight: CGFloat = 58 + inset.top + (extraRow ? 34 : 0)
     let bottomHeight: CGFloat = (live ? 60 : 79) + inset.bottom
     if lastSize != bounds.size || lastInsets != inset {
       lastSize = bounds.size
@@ -170,7 +194,6 @@ final class PlayerControls: UIView {
     bottom.frame = CGRect(x: 0, y: h - bottomHeight, width: bounds.width, height: bottomHeight)
     topFade.frame = top.bounds
     bottomFade.frame = bottom.bounds
-    info.frame = CGRect(x: inset.left, y: inset.top + 6, width: max(0, w - 14), height: 14)
     navigation.frame = CGRect(x: inset.left, y: inset.top + 12 + (hasClock ? 14 : 0), width: w, height: 34)
     social.frame = CGRect(x: inset.left, y: navigation.frame.maxY, width: w, height: 34)
     transport.frame = CGRect(x: inset.left + pad, y: bottomHeight - inset.bottom - (live ? 47 : 46),
@@ -231,8 +254,7 @@ final class PlayerControls: UIView {
     transport.configure(data["bottom"] as? PlayerMap ?? [:], action: run)
     lockBar.configure(data["left"] as? PlayerMap ?? [:], action: run)
     screenshot.configure(data["right"] as? PlayerMap ?? [:], action: run)
-    info.text = data.string("clock")
-    info.isHidden = !hasClock
+    refreshClock()
     lockBar.isHidden = !data.flag("visible") || lockBar.buttons.isEmpty
     screenshot.isHidden = !presented || screenshot.buttons.isEmpty
     gestures.configure()
@@ -276,15 +298,24 @@ final class PlayerControls: UIView {
         topToast.text = values.string("speed")
         topToast.isHidden = topToast.text?.isEmpty != false
       }
-      meter.text = values.string("meter")
-      meter.isHidden = meter.text?.isEmpty != false
+      let text = values.string("meter")
+      if !text.isEmpty {
+        meter.layer.removeAllAnimations()
+        meter.text = text
+        meter.alpha = 1
+        meter.isHidden = false
+      } else if !meter.isHidden && meter.alpha > 0 {
+        UIView.animate(withDuration: 0.15, animations: { self.meter.alpha = 0 }) { [weak self] _ in
+          if self?.meter.alpha == 0 { self?.meter.isHidden = true }
+        }
+      }
       setNeedsLayout()
     case "time":
       progress.progress(values.value("position"), total: values.value("total"), buffered: values.value("buffer"))
       updateTime()
     case "thumbnail": thumbnail(values)
     case "dmMenu": showMessage(values)
-    case "dmClose": _ = dismissMessage()
+    case "dmClose": if !dismissMessage() { canvas.resume() }
     case "diagnostics":
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
       return ["controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,

@@ -317,6 +317,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
                   isPortrait: isPortrait,
                   liveController: liveController,
                   onlineWidget: onlineWidget,
+                  onShowRank: _showRank,
                 ),
                 bottomControl: BottomControl(
                   plPlayerController: plPlayerController,

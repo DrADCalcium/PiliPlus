@@ -110,7 +110,12 @@ final class PlayerButton: UIControl {
       addSubview(hint)
     }
     addTarget(self, action: #selector(tap), for: .touchUpInside)
-    if item.flag("long") {
+    if id == "like" && item.flag("long") {
+      removeTarget(self, action: #selector(tap), for: .touchUpInside)
+      addTarget(self, action: #selector(tripleDown), for: .touchDown)
+      addTarget(self, action: #selector(tripleUp), for: .touchUpInside)
+      addTarget(self, action: #selector(tripleCancel), for: [.touchCancel, .touchUpOutside])
+    } else if item.flag("long") {
       let hold = UILongPressGestureRecognizer(target: self, action: #selector(holding(_:)))
       hold.minimumPressDuration = item.value("hold", 0.5)
       addGestureRecognizer(hold)
@@ -130,6 +135,19 @@ final class PlayerButton: UIControl {
     progress.path = UIBezierPath(ovalIn: bounds.insetBy(dx: max(0, (bounds.width - 30) / 2),
                                                         dy: max(0, (bounds.height - 30) / 2))).cgPath
   }
+  @objc private func tripleDown() { pressed = true; action(id, "hold") }
+  @objc private func tripleUp() {
+    if pressed { pressed = false; action(id, "release") }
+  }
+  @objc private func tripleCancel() {
+    if pressed { pressed = false; action(id, "cancel") }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil && id == "like" { tripleCancel() }
+  }
+
   @objc private func tap() { if !pressed && isEnabled { action(id, "tap") } }
   @objc private func holding(_ recognizer: UILongPressGestureRecognizer) {
     switch recognizer.state {
@@ -155,7 +173,9 @@ final class PlayerButton: UIControl {
     let animation = CABasicAnimation(keyPath: "strokeEnd")
     animation.fromValue = 0
     animation.toValue = 1
-    animation.duration = item.value("tripleDuration", 1)
+    animation.beginTime = CACurrentMediaTime() + 0.2
+    animation.fillMode = .backwards
+    animation.duration = 1.2
     progress.add(animation, forKey: "triple")
   }
 }
@@ -167,6 +187,9 @@ final class PlayerBar: UIView {
   private let title = UILabel()
   private let repeatTitle = UILabel()
   private let subline = UILabel()
+  private let subtitleAction = UIButton(type: .custom)
+  private var subtitleHandler: (() -> Void)?
+  @objc private func openSubtitleAction() { subtitleHandler?() }
   private var last = NSDictionary()
   private var leadingWidth: CGFloat = 0
   private var trailingWidth: CGFloat = 0
@@ -187,6 +210,8 @@ final class PlayerBar: UIView {
     repeatTitle.font = title.font
     repeatTitle.isAccessibilityElement = false
     subline.font = .systemFont(ofSize: 11)
+    subtitleAction.addTarget(self, action: #selector(openSubtitleAction), for: .touchUpInside)
+    titleBox.addSubview(subtitleAction)
   }
   required init?(coder: NSCoder) { nil }
 
@@ -208,6 +233,14 @@ final class PlayerBar: UIView {
     }
     leadingWidth = place("left", in: leading)
     trailingWidth = place("right", in: trailing)
+    let live = value.flag("live")
+    title.font = .systemFont(ofSize: live ? 15 : 16)
+    repeatTitle.font = title.font
+    subline.font = .systemFont(ofSize: live ? 12 : 11)
+    let key = value.string("subtitleAction")
+    subtitleAction.isHidden = key.isEmpty
+    subtitleHandler = { action(key, "tap") }
+    subtitleAction.accessibilityLabel = value.string("subtitle")
     title.text = value.string("title")
     subline.text = value.string("subtitle")
     layoutKey = .zero
@@ -237,7 +270,9 @@ final class PlayerBar: UIView {
     let textWidth = ceil(title.intrinsicContentSize.width)
     title.frame = CGRect(x: 0, y: extra ? 0 : 6, width: max(0, textWidth), height: 21)
     subline.frame = CGRect(x: 0, y: 21, width: titleBox.bounds.width, height: 13)
-    if hasTitle && titleBox.bounds.width > 0 && textWidth > titleBox.bounds.width {
+    subtitleAction.frame = subline.frame
+    if hasTitle && titleBox.bounds.width > 0 && textWidth > titleBox.bounds.width &&
+        !UIAccessibility.isReduceMotionEnabled {
       let motion = CABasicAnimation(keyPath: "transform.translation.x")
       motion.fromValue = 0
       motion.toValue = -(textWidth + 30)
