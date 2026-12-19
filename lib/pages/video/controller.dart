@@ -1401,6 +1401,35 @@ class VideoDetailController extends GetxController
     }
   }
 
+  bool get mediaDescending => _mediaDesc;
+  bool get canLoadPreviousMedia => args['isContinuePlaying'] == true;
+  bool get canRemoveMedia => sourceType == SourceType.watchLater ||
+      (sourceType == SourceType.fav && args['isOwner'] == true);
+
+  void reverseMediaList() {
+    _mediaDesc = !_mediaDesc;
+    getMediaList(isReverse: true);
+  }
+
+  Future<void> removeMediaItem(MediaListItemModel item) async {
+    if (!canRemoveMedia || !mediaList.contains(item)) return;
+    if (sourceType == SourceType.watchLater) {
+      final res = await UserHttp.toViewDel(aids: item.aid!);
+      if (res.isSuccess) mediaList.remove(item);
+    } else {
+      final res = await FavHttp.favVideo(
+        resources: '${item.aid}:${item.type}',
+        delIds: '${args['mediaId']}',
+      );
+      if (res.isSuccess) {
+        mediaList.remove(item);
+        SmartDialog.showToast('取消收藏');
+      } else {
+        res.toast();
+      }
+    }
+  }
+
   void showMediaListPanel(BuildContext context) {
     if (mediaList.isNotEmpty) {
       Widget panel() => MediaListPanel(
@@ -1415,36 +1444,11 @@ class VideoDetailController extends GetxController
         count: args['count'],
         loadMoreMedia: getMediaList,
         desc: _mediaDesc,
-        onReverse: () {
-          _mediaDesc = !_mediaDesc;
-          getMediaList(isReverse: true);
-        },
-        loadPrevious: args['isContinuePlaying'] == true
+        onReverse: reverseMediaList,
+        loadPrevious: canLoadPreviousMedia
             ? () => getMediaList(isLoadPrevious: true)
             : null,
-        onDelete:
-            sourceType == SourceType.watchLater ||
-                (sourceType == SourceType.fav && args['isOwner'] == true)
-            ? (item, index) async {
-                if (sourceType == SourceType.watchLater) {
-                  final res = await UserHttp.toViewDel(aids: item.aid!);
-                  if (res.isSuccess) {
-                    mediaList.removeAt(index);
-                  }
-                } else {
-                  final res = await FavHttp.favVideo(
-                    resources: '${item.aid}:${item.type}',
-                    delIds: '${args['mediaId']}',
-                  );
-                  if (res.isSuccess) {
-                    mediaList.removeAt(index);
-                    SmartDialog.showToast('取消收藏');
-                  } else {
-                    res.toast();
-                  }
-                }
-              }
-            : null,
+        onDelete: canRemoveMedia ? (item, _) => removeMediaItem(item) : null,
       );
       if (plPlayerController.isFullScreen.value || showVideoSheet) {
         PageUtils.showVideoBottomSheet(

@@ -9,7 +9,14 @@ import 'package:PiliPlus/common/widgets/cropped_image.dart';
 import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/common/widgets/disabled_icon.dart';
 import 'package:PiliPlus/common/widgets/gesture/immediate_tap_gesture_recognizer.dart';
+import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/live.dart';
+import 'package:PiliPlus/http/user.dart';
+import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models_new/media_list/media_list.dart';
+import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
+import 'package:PiliPlus/models_new/video/video_detail/page.dart' show Part;
+import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/http/loading_state.dart' show Success;
 import 'package:PiliPlus/models_new/live/live_config_plugs/data.dart';
 import 'package:PiliPlus/common/widgets/gesture/mouse_interactive_viewer.dart';
@@ -54,6 +61,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/draft.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/library.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/menu.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
@@ -118,6 +126,7 @@ import 'package:screen_brightness_platform_interface/screen_brightness_platform_
 part 'ios_actions.dart';
 part 'ios_composer.dart';
 part 'ios_controls.dart';
+part 'ios_episodes.dart';
 part 'ios_settings.dart';
 part 'ios_overlay_settings.dart';
 part 'widgets.dart';
@@ -133,6 +142,7 @@ class PLVideoPlayer extends StatefulWidget {
     this.bottomControl,
     this.danmuWidget,
     this.showEpisodes,
+    this.onReverseEpisodes,
     this.showViewPoints,
     this.fill = Colors.black,
     this.alignment = Alignment.center,
@@ -148,6 +158,7 @@ class PLVideoPlayer extends StatefulWidget {
   final Widget? bottomControl;
   final Widget? danmuWidget;
   final ugc.ShowEpisodes? showEpisodes;
+  final void Function({required bool isSeason})? onReverseEpisodes;
   final VoidCallback? showViewPoints;
   final Color fill;
   final Alignment alignment;
@@ -180,6 +191,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   IosDanmaku? _nativeDanmaku;
   final _nativePlaying = false.obs;
   IosMenu? _nativeMenu;
+  IosLibrary? _nativeLibrary;
   int _formSerial = 0;
   bool _formOpen = false;
   bool _composing = false;
@@ -215,6 +227,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       _nativePlaying.value = player.enginePlaying;
       player.addEngineStatusListener(_nativeStatus);
       _nativeMenu = IosMenu(view);
+      _nativeLibrary = IosLibrary(view);
       if (player.isLive) {
         _liveHeader.liveController.iosCompose = _composeLive;
       } else {
@@ -588,6 +601,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       }
       _dismissIosPanel();
       _nativeMenu?.dispose();
+      _nativeLibrary?.dispose();
     } else {
       _tapGestureRecognizer.dispose();
       _longPressRecognizer?.dispose();

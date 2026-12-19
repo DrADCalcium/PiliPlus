@@ -1314,6 +1314,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                   ),
                 ),
           showEpisodes: isLocalVerification ? null : showEpisodes,
+          onReverseEpisodes: isLocalVerification ? null : onReversePlay,
           showViewPoints: isLocalVerification ? null : showViewPoints,
         );
         if (system != null) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:PiliPlus/plugin/pl_player/ios_native/library.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/menu.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
@@ -48,6 +49,115 @@ void main() {
     view.dispose();
     messenger.setMockMethodCallHandler(channel, null);
   });
+
+  test('covers strip credentials and refuse untrusted thumbnail sources', () {
+    expect(
+      iosLibraryCover('//i0.hdslb.com/图.jpg?secret=a#tag'),
+      'https://i0.hdslb.com/%E5%9B%BE.jpg',
+    );
+    for (final invalid in [
+      'http://a.hdslb.com.site.test/a.jpg',
+      'https://me@hdslb.com/a',
+      'https://hdslb.com:8001/a',
+      'file:///etc/a',
+      'https://127.0.0.1/a',
+    ]) {
+      expect(iosLibraryCover(invalid), isNull);
+    }
+  });
+
+  test(
+    'selected part and playlist row dispatch exactly one original action',
+    () async {
+      final library = IosLibrary(view);
+      final selected = <String>[];
+      IosLibraryEntry row(String key) => IosLibraryEntry(
+        key,
+        open: () => selected.add(key),
+        parts: [IosLibraryEntry('P1', open: () => selected.add('$key-P1'))],
+      );
+      Future<void> browse() => library.show(
+        title: '合集',
+        tabs: [
+          IosLibraryTab('甲', [row('A')]),
+          IosLibraryTab('乙', [row('B'), row('C')]),
+        ],
+        accent: Colors.pink,
+        background: Colors.white,
+        foreground: Colors.black,
+      );
+      final first = browse();
+      final second = browse();
+      replies.first.complete({
+        'index': 0,
+        'phase': 'open',
+        'tab': 0,
+        'revision': 0,
+      });
+      replies.last.complete({
+        'index': 1,
+        'phase': 'part',
+        'tab': 1,
+        'part': 0,
+        'revision': 0,
+      });
+      await Future.wait([first, second]);
+      expect(selected, ['C-P1']);
+      final canceled = browse();
+      library.dispose();
+      replies.last.complete({
+        'index': 1,
+        'phase': 'open',
+        'tab': 1,
+        'revision': 0,
+      });
+      await canceled;
+      expect(selected, ['C-P1']);
+    },
+  );
+
+  test(
+    'a prepend invalidates old indices and coalesces overlapping loads',
+    () async {
+      final library = IosLibrary(view);
+      var loads = 0;
+      final selected = <String>[];
+      IosLibraryEntry row(String key) =>
+          IosLibraryEntry(key, open: () => selected.add(key));
+      for (final version in [0, 1]) {
+        final browse = library.show(
+          title: '列表',
+          tabs: [
+            IosLibraryTab('', [row('B')]),
+          ],
+          accent: Colors.pink,
+          background: Colors.white,
+          foreground: Colors.black,
+          load: (previous) async {
+            loads++;
+            return [row('A'), row('B')];
+          },
+          previous: true,
+        );
+        final serial = calls.last.arguments['request'];
+        final more = {'library': 'previous', 'request': serial, 'revision': 0};
+        await Future.wait([library.change(more), library.change(more)]);
+        expect(calls.last.method, 'libraryUpdate');
+        expect(calls.last.arguments['inserted'], 1);
+        await library.change(more);
+        replies.last.complete({
+          'index': 0,
+          'phase': 'open',
+          'tab': 0,
+          'revision': version,
+        });
+        await browse;
+      }
+      expect(loads, 2);
+      expect(selected, ['A']);
+      library.dispose();
+    },
+  );
 
   test('bottom bar order uses all 14 actions at the 500 point breakpoint', () {
     for (final width in [499.0, 500.0, 501.0]) {

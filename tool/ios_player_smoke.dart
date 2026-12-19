@@ -303,6 +303,35 @@ Future<void> testHUD(void Function(String) record) async {
     }
   }
   record('Swift VOD and live composer drafts OK');
+  final library = overlay.invokeMapMethod('panel', {
+    'request': 10,
+    'library': true,
+    'title': '合集',
+    'current': 1,
+    'sortable': true,
+    'tabs': [
+      {'title': '分区 1', 'items': <Map>[]},
+      {
+        'title': '分区 2',
+        'items': [
+          {
+            'title': '正在播放',
+            'current': true,
+            'parts': [
+              {'title': 'P1'}, {'title': 'P2', 'current': true},
+            ],
+          },
+          {'title': '下一集', 'duration': '2:00', 'enabled': true},
+        ],
+      },
+    ],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 150));
+  await overlay.invokeMethod('closePanel');
+  if ((await library)?['index'] != -1) {
+    throw StateError('Stale library selection after dismissal');
+  }
+  record('Swift tabbed episode library and part rail OK');
   await overlay.invokeMethod('controls', {...menu, 'visible': false});
   if ((await overlay.invokeMapMethod('diagnostics'))?['thin'] != true) {
     throw StateError('Missing thin bar');

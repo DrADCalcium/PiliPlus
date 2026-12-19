@@ -346,6 +346,7 @@ final class PlayerControls: UIView {
       progress.progress(values.value("position"), total: values.value("total"), buffered: values.value("buffer"))
       updateTime()
     case "emotes": composer?.receive(values)
+    case "libraryUpdate": panel?.refreshLibrary(values)
     case "panelNote": panel?.changeNote(values)
     case "thumbnail": thumbnail(values)
     case "dmMenu": showMessage(values)

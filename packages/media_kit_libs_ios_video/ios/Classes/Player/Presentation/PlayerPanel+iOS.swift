@@ -8,6 +8,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private let box = UIView()
   private let title = UILabel()
   private let close = UIButton(type: .system)
+  private var library: PlayerLibrary?
   private let table = UITableView(frame: .zero, style: .plain)
   private let options: PlayerMap
   private var rows: [PlayerMap]
@@ -58,6 +59,11 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       let slide = UIPanGestureRecognizer(target: self, action: #selector(slide(_:)))
       title.isUserInteractionEnabled = true
       title.addGestureRecognizer(slide)
+      if options.flag("library") {
+        let browser = PlayerLibrary(options: options, table: table, box: box, update: update)
+        browser.finish = { [weak self] reply in self?.finishOnce(reply) }
+        library = browser
+      }
     }
   }
   required init?(coder: NSCoder) { nil }
@@ -70,7 +76,9 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     layoutIfNeeded()
     table.reloadData()
     table.layoutIfNeeded()
-    if let offset = options["offset"] as? NSNumber {
+    if let library {
+      library.start()
+    } else if let offset = options["offset"] as? NSNumber {
       table.contentOffset.y = max(0, min(CGFloat(offset.doubleValue), table.contentSize.height - table.bounds.height))
     } else if let selected = rows.firstIndex(where: { $0.flag("selected") }) {
       table.scrollToRow(at: IndexPath(row: selected, section: 0), at: .middle, animated: false)
@@ -110,9 +118,12 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
                          y: safe.maxY - 12 - h, width: w, height: h)
       title.frame = CGRect(x: 14, y: 0, width: max(1, w - 60), height: 45)
       close.frame = CGRect(x: w - 45, y: 0, width: 45, height: 45)
-      table.frame = CGRect(x: 0, y: 45, width: w, height: max(1, h - 45))
+      if let library { library.layout(in: box.bounds, title: title) }
+      else { table.frame = CGRect(x: 0, y: 45, width: w, height: max(1, h - 45)) }
     }
   }
+
+  func refreshLibrary(_ data: PlayerMap) { library?.refresh(data) }
 
   func changeNote(_ data: PlayerMap) {
     guard let request = data["request"] as? Int, request == options["request"] as? Int,
@@ -134,9 +145,12 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   }
 
   private func complete(index: Int, phase: String = "tap") {
+    finishOnce(["index":index, "phase":phase, "offset":table.contentOffset.y])
+  }
+
+  private func finishOnce(_ result: PlayerMap) {
     guard let finish else { return }
     self.finish = nil
-    let result: PlayerMap = ["index":index, "phase":phase, "offset":table.contentOffset.y]
     removeFromSuperview()
     finish(result)
   }

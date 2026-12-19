@@ -12,7 +12,11 @@ extension _IosPlayerActions on _PLVideoPlayerState {
           _iosLoadEmotes(_draftSerial);
         }
       case 'panelChange':
-        _nativeMenu?.change(args);
+        if (args.containsKey('library')) {
+          _nativeLibrary?.change(args);
+        } else {
+          _nativeMenu?.change(args);
+        }
       case 'screen':
         if (args['full'] != isFullScreen && !p.controlsLock.value) {
           p.triggerFullScreen(status: args['full'] == true);
@@ -353,19 +357,10 @@ extension _IosPlayerActions on _PLVideoPlayerState {
           videoDetailController.showVP.toggle();
           feedBack();
         } else {
-          widget.showViewPoints?.call();
+          _iosViewPoints();
         }
       case 'episode':
-        final info = introController.videoDetail.value;
-        widget.showEpisodes?.call(
-          type: videoDetailController.isPlayAll && !info.hasParts
-              ? null
-              : info.ugcSeason != null
-              ? .season
-              : !videoDetailController.isUgc
-              ? .pgc
-              : .part,
-        );
+        _iosEpisodes();
       case 'aiTranslate':
         final detail = videoDetailController;
         _sheet('翻译', [
