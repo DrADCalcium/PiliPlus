@@ -132,6 +132,21 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
       return
     }
     guard let engine = session.engine else { return result(nil) }
+    if command.method == "screenshot", let display = session.display {
+      // Pin the submitted frame, not a mutable decoder pointer. PNG encoding
+      // must never block presentation, libmpv's event queue, or playback.
+      guard let frame = display.currentFrame() else { return result(command.reply(nil)) }
+      DispatchQueue.global(qos: .userInitiated).async { [weak self, weak session] in
+        let data = SdrDisplay.encode(frame)
+        DispatchQueue.main.async {
+          guard let self, let session, self.sessions[id] === session else {
+            return result(command.reply(nil))
+          }
+          result(command.reply(data.map { FlutterStandardTypedData(bytes: $0) }))
+        }
+      }
+      return
+    }
     queue.async {
       do {
         let value = try Self.execute(command, on: engine)

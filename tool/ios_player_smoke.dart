@@ -347,7 +347,25 @@ Future<void> testNative(String clip, void Function(String) record) async {
     if (image == null || image.width != 160 || image.height != 96) {
       throw StateError('No native screenshot');
     }
-    image.dispose();
+    try {
+      final pixels = await image.toByteData();
+      if (pixels == null) throw StateError('Unreadable SDR frame');
+      var red = 0, blue = 0, green = 0;
+      for (var i = 0; i < pixels.lengthInBytes; i += 4) {
+        final r = pixels.getUint8(i);
+        final g = pixels.getUint8(i + 1);
+        final b = pixels.getUint8(i + 2);
+        if (r > g + 64 && r > b + 64) red++;
+        if (g > r + 64 && g > b + 64) green++;
+        if (b > r + 64 && b > g + 64) blue++;
+      }
+      if (red < 50 || green < 50 || blue < 50) {
+        throw StateError('Missing SDR color bars ($red/$green/$blue)');
+      }
+      record('Swift capture contains red, green and blue bars');
+    } finally {
+      image.dispose();
+    }
     record(
       'Swift SDR 160x96, 48kHz, texture=null, seek, reattach and screenshot OK',
     );

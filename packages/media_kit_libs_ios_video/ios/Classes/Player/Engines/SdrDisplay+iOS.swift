@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVFoundation
+import CoreImage
 import Flutter
 import UIKit
 
@@ -76,6 +77,19 @@ final class SdrDisplay {
     generation = PiliNativeFrames.register(key)
     layer.videoGravity = .resize
     layer.backgroundColor = UIColor.black.cgColor
+  }
+
+  func currentFrame() -> CVPixelBuffer? {
+    PiliNativeFrames.buffer(for: key, generation: generation)
+  }
+
+  static func encode(_ frame: CVPixelBuffer) -> Data? {
+    autoreleasepool {
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+      let context = CIContext(options: [.cacheIntermediates: false])
+      return context.pngRepresentation(of: CIImage(cvPixelBuffer: frame), format: .RGBA8,
+                                       colorSpace: space, options: [:])
+    }
   }
 
   func mount(_ view: SdrVideoView) {
