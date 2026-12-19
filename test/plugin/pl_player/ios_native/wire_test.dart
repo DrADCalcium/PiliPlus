@@ -47,11 +47,12 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     var count = 0;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'negotiate')
+      if (call.method == 'negotiate') {
         return {
           'protocolVersion': 2,
           'capabilities': ['avPlayer'],
         };
+      }
       return {
         ...call.arguments as Map,
         'value': true,

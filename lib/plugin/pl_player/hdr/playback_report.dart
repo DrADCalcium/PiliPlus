@@ -393,7 +393,9 @@ final class PlaybackReport {
     PlaybackBackend.texture => 'mpv 普通纹理输出',
     PlaybackBackend.windowsNative => 'Windows 原生 D3D11 输出（mpv）',
     PlaybackBackend.iosMpvEdr => 'iOS mpv EDR 原生图层',
-    PlaybackBackend.avPlayerFormal => 'AVPlayer 正式系统播放（DV 处理未确认）',
+    PlaybackBackend.avPlayerFormal => dolbyVision == true
+        ? 'AVPlayer 正式系统播放（DV 处理未确认）'
+        : 'AVPlayer 正式系统播放（实际显示待验证）',
     PlaybackBackend.avPlayerVerification => 'AVPlayer 受控验证（不代表已验证）',
   };
 
@@ -514,7 +516,10 @@ final class PlaybackReport {
       if (decisionLines.isNotEmpty)
         '决策记录\n${decisionLines.map((e) => '- $e').join('\n')}',
       if (notes.isNotEmpty) '说明 ${notes.join('；')}',
-      '安全说明 仅包含白名单字段并经过脱敏；系统播放就绪、资格判断和编码声明不等于原生杜比视界生效。',
+      if (dolbyVision == false && actualQuality == 125)
+        '系统播放就绪与编码声明不能确认实际显示动态范围。'
+      else
+        '安全说明 仅包含白名单字段并经过脱敏；系统播放就绪、资格判断和编码声明不等于原生杜比视界生效。',
     ];
     return DiagnosticsSanitizer.sanitize(lines.join('\n')).trim();
   }

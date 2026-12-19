@@ -60,7 +60,9 @@ import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_report.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/verification_matrix.dart';
 import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
@@ -2007,26 +2009,14 @@ class VideoDetailController extends GetxController
     final selection = _selection;
     if (selection == null) return false;
     final mode = selection.dolbyMode;
-    if (mode == null || mode.useBaseLayer) return false;
-    if (mode != DolbyPlayback.profile5 &&
-        selection.metadata?.hasVerifiedBaseLayer != true) {
-      return false;
-    }
     final capabilities = plPlayerController.iosCapabilities(
       container: VerificationContainer.dashFmp4,
     );
-    if (!capabilities.canPrepareSystemPlayback(mode) ||
-        !capabilities.allowsNative(
-          mode,
-          container: VerificationContainer.hlsFmp4,
-        )) {
-      return false;
-    }
     final dash = _createDashSource(
       playback: _playbackId,
       content: cid.value,
     );
-    if (dash == null || !dash.isValid) return false;
+    if (!plPlayerController.canPrepareSystemTrack(selection, capabilities, dash)) return false;
     final ctx = _iosRecoveryContext;
     if (ctx == null || !_iosRecoveryContentMatches(ctx)) return false;
     final token = capabilities.capabilityVersion;
@@ -2677,7 +2667,10 @@ class VideoDetailController extends GetxController
           return true;
         }
         final mode = candidate.dolbyMode;
-        if (mode == null) return false;
+        if (mode == null) {
+          return isIosNormalOnline && plPlayerController.allowIosSystemHdr &&
+              SystemHdr.canProbe(candidate, effectiveCapabilities);
+        }
         if (mode != DolbyPlayback.profile5 &&
             candidate.metadata?.hasVerifiedBaseLayer != true) {
           return false;
@@ -2752,7 +2745,9 @@ class VideoDetailController extends GetxController
       );
       final canUseHdrOutput =
           isWindows ||
-          (capabilities.canUseEdr && (capabilities.pq || capabilities.hlg));
+          (capabilities.canUseEdr && (capabilities.pq || capabilities.hlg)) ||
+          (isIosNormalOnline && plPlayerController.allowIosSystemHdr &&
+              SystemHdr.eligible(effectiveCapabilities));
       final hasHdrHint =
           data.supportFormats?.any(
                 (e) => e.quality == VideoQuality.hdr.code,
@@ -3019,7 +3014,9 @@ class VideoDetailController extends GetxController
     bool sdrFallback = false,
   }) {
     if (candidate.output == VideoOutputKind.avPlayerLayer) {
-      return '系统原生候选（未确认原生杜比视界）';
+      return candidate.dolbyMode == null
+          ? 'AVPlayer 普通 HDR（实际显示待验证）'
+          : '系统原生候选（未确认原生杜比视界）';
     }
     final mode = candidate.dolbyMode;
     if (mode != null) {
@@ -3079,15 +3076,9 @@ class VideoDetailController extends GetxController
     }
 
     final mode = initialSelection.dolbyMode;
-    if (mode != null &&
-        !mode.useBaseLayer &&
-        dashSource != null &&
-        dashSource.isValid &&
-        capabilities.canPrepareSystemPlayback(mode) &&
-        capabilities.allowsNative(
-          mode,
-          container: VerificationContainer.hlsFmp4,
-        )) {
+    if (plPlayerController.canPrepareSystemTrack(
+      initialSelection, capabilities, dashSource,
+    )) {
       addInitial(
         PlaybackCandidate(
           initialSelection,
@@ -3107,7 +3098,8 @@ class VideoDetailController extends GetxController
       addInitial(candidate);
     }
 
-    if (!manual && initialSelection.requiresHdrOutput) {
+    if (!manual && initialSelection.requiresHdrOutput &&
+        !IosPlayerOptions.current.keepHdrTrack) {
       final tracks = data.dash?.video ?? const <VideoItem>[];
       final codecs = [
         if (_playedVideoQa != null) currentDecodeFormats,

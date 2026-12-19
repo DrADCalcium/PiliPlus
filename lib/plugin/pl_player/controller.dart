@@ -31,7 +31,10 @@ import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_report.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/verification_matrix.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
@@ -1895,6 +1898,28 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return true;
   }).toList();
 
+  bool get allowIosSystemHdr => IosPlayerOptions.current.preferSystemHdr &&
+      Pref.playerVolume <= 100 && !onlyPlayAudio.value && !isLive;
+
+  bool canPrepareSystemTrack(
+    TrackSelection selection,
+    PlaybackCapabilities capabilities,
+    DashSource? dash,
+  ) {
+    if (!Platform.isIOS || dash == null || !dash.isValid || isLive || onlyPlayAudio.value) {
+      return false;
+    }
+    final mode = selection.dolbyMode;
+    if (mode == null) {
+      return allowIosSystemHdr &&
+          SystemHdr.canProbe(selection, capabilities) &&
+          SystemHdr.acceptsSource(selection, dash);
+    }
+    return !mode.useBaseLayer &&
+        (mode == DolbyPlayback.profile5 || selection.metadata?.hasVerifiedBaseLayer == true) &&
+        capabilities.allowsNative(mode, container: VerificationContainer.hlsFmp4);
+  }
+
   bool _shouldPrepareNormalSystemRoute(
     DataSource dataSource,
     TrackSelection? selection,
@@ -1905,24 +1930,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (!Platform.isIOS || isLive || onlyPlayAudio.value) return false;
     if (!dataSource.allowSystemRoute) return false;
     if (dataSource is! NetworkSource) return false;
-    final dash = dataSource.dash;
-    if (dash == null || !dash.isValid) return false;
     if (selection == null) return false;
-    final mode = selection.dolbyMode;
-    if (mode == null || mode.useBaseLayer) return false;
     if (forceOutput != null && forceOutput != VideoOutputKind.avPlayerLayer) {
       return false;
     }
-    if (forceDolbyMode != null && forceDolbyMode != mode) return false;
-    if (mode != DolbyPlayback.profile5 &&
-        selection.metadata?.hasVerifiedBaseLayer != true) {
-      return false;
-    }
-    if (!capabilities.canPrepareSystemPlayback(mode)) return false;
-    return capabilities.allowsNative(
-      mode,
-      container: VerificationContainer.hlsFmp4,
-    );
+    if (forceDolbyMode != null && forceDolbyMode != selection.dolbyMode) return false;
+    return canPrepareSystemTrack(selection, capabilities, dataSource.dash);
   }
 
   bool _preparedMatchesSystemSelection(
@@ -2039,11 +2052,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   _prepareNormalSystemInput(
     NetworkSource source,
     TrackSelection selection,
+    PlaybackCapabilities capabilities,
     bool Function() current,
   ) async {
     final dash = source.dash;
     final mode = selection.dolbyMode;
-    if (dash == null || !dash.isValid || mode == null || mode.useBaseLayer) {
+    if (dash == null || !canPrepareSystemTrack(selection, capabilities, dash)) {
       return (
         result: null,
         error: '系统播放输入无效',
@@ -2083,7 +2097,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           failureStatusCode: null,
         );
       }
-      if (!_preparedMatchesSystemSelection(prepared, selection, mode)) {
+      final matches = mode == null
+          ? SystemHdr.confirmedInput(selection, capabilities, prepared.input)
+          : _preparedMatchesSystemSelection(prepared, selection, mode);
+      if (!matches) {
         await prepared.input.dispose();
         return (
           result: null,
@@ -2720,7 +2737,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           ? 'DASH fMP4'
           : (isLive ? '直播流' : '网络流');
     }
-    final sourceEvidence = video != null
+    final inspectedVideo = switch (system?.input) {
+      RegisteredManifestSystemInput(:final video) => video,
+      _ => null,
+    };
+    final sourceEvidence = inspectedVideo != null
+        ? '双轨初始化段、SIDX 与首段预检'
+        : video != null
         ? (meta != null ? '轨道元数据/初始化段' : '编码声明（未读取完整初始化段）')
         : (system != null ? '受控验证输入摘要' : null);
     final compatibility = isDv
@@ -2736,8 +2759,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                     '（仅配置声明，不是实际应用证据）'
               : '未确认（未读取完整 DV 配置）')
         : null;
-    final transferLabel = _reportTransferName(dvMeta?.transferFunction);
-    final sourceBitDepth = boundOutput?.sourceBitDepth;
+    final transferLabel = inspectedVideo?.videoRange ?? _reportTransferName(dvMeta?.transferFunction);
+    final sourceBitDepth = inspectedVideo?.bitDepth ?? boundOutput?.sourceBitDepth;
 
     String colorProcessing;
     if (plannedMode != null) {
@@ -2943,7 +2966,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       addUnconfirmed('杜比视界动态元数据应用');
     }
     if (backend.isAvPlayer) {
-      addUnconfirmed('系统播放实际动态范围与原生杜比视界生效');
+      addUnconfirmed(dolbyVisionReport == true
+          ? '系统播放实际动态范围与原生杜比视界生效'
+          : '系统播放实际显示动态范围');
     }
     if (plannedMode != null && activeMode == null) {
       addUnconfirmed('候选杜比视界处理是否生效');
@@ -2959,7 +2984,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       '仅按已取得证据记录，没有数据的字段标为未确认',
       if (verification) '受控验证结果不代表已验证，不写入正式能力',
       if (backend == PlaybackBackend.avPlayerFormal)
-        '系统播放就绪不代表原生杜比视界生效',
+        dolbyVisionReport == true
+            ? '系统播放就绪不代表原生杜比视界生效'
+            : '条目和图层就绪，实际显示动态范围待真机验证',
       if (dolbyVisionReport == true) 'DV 配置声明不等于逐帧动态元数据已应用',
       if (plannedMode != null && activeMode != null && activeMode != plannedMode)
         '当前输出已从 ${plannedMode.label} 切换为 ${activeMode.label}',
@@ -3309,7 +3336,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     await system.setVolume(
       backendBounds.clampGain(
-        PlatformUtils.isDesktop ? volume.value : 1.0,
+        PlatformUtils.isDesktop ? volume.value :
+            (IosPlayerOptions.current.enabled ? Pref.playerVolume / 100 : 1.0),
       ),
     );
     if (!active()) throw StateError('打开已取消');
@@ -3711,7 +3739,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final e = _systemEvidence;
     final codecs = e['codecs'] is List ? (e['codecs'] as List).join('/') : '未知';
     final mode = !_systemVerificationSession
-        ? '在线点播系统播放（就绪不代表原生杜比视界生效）'
+        ? '在线点播系统播放'
         : system.input is LocalSystemInput
         ? '本地文件受控验证'
         : system.input is RegisteredManifestSystemInput
@@ -3724,7 +3752,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       'AVPlayerItem 就绪 ${flag(system.state.itemReady)} · 图层可显示 ${flag(system.state.layerReady)}',
       '编码 $codecs · DV 编码 ${flag(e['dolbyVisionCodec'])} · 含 HDR 视频 ${flag(e['hdrCharacteristic'])}',
       'AVPlayer HDR 资格 ${flag(e['eligibleForHDR'])}',
-      '实际显示动态范围 未知 · 原生杜比视界生效未验证',
+      '实际显示动态范围 未确认',
     ].join('\n');
   }
 
@@ -3988,6 +4016,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         final prep = await _prepareNormalSystemInput(
           dataSource as NetworkSource,
           selection!,
+          outputCapabilities,
           current,
         );
         if (!current()) return;
@@ -4017,18 +4046,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           return;
         }
         preparedSystemInput = prepared.input;
-        final mode = selection.dolbyMode!;
+        final mode = selection.dolbyMode;
         systemDiagnostics = [
-          '在线点播系统播放（精确验证矩阵允许，需真实输入）',
+          if (mode == null)
+            '普通 HDR 系统对照 · ${prepared.videoTrack.videoRange} · BT.2020 · 10 bit'
+          else
+            '在线点播系统播放（精确验证矩阵允许，需真实输入）',
           prepared.diagnostics,
           '请求 ${selection.requested} → 实际 ${selection.video.id}',
-          '候选 ${mode.label} · 未确认原生杜比视界生效',
+          if (mode != null) '候选 ${mode.label} · 未确认原生杜比视界生效',
         ].join('\n');
         candidates = _constrainCandidates(
           PlaybackPolicy.candidates(
             selection,
             outputCapabilities,
             systemInput: prepared.input,
+            enableSystemHdr: allowIosSystemHdr,
             audioOnly: onlyPlayAudio.value,
             live: isLive,
           ).toList(),

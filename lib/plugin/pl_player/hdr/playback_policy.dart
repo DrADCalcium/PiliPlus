@@ -1,4 +1,5 @@
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/verification_matrix.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -253,6 +254,7 @@ abstract final class PlaybackPolicy {
     PlaybackCapabilities capabilities, {
     SystemPlaybackInput? systemInput,
     VerificationContainer? systemContainer,
+    bool enableSystemHdr = false,
     bool audioOnly = false,
     bool live = false,
   }) sync* {
@@ -277,6 +279,15 @@ abstract final class PlaybackPolicy {
         mode != DolbyPlayback.profile5 &&
         track.metadata?.hasVerifiedBaseLayer != true) {
       return;
+    }
+    if (mode == null && enableSystemHdr && systemInput != null &&
+        _isFormalSystemInput(systemInput, systemContainer ?? VerificationContainer.hlsFmp4) &&
+        SystemHdr.confirmedInput(track, capabilities, systemInput)) {
+      yield PlaybackCandidate(
+        track, VideoOutputKind.avPlayerLayer,
+        systemInput: systemInput,
+        verificationContainer: VerificationContainer.hlsFmp4,
+      );
     }
     if (mode != null && !mode.useBaseLayer) {
       final container = systemContainer ?? VerificationContainer.hlsFmp4;

@@ -120,6 +120,8 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
     final input = RegisteredManifestSystemInput(
       transport: transport,
       manifestUri: manifestUri,
+      video: videoTrack,
+      audio: audioTrack,
       isLocalVerification: isLocalVerification,
     );
     return DashSystemPrepareResult(

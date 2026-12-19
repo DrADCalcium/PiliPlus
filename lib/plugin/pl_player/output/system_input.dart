@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 
+import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
+
 /// What the system player may open. P8 only has [LocalSystemInput]; P9 adds
 /// a converted, system-playable input (for example a registered manifest)
 /// by implementing this interface, without touching the session or host.
@@ -66,6 +68,8 @@ final class RegisteredManifestSystemInput extends SystemPlaybackInput {
     required this._transport,
     required this._manifestUri,
     this._isLocalVerification = true,
+    this.video,
+    this.audio,
   }) {
     final manifestUri = _manifestUri;
     if (manifestUri == null || !_isLoopbackManifestUri(manifestUri)) {
@@ -83,6 +87,9 @@ final class RegisteredManifestSystemInput extends SystemPlaybackInput {
     r'^/[0-9a-f]{64}/master\.m3u8$',
   );
 
+  /// Tracks actually inspected when this exact manifest was registered.
+  final Fmp4Track? video;
+  final Fmp4Track? audio;
   final DashTransport _transport;
   Uri? _manifestUri;
   final bool _isLocalVerification;
