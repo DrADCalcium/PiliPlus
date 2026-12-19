@@ -7,6 +7,10 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     switch (action) {
       case 'action':
         _iosButton(args['id'] as String, phase as String);
+      case 'loadEmotes':
+        if (_composing && args['serial'] == _draftSerial && p.isLive) {
+          _iosLoadEmotes(_draftSerial);
+        }
       case 'panelChange':
         _nativeMenu?.change(args);
       case 'screen':
@@ -305,7 +309,7 @@ extension _IosPlayerActions on _PLVideoPlayerState {
         _qualityPicker();
       case 'send':
         if (p.isLive) {
-          _liveHeader.onSendDanmaku();
+          _liveHeader.liveController.onSendDanmaku(false, true);
         } else {
           videoDetailController.showShootDanmakuSheet();
         }

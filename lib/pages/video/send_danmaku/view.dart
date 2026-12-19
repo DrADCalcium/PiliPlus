@@ -19,6 +19,73 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 class SendDanmakuPanel extends CommonTextPubPage {
+  static List<Color> get palette => [
+    Colors.white,
+    const Color(0xFFFE0302),
+    const Color(0xFFFF7204),
+    const Color(0xFFFFAA02),
+    const Color(0xFFFFD302),
+    const Color(0xFFFFFF00),
+    const Color(0xFFA0EE00),
+    const Color(0xFF00CD00),
+    const Color(0xFF019899),
+    const Color(0xFF4266BE),
+    const Color(0xFF89D5FF),
+    const Color(0xFFCC0273),
+    const Color(0xFF222222),
+    const Color(0xFF9B9B9B),
+    if (Accounts.isMainVip) Colors.transparent,
+  ];
+
+  /// One submission path for both presentations. Capture text and timing
+  /// before awaiting the server, independent of the input view's lifetime.
+  static Future<DanmakuContentItem<DanmakuExtra>?> publish({
+    required int cid,
+    required String bvid,
+    required int progress,
+    required String text,
+    required int mode,
+    required int fontSize,
+    required Color color,
+  }) async {
+    final colorful = color == Colors.transparent && Accounts.isMainVip;
+    final mid = PlPlayerController.instance?.midHash;
+    SmartDialog.showLoading(msg: '发送中...');
+    try {
+      final res = await DanmakuHttp.shootDanmaku(
+        oid: cid,
+        bvid: bvid,
+        progress: progress,
+        msg: text,
+        mode: mode,
+        fontSize: fontSize,
+        color: colorful ? null : color.toARGB32() & 0xFFFFFF,
+        colorful: colorful,
+      );
+      if (res case Success(:final response)) {
+        final id = response.dmid;
+        return DanmakuContentItem(
+          text,
+          color: colorful ? Colors.white : color,
+          type: switch (mode) {
+            5 => DanmakuItemType.top,
+            4 => DanmakuItemType.bottom,
+            _ => DanmakuItemType.scroll,
+          },
+          selfSend: true,
+          isColorful: colorful,
+          extra: id == null || mid == null
+              ? null
+              : VideoDanmaku(id: id, mid: mid),
+        );
+      }
+      res.toast();
+      return null;
+    } finally {
+      SmartDialog.dismiss();
+    }
+  }
+
   // video
   final dynamic cid;
   final dynamic bvid;
@@ -51,22 +118,7 @@ class _SendDanmakuPanelState extends CommonTextPubPageState<SendDanmakuPanel> {
   late final RxInt _fontSize;
   late final Rx<Color> _color;
 
-  final List<Color> _colorList = [
-    Colors.white,
-    const Color(0xFFFE0302),
-    const Color(0xFFFF7204),
-    const Color(0xFFFFAA02),
-    const Color(0xFFFFD302),
-    const Color(0xFFFFFF00),
-    const Color(0xFFA0EE00),
-    const Color(0xFF00CD00),
-    const Color(0xFF019899),
-    const Color(0xFF4266BE),
-    const Color(0xFF89D5FF),
-    const Color(0xFFCC0273),
-    const Color(0xFF222222),
-    const Color(0xFF9B9B9B),
-  ];
+  final List<Color> _colorList = SendDanmakuPanel.palette;
 
   @override
   void initState() {
@@ -74,9 +126,6 @@ class _SendDanmakuPanelState extends CommonTextPubPageState<SendDanmakuPanel> {
     _mode = (widget.dmConfig?.mode ?? 1).obs;
     _fontSize = (widget.dmConfig?.fontSize ?? 25).obs;
     _color = (widget.dmConfig?.color ?? Colors.white).obs;
-    if (Accounts.isMainVip) {
-      _colorList.add(Colors.transparent);
-    }
   }
 
   @override
@@ -425,46 +474,19 @@ class _SendDanmakuPanelState extends CommonTextPubPageState<SendDanmakuPanel> {
 
   @override
   Future<void> onCustomPublish({List? pictures}) async {
-    SmartDialog.showLoading(msg: '发送中...');
-    bool isColorful = _color.value == Colors.transparent;
-    final res = await DanmakuHttp.shootDanmaku(
-      oid: widget.cid,
+    final item = await SendDanmakuPanel.publish(
+      cid: widget.cid,
       bvid: widget.bvid,
       progress: widget.progress,
-      msg: editController.text,
+      text: editController.text,
       mode: _mode.value,
       fontSize: _fontSize.value,
-      color: isColorful ? null : _color.value.toARGB32() & 0xFFFFFF,
-      colorful: isColorful,
+      color: _color.value,
     );
-    SmartDialog.dismiss();
-    if (res case Success(:final response)) {
-      hasPub = true;
-      Get.back();
-      SmartDialog.showToast('发送成功');
-      VideoDanmaku? extra;
-      if (response.dmid case final dmid?) {
-        extra = VideoDanmaku(
-          id: dmid,
-          mid: PlPlayerController.instance!.midHash,
-        );
-      }
-      widget.onSuccess(
-        DanmakuContentItem(
-          editController.text,
-          color: isColorful ? Colors.white : _color.value,
-          type: switch (_mode.value) {
-            5 => DanmakuItemType.top,
-            4 => DanmakuItemType.bottom,
-            _ => DanmakuItemType.scroll,
-          },
-          selfSend: true,
-          isColorful: isColorful,
-          extra: extra,
-        ),
-      );
-    } else {
-      res.toast();
-    }
+    if (item == null || !mounted) return;
+    hasPub = true;
+    Get.back();
+    SmartDialog.showToast('发送成功');
+    widget.onSuccess(item);
   }
 }

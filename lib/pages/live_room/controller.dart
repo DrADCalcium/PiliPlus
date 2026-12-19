@@ -605,12 +605,18 @@ class LiveRoomController extends GetxController
     SmartDialog.showToast('账号未登录');
   }
 
-  void onSendDanmaku([bool fromEmote = false]) {
+  Future<void> Function(bool fromEmote)? iosCompose;
+
+  void onSendDanmaku([bool fromEmote = false, bool fromPlayer = false]) {
     if (kReleaseMode && !isMainLogin) {
       toastNotLogin();
       return;
     }
     getUserMedal();
+    if (iosCompose case final compose? when fromPlayer || plPlayerController.isFullScreen.value) {
+      compose(fromEmote);
+      return;
+    }
     Get.key.currentState!.push(
       PublishRoute(
         settings: const DanmakuRouteSettings(),

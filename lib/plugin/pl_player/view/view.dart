@@ -9,6 +9,9 @@ import 'package:PiliPlus/common/widgets/cropped_image.dart';
 import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/common/widgets/disabled_icon.dart';
 import 'package:PiliPlus/common/widgets/gesture/immediate_tap_gesture_recognizer.dart';
+import 'package:PiliPlus/http/live.dart';
+import 'package:PiliPlus/http/loading_state.dart' show Success;
+import 'package:PiliPlus/models_new/live/live_config_plugs/data.dart';
 import 'package:PiliPlus/common/widgets/gesture/mouse_interactive_viewer.dart';
 import 'package:PiliPlus/common/widgets/gesture/player_gesture_recognizer.dart';
 import 'package:PiliPlus/common/widgets/loading_widget.dart';
@@ -31,6 +34,9 @@ import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/live_room/widgets/bottom_control.dart'
     as live_bottom;
 import 'package:PiliPlus/pages/live_room/widgets/header_control.dart';
+import 'package:PiliPlus/pages/fans_medal/view.dart' show FansMedalPage;
+import 'package:PiliPlus/pages/live_room/send_danmaku/view.dart';
+import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart' show kMaxVolume, kMinVolume;
 import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart' show CdnSpeedProbe;
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -47,6 +53,7 @@ import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/draft.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/menu.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
@@ -109,6 +116,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:screen_brightness_platform_interface/screen_brightness_platform_interface.dart';
 
 part 'ios_actions.dart';
+part 'ios_composer.dart';
 part 'ios_controls.dart';
 part 'ios_settings.dart';
 part 'ios_overlay_settings.dart';
@@ -174,6 +182,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   IosMenu? _nativeMenu;
   int _formSerial = 0;
   bool _formOpen = false;
+  bool _composing = false;
+  bool _liveSending = false;
+  List<String> _uniqueEmotes = const [];
+  int _draftSerial = 0;
+  late final Future<void> Function(bool Function()) _composeVideo = _iosComposeVideo;
+  late final Future<void> Function(bool) _composeLive = _iosComposeLive;
   late final VoidCallback _openIosSettings = _iosSettings;
   late final bool Function() _closeIosPanel = _dismissIosPanel;
   Future<void> _nativeSpeed = Future<void>.value();
@@ -201,7 +215,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       _nativePlaying.value = player.enginePlaying;
       player.addEngineStatusListener(_nativeStatus);
       _nativeMenu = IosMenu(view);
-      if (!player.isLive) player.iosOpenSettings = _openIosSettings;
+      if (player.isLive) {
+        _liveHeader.liveController.iosCompose = _composeLive;
+      } else {
+        player.iosOpenSettings = _openIosSettings;
+        videoDetailController.iosCompose = _composeVideo;
+      }
       player.iosDismissPanel = _closeIosPanel;
     }
     final adapter = _nativeDanmaku = IosDanmaku(
@@ -559,6 +578,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       }
       if (identical(plPlayerController.iosOpenSettings, _openIosSettings)) {
         plPlayerController.iosOpenSettings = null;
+      }
+      if (widget.videoDetailController case final detail?) {
+        if (identical(detail.iosCompose, _composeVideo)) detail.iosCompose = null;
+      } else if (widget.headerControl case final LiveHeaderControl live) {
+        if (identical(live.liveController.iosCompose, _composeLive)) {
+          live.liveController.iosCompose = null;
+        }
       }
       _dismissIosPanel();
       _nativeMenu?.dispose();

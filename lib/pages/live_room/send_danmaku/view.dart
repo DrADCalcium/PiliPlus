@@ -1,3 +1,5 @@
+import 'package:PiliPlus/common/widgets/flutter/text_field/controller.dart'
+    show RichTextItem;
 import 'package:PiliPlus/common/widgets/button/icon_button.dart';
 import 'package:PiliPlus/common/widgets/flutter/text_field/text_field.dart';
 import 'package:PiliPlus/common/widgets/view_safe_area.dart';
@@ -14,6 +16,39 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart' hide TextField;
 
 class LiveSendDmPanel extends CommonRichTextPubPage {
+  static Future<bool> publish(
+    LiveRoomController liveController,
+    Iterable<RichTextItem> draft, {
+    String? message,
+    int? dmType,
+    dynamic emoticonOptions,
+  }) async {
+    int replyMid = 0;
+    String replyDmid = '';
+    if (message == null) {
+      final buffer = StringBuffer();
+      for (final e in draft) {
+        if (e.type == .at) {
+          replyMid = int.parse(e.rawText);
+          replyDmid = e.id!;
+        } else {
+          buffer.write(e.rawText);
+        }
+      }
+      message = buffer.toString();
+    }
+    final res = await LiveHttp.sendLiveMsg(
+      roomId: liveController.roomId,
+      msg: message,
+      dmType: dmType,
+      emoticonOptions: emoticonOptions,
+      replyMid: replyMid,
+      replayDmid: replyDmid,
+    );
+    if (!res.isSuccess) res.toast();
+    return res.isSuccess;
+  }
+
   final LiveRoomController liveRoomController;
 
   const LiveSendDmPanel({
@@ -167,38 +202,20 @@ class _ReplyPageState extends CommonRichTextPubPageState<LiveSendDmPanel>
     int? dmType,
     emoticonOptions,
   }) async {
-    int replyMid = 0;
-    String replyDmid = '';
-    if (message == null) {
-      final buffer = StringBuffer();
-      for (final e in editController.items) {
-        if (e.type == .at) {
-          replyMid = int.parse(e.rawText);
-          replyDmid = e.id!;
-        } else {
-          buffer.write(e.rawText);
-        }
-      }
-      message = buffer.toString();
-    }
-    final res = await LiveHttp.sendLiveMsg(
-      roomId: liveController.roomId,
-      msg: message,
+    final sent = await LiveSendDmPanel.publish(
+      liveController,
+      editController.items,
+      message: message,
       dmType: dmType,
       emoticonOptions: emoticonOptions,
-      replyMid: replyMid,
-      replayDmid: replyDmid,
     );
-    if (res.isSuccess) {
-      hasPub = true;
-      Get.back();
-      liveController
-        ..savedDanmaku?.clear()
-        ..savedDanmaku = null;
-      SmartDialog.showToast('发送成功');
-    } else {
-      res.toast();
-    }
+    if (!sent || !mounted) return;
+    hasPub = true;
+    Get.back();
+    liveController
+      ..savedDanmaku?.clear()
+      ..savedDanmaku = null;
+    SmartDialog.showToast('发送成功');
   }
 
   @override

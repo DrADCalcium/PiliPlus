@@ -2,6 +2,10 @@ part of 'view.dart';
 
 extension _IosPlayerSettings on _PLVideoPlayerState {
   bool _dismissIosPanel() {
+    if (_composing) {
+      _hud.send('closePanel');
+      return true;
+    }
     if (_formOpen) {
       _formOpen = false;
       ++_formSerial;

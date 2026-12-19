@@ -1561,9 +1561,12 @@ class VideoDetailController extends GetxController
 
   ({int mode, int fontSize, Color color})? dmConfig;
   String? savedDanmaku;
+  Future<void> Function(bool Function() valid)? iosCompose;
+  bool _openingIosComposer = false;
 
   /// 发送弹幕
   Future<void> showShootDanmakuSheet() async {
+    if (_openingIosComposer) return;
     if (_isControlledVerification) {
       SmartDialog.showToast('验证中不可发送弹幕');
       return;
@@ -1585,6 +1588,22 @@ class VideoDetailController extends GetxController
         plPlayerController.playbackSessionId == session;
     final isPlaying =
         _autoPlay.value && plPlayerController.playerStatus.isPlaying;
+    if (iosCompose case final compose?) {
+      _openingIosComposer = true;
+      final pauseRevision = plPlayerController.intentRevision + 1;
+      try {
+        if (isPlaying) await plPlayerController.pause();
+        if (!samePlayback()) return;
+        await compose(samePlayback);
+      } finally {
+        _openingIosComposer = false;
+        if (isPlaying && samePlayback() &&
+            plPlayerController.mayResumeAfterInput(pauseRevision)) {
+          await plPlayerController.play();
+        }
+      }
+      return;
+    }
     if (isPlaying) {
       await plPlayerController.pause();
       if (!samePlayback()) return;

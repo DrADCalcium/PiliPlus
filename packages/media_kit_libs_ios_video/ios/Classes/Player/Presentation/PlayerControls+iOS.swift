@@ -54,10 +54,24 @@ final class PlayerControls: UIView {
   private var listeners = [NSObjectProtocol]()
   private(set) var panel: PlayerPanel?
   private var form: PlayerForm?
+  private var composer: PlayerComposer?
+
+  func compose(_ data: PlayerMap, result: @escaping FlutterResult) {
+    guard let window else { return result(nil) }
+    closePanels()
+    interrupt()
+    let entry = PlayerComposer(options: data, update: emit) { [weak self] value in
+      self?.composer = nil
+      result(value)
+    }
+    composer = entry
+    entry.present(in: window)
+  }
 
   func closePanels() {
     panel?.cancel()
     form?.cancel()
+    composer?.cancel()
   }
 
   func showForm(_ options: PlayerMap, result: @escaping FlutterResult) {
@@ -331,6 +345,7 @@ final class PlayerControls: UIView {
     case "time":
       progress.progress(values.value("position"), total: values.value("total"), buffered: values.value("buffer"))
       updateTime()
+    case "emotes": composer?.receive(values)
     case "panelNote": panel?.changeNote(values)
     case "thumbnail": thumbnail(values)
     case "dmMenu": showMessage(values)

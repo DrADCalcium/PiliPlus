@@ -279,6 +279,30 @@ Future<void> testHUD(void Function(String) record) async {
     if (await prompt != null) throw StateError('Form cancellation failed');
   }
   record('Swift schedule picker and source editor cancel OK');
+  for (final live in [false, true]) {
+    final composer = overlay.invokeMapMethod('compose', {
+      'live': live,
+      'autofocus': false,
+      'text': '中文测试👩‍💻',
+      'mode': 5,
+      'size': 18,
+      'color': 0xfffe0302,
+      'colors': [0xffffffff, 0xfffe0302, 0],
+      if (live) 'reply': '@nickname ',
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await overlay.invokeMethod('closePanel');
+    final result = await composer;
+    if (result == null ||
+        result['action'] != 'cancel' ||
+        result['text'] != '中文测试👩‍💻' ||
+        (live && result['reply'] != true) ||
+        (!live && (result['mode'] != 5 || result['size'] != 18 ||
+            result['color'] != 0xfffe0302))) {
+      throw StateError('Composer did not preserve draft');
+    }
+  }
+  record('Swift VOD and live composer drafts OK');
   await overlay.invokeMethod('controls', {...menu, 'visible': false});
   if ((await overlay.invokeMapMethod('diagnostics'))?['thin'] != true) {
     throw StateError('Missing thin bar');

@@ -1387,6 +1387,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 当前播放会话编号；切集、重新打开或关闭都会递增。
   int get playbackSessionId => _session;
+  int get intentRevision => _iosIntentRevision;
+  bool mayResumeAfterInput(int revision) =>
+      revision == _iosIntentRevision && !_iosAudioInterrupted &&
+      _iosInterruptSession == null && _iosBackgroundPauseSession == null &&
+      !enginePlaying;
 
   int _seekGeneration = 0;
   int get seekGeneration => _seekGeneration;
