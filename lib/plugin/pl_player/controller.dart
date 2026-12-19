@@ -167,6 +167,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _isVertical = false;
 
   final iosRotation = 0.obs;
+  int? get iosPresentationEngine {
+    if (!IosPlayerOptions.current.useOverlays || isVerificationSession) return null;
+    if (_system case final system?) return system.id;
+    final player = _videoPlayerController;
+    return player is IosMpvPlayer ? player.handle : null;
+  }
+
   IosViewport? get iosViewport {
     final video = _videoController;
     if (video is IosSdrOutput) return video.viewport;

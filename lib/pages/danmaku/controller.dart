@@ -30,7 +30,11 @@ class PlDanmakuController {
   // 已请求的段落标记
   late final Set<int> _requestedSeg = HashSet();
 
+  void Function()? onData;
+  bool _disposed = false;
   void dispose() {
+    _disposed = true;
+    onData = null;
     _dmSegMap.clear();
     _requestedSeg.clear();
   }
@@ -48,6 +52,7 @@ class PlDanmakuController {
       segmentIndex: segmentIndex + 1,
     );
 
+    if (_disposed) return;
     if (res case Success(:final response)) {
       if (response.state == 1) {
         _plPlayerController.dmState.add(_cid);
@@ -59,7 +64,7 @@ class PlDanmakuController {
   }
 
   void handleDanmaku(List<DanmakuElem> elems) {
-    if (elems.isEmpty) return;
+    if (_disposed || elems.isEmpty) return;
     final uniques = HashMap<String, DanmakuElem>();
 
     final filters = _plPlayerController.filters;
@@ -88,6 +93,7 @@ class PlDanmakuController {
       final int pos = element.progress ~/ 100; //每0.1秒存储一次
       (_dmSegMap[pos] ??= []).add(element);
     }
+    onData?.call();
   }
 
   List<DanmakuElem>? getCurrentDanmaku(int progress) {

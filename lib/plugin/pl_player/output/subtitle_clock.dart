@@ -41,6 +41,9 @@ final class SubtitleDocument {
   final List<SubtitleCue> cues;
   final List<SubtitleSegment> _segments;
 
+  /// Canonical half-open intervals shared by Flutter and iOS.
+  Iterable<SubtitleSegment> get segments => _segments;
+
   static final SubtitleDocument empty = SubtitleDocument._(
     const <SubtitleCue>[],
     const <SubtitleSegment>[],

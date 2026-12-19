@@ -15,6 +15,8 @@ final class PlayerCaptions: UIView {
   private var dragStart: CGFloat = 0
   var embedded = ""
   var onPadding: ((Double) -> Void)?
+  var onFrame: ((CGRect?) -> Void)?
+  private var reported: CGRect?
   var hasText: Bool { last?.isEmpty == false }
   var draggable = false
   var textFrame: CGRect { label.frame }
@@ -83,6 +85,8 @@ final class PlayerCaptions: UIView {
     let width = min(available, ceil(size.width))
     label.frame = CGRect(x: (bounds.width - width) / 2, y: bounds.height - bottom - ceil(size.height),
                          width: width, height: ceil(size.height))
+    let frame = draggable && hasText ? label.frame : nil
+    if reported != frame { reported = frame; onFrame?(frame) }
   }
 
   func beginDrag(_ point: CGPoint) -> Bool {

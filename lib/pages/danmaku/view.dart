@@ -5,6 +5,7 @@ import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
 import 'package:PiliPlus/pages/danmaku/controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/utils/danmaku_utils.dart';
@@ -43,6 +44,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
   late final PlDanmakuController _plDanmakuController;
   DanmakuController<DanmakuExtra>? _controller;
   StreamSubscription<bool>? _bufferingSubscription;
+  IosDanmaku? _native;
   int latestAddedPosition = -1;
   int _lastSeekGeneration = -1;
 
@@ -123,6 +125,10 @@ class _PlDanmakuState extends State<PlDanmaku> {
         playerController.isBuffering.value) {
       return;
     }
+    if (_native != null) {
+      _nativeWindow(position);
+      return;
+    }
     if (_lastSeekGeneration != playerController.seekGeneration) {
       _lastSeekGeneration = playerController.seekGeneration;
       latestAddedPosition = -1;
@@ -138,48 +144,64 @@ class _PlDanmakuState extends State<PlDanmaku> {
     List<DanmakuElem>? currentDanmakuList = _plDanmakuController
         .getCurrentDanmaku(currentPosition);
     if (currentDanmakuList != null) {
-      final blockColorful = DanmakuOptions.blockColorful;
-      final danmakuWeight = DanmakuOptions.danmakuWeight;
-      for (DanmakuElem e in currentDanmakuList) {
-        if (e.weight < danmakuWeight) continue;
-        if (e.mode == 7) {
-          try {
-            _controller!.addDanmaku(
-              SpecialDanmakuContentItem.fromList(
-                DmUtils.decimalToColor(e.color),
-                e.fontsize.toDouble(),
-                jsonDecode(e.content.replaceAll('\n', '\\n')),
-                extra: VideoDanmaku(
-                  id: e.id.toInt(),
-                  mid: e.midHash,
-                  like: e.likeCount.toInt(),
-                ),
-              ),
-            );
-          } catch (_) {}
-        } else {
-          _controller!.addDanmaku(
-            DanmakuContentItem(
-              e.content,
-              color: blockColorful
-                  ? Colors.white
-                  : DmUtils.decimalToColor(e.color),
-              type: DmUtils.getPosition(e.mode),
-              isColorful:
-                  playerController.showVipDanmaku &&
-                  e.colorful == DmColorfulType.VipGradualColor,
-              count: e.count > 1 ? e.count : null,
-              selfSend: e.isSelf,
-              extra: VideoDanmaku(
-                id: e.id.toInt(),
-                mid: e.midHash,
-                like: e.likeCount.toInt(),
-              ),
-            ),
-          );
-        }
+      for (final element in currentDanmakuList) {
+        if (_content(element) case final item?) _controller!.addDanmaku(item);
       }
     }
+  }
+
+  DanmakuContentItem<DanmakuExtra>? _content(DanmakuElem e) {
+    if (e.weight < DanmakuOptions.danmakuWeight) return null;
+    final extra = VideoDanmaku(
+      id: e.id.toInt(),
+      mid: e.midHash,
+      like: e.likeCount.toInt(),
+    );
+    if (e.mode == 7) {
+      try {
+        return SpecialDanmakuContentItem<DanmakuExtra>.fromList(
+          DmUtils.decimalToColor(e.color),
+          e.fontsize.toDouble(),
+          jsonDecode(e.content.replaceAll('\n', '\\n')),
+          extra: extra,
+        );
+      } on Object {
+        return null;
+      }
+    }
+    return DanmakuContentItem(
+      e.content,
+      color: DanmakuOptions.blockColorful
+          ? Colors.white
+          : DmUtils.decimalToColor(e.color),
+      type: DmUtils.getPosition(e.mode),
+      isColorful:
+          playerController.showVipDanmaku &&
+          e.colorful == DmColorfulType.VipGradualColor,
+      count: e.count > 1 ? e.count : null,
+      selfSend: e.isSelf,
+      extra: extra,
+    );
+  }
+
+  void _refreshNative() {
+    if (!mounted ||
+        playerController.isVerificationSession ||
+        !playerController.enableShowDanmaku.value ||
+        (!playerController.showDanmaku && !widget.isPipMode)) {
+      return;
+    }
+    _nativeWindow(playerController.currentPosition, force: true);
+  }
+
+  void _nativeWindow(Duration position, {bool force = false}) {
+    _native?.window<DanmakuElem>(
+      now: position.inMilliseconds,
+      seek: playerController.seekGeneration,
+      bucket: _plDanmakuController.getCurrentDanmaku,
+      content: _content,
+      force: force,
+    );
   }
 
   @override
@@ -189,6 +211,14 @@ class _PlDanmakuState extends State<PlDanmaku> {
     playerController
       ..removePositionListener(videoPositionListen)
       ..removeStatusLister(playerListener);
+    if (_native case final adapter? when adapter.refresh == _refreshNative) {
+      adapter
+        ..refresh = null
+        ..clear();
+      if (identical(playerController.danmakuController, adapter.controller)) {
+        playerController.danmakuController = null;
+      }
+    }
     _plDanmakuController.dispose();
     _controller = null;
     super.dispose();
@@ -200,6 +230,27 @@ class _PlDanmakuState extends State<PlDanmaku> {
       notFullscreen: widget.notFullscreen,
       speed: playerController.playbackSpeed,
     );
+    final native = IosDanmakuScope.maybeOf(context);
+    if (native != null) {
+      if (_native != native) {
+        _native = native;
+        native
+          ..refresh = _refreshNative
+          ..clear();
+        _plDanmakuController.onData = _refreshNative;
+        playerController.danmakuController = _controller = native.controller;
+        _onBufferingChanged(playerController.isBuffering.value);
+        scheduleMicrotask(_refreshNative);
+      }
+      native.updateOption(option);
+      return Obx(() {
+        native.show(
+          enabled: playerController.enableShowDanmaku.value,
+          opacity: playerController.danmakuOpacity.value,
+        );
+        return const SizedBox.shrink();
+      });
+    }
     return Obx(
       () => AnimatedOpacity(
         opacity: playerController.enableShowDanmaku.value

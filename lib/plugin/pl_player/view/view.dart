@@ -41,6 +41,8 @@ import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_output.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
@@ -141,6 +143,63 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   PgcIntroController get pgcController => introController as PgcIntroController;
   UgcIntroController get ugcController => introController as UgcIntroController;
   late final videoDetailController = widget.videoDetailController!;
+
+  IosPresentation? _presentation;
+  IosDanmaku? _nativeDanmaku;
+  int _tapSequence = 0;
+  bool _captionDrag = false;
+
+  void _initIosPresentation() {
+    final player = plPlayerController;
+    final engine = player.iosPresentationEngine;
+    final viewport = player.iosViewport;
+    if (engine == null || viewport == null) return;
+    final view = _presentation = IosPresentation(
+      engine: engine, viewport: viewport.id, live: player.isLive,
+      interactive: false, onAction: _iosAction,
+    );
+    final adapter = _nativeDanmaku = IosDanmaku(
+      view, () => player.playbackSpeed, () => player.positionInMilliseconds,
+    );
+    view.onAttach = () {
+      if (!mounted || player.iosPresentationEngine != view.engine) return;
+      view.send('sync', {
+        'media': player.currentPosition.inMicroseconds / Duration.microsecondsPerSecond,
+        'rate': player.enginePlaying && !player.isBuffering.value ? player.playbackSpeed : 0.0,
+      });
+      adapter.attach();
+    };
+  }
+
+  Future<Object?> _iosAction(String action, Map args) async {
+    if (!mounted || _presentation?.engine != plPlayerController.iosPresentationEngine) return null;
+    if (action == 'padding' && args['bottom'] is num) {
+      plPlayerController.onUpdatePadding(
+        plPlayerController.subtitleConfig.value.padding.copyWith(
+          bottom: (args['bottom'] as num).toDouble(),
+        ),
+      );
+    }
+    return null;
+  }
+
+  Widget _iosOverlays(IosPresentation view) {
+    final player = plPlayerController;
+    final detail = widget.videoDetailController;
+    final host = view.buildView();
+    if (player.isLive || detail == null) return host;
+    return Obx(() {
+      final external = detail.vttSubtitlesIndex.value > 0 &&
+          detail.cid.value == player.cid;
+      final document = external ? detail.subtitleDocument.value : null;
+      view.subtitles(
+        document: document, external: external && document != null,
+        config: player.subtitleConfig.value, drag: player.enableDragSubtitle,
+        delay: Duration(milliseconds: detail.subtitleDelayMs.value),
+      );
+      return host;
+    });
+  }
 
   final _playerKey = GlobalKey();
   final _videoKey = GlobalKey();
@@ -307,6 +366,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       duration: const Duration(milliseconds: 100),
     );
     videoController = plPlayerController.videoController;
+    _initIosPresentation();
     if (videoController is WindowsOutput) {
       _windowsGeometry.addListener(_onWindowsGeometryChanged);
       _onWindowsGeometryChanged();
@@ -453,6 +513,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       _iosGeometry.removeListener(_onIosGeometryChanged);
     }
     _removeDmAction();
+    _nativeDanmaku?.dispose();
+    _presentation?.dispose();
     if (PlatformUtils.isMobile) {
       FlutterVolumeController.removeListener();
     }
@@ -1010,6 +1072,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     _endLevelDrag(cancel: true);
     _gestureType = null;
     _initialFocalPoint = details.localFocalPoint;
+    final point = details.localFocalPoint;
+    _captionDrag = _presentation?.caption?.contains(point) == true;
+    if (_captionDrag) _presentation!.send('captionBegin', {'x':point.dx,'y':point.dy});
   }
 
   Future<void> _startLevelDrag(double dy) async {
@@ -1140,6 +1205,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPanUpdate(ScaleUpdateDetails details) {
+    if (_captionDrag) {
+      _presentation!.send('captionMove', {'dy':details.localFocalPoint.dy - _initialFocalPoint!.dy});
+      return;
+    }
     if (_gestureType == null) {
       final cumulativeDelta = details.localFocalPoint - _initialFocalPoint!;
       if (cumulativeDelta.distanceSquared < 1) return;
@@ -1258,6 +1327,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPanEnd(ScaleEndDetails details) {
+    if (_captionDrag) {
+      _presentation!.send('captionEnd');
+      _captionDrag = false;
+    }
     if (_gestureType == .horizontal) {
       _onHorizontalDragEnd();
     }
@@ -1283,7 +1356,22 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     plPlayerController.doubleTapFuc(type);
   }
 
-  void _onTapUp(TapUpDetails details) {
+  Future<void> _onTapUp(TapUpDetails details) async {
+    if (_nativeDanmaku case final adapter?
+        when plPlayerController.enableTapDm &&
+             plPlayerController.enableShowDanmakuAdaptive.value &&
+             !plPlayerController.controlsLock.value) {
+      final sequence=++_tapSequence;
+      final hit=await adapter.hit(details.localPosition);
+      if (!mounted || sequence!=_tapSequence) return;
+      if (hit!=null) {
+        dy=hit.$1;
+        _suspendedDm=hit.$2..suspend=true;
+        _dmOffset.value=details.localPosition;
+        return;
+      }
+      _removeDmAction();
+    }
     switch (details.kind) {
       case ui.PointerDeviceKind.mouse when PlatformUtils.isDesktop:
         plPlayerController.onDoubleTapCenter();
@@ -1299,6 +1387,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onTapDown(TapDownDetails details) {
+    if (_nativeDanmaku != null) return;
     final ctr = plPlayerController.danmakuController;
     if (ctr != null) {
       final pos = details.localPosition;
@@ -1773,9 +1862,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           _videoWidget,
 
         if (widget.danmuWidget case final danmaku?)
-          Positioned.fill(top: 4, child: danmaku),
+          Positioned.fill(top: 4, child: _nativeDanmaku == null ? danmaku
+              : IosDanmakuScope(adapter:_nativeDanmaku!,child:danmaku)),
 
-        if (detailController case final detail? when useFlutterSubtitle)
+        if (_presentation case final view?)
+          Positioned.fill(child: _iosOverlays(view))
+        else if (detailController case final detail? when useFlutterSubtitle)
           Positioned.fill(
             child: IgnorePointer(
               ignoring: !plPlayerController.enableDragSubtitle,
@@ -1798,7 +1890,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             ),
           ),
         if (videoController case final subtitleController?
-            when !isLive && !useFlutterSubtitle)
+            when _presentation == null && !isLive && !useFlutterSubtitle)
           Positioned.fill(
             child: IgnorePointer(
               ignoring: !plPlayerController.enableDragSubtitle,
@@ -2811,7 +2903,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   late final Rxn<Offset> _dmOffset = Rxn<Offset>();
 
   void _removeDmAction() {
+    ++_tapSequence;
     if (_suspendedDm != null) {
+      _nativeDanmaku?.resumeMessage();
       _suspendedDm?.suspend = false;
       _suspendedDm = null;
       _dmOffset.value = null;
@@ -2862,7 +2956,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       return const SizedBox.shrink();
     }
 
-    final seekOffset = _getValidOffset(item.content.text);
+    final seekOffset = plPlayerController.isLive ? null : _getValidOffset(item.content.text);
 
     final overlayWidth = _actionItemWidth * (seekOffset == null ? 3 : 4);
 

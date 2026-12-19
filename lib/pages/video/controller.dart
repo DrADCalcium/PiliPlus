@@ -5983,7 +5983,8 @@ class VideoDetailController extends GetxController
     if (player.isLive || _isControlledVerification) return false;
     final backend = player.playbackBackend;
     return backend == PlaybackBackend.avPlayerFormal ||
-        backend == PlaybackBackend.iosMpvEdr;
+        backend == PlaybackBackend.iosMpvEdr ||
+        (backend == PlaybackBackend.iosMpvSdr && player.iosPresentationEngine != null);
   }
 
   Future<SubtitleDocument?> _parseSubtitleDocument(

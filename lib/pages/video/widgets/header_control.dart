@@ -34,6 +34,7 @@ import 'package:PiliPlus/pages/video/introduction/ugc/widgets/action_item.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/menu_row.dart';
 import 'package:PiliPlus/pages/video/widgets/header_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
@@ -1639,9 +1640,14 @@ class HeaderControlState extends State<HeaderControl>
     )?.whenComplete(plPlayerController.putSubtitleSettings);
   }
 
-  void showDanmakuPool() {
+  Future<void> showDanmakuPool() async {
     final ctr = plPlayerController.danmakuController;
     if (ctr == null) return;
+    final adapter = IosDanmaku.of(ctr);
+    if (adapter != null) {
+      await adapter.snapshot();
+      if (!mounted || !identical(ctr,plPlayerController.danmakuController)) return;
+    }
     showBottomSheet((context, setState) {
       final theme = Theme.of(context);
       return Container(
@@ -1667,7 +1673,10 @@ class HeaderControlState extends State<HeaderControl>
                 children: [
                   const Text('弹幕列表'),
                   iconButton(
-                    onPressed: () => setState(() {}),
+                    onPressed: () async {
+                        await adapter?.snapshot();
+                        if (context.mounted) setState(() {});
+                      },
                     icon: const Icon(Icons.refresh),
                   ),
                 ],

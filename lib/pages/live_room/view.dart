@@ -35,6 +35,7 @@ import 'package:PiliPlus/pages/live_room/widgets/header_control.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/pages/webview/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
@@ -293,11 +294,14 @@ class _LiveRoomPageState extends State<LiveRoomPage>
       key: playerKey,
       () {
         if (liveController.isLoaded.value && plPlayerController.isLive) {
+          if (Platform.isIOS) plPlayerController.outputEpoch.value;
           final roomInfoH5 = liveController.roomInfoH5.value;
           return Stack(
             fit: StackFit.expand,
             children: [
               PLVideoPlayer(
+                key: plPlayerController.iosPresentationEngine == null ? null :
+                    ValueKey(plPlayerController.iosPresentationEngine),
                 maxWidth: width,
                 maxHeight: height,
                 fill: fill,
@@ -1141,6 +1145,20 @@ class LiveDanmaku extends StatefulWidget {
 
 class _LiveDanmakuState extends State<LiveDanmaku> {
   PlPlayerController get plPlayerController => widget.plPlayerController;
+  IosDanmaku? _adapter;
+
+  @override
+  void dispose() {
+    if (_adapter case final adapter?) {
+      if (identical(widget.liveRoomController.danmakuController, adapter.controller)) {
+        widget.liveRoomController.danmakuController = null;
+      }
+      if (identical(plPlayerController.danmakuController, adapter.controller)) {
+        plPlayerController.danmakuController = null;
+      }
+    }
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(LiveDanmaku oldWidget) {
@@ -1156,6 +1174,21 @@ class _LiveDanmakuState extends State<LiveDanmaku> {
   @override
   Widget build(BuildContext context) {
     final option = DanmakuOptions.get(notFullscreen: widget.notFullscreen);
+    final adapter = IosDanmakuScope.maybeOf(context);
+    if (adapter != null) {
+      if (_adapter != adapter) {
+        _adapter = adapter;
+        widget.liveRoomController.danmakuController =
+            plPlayerController.danmakuController = adapter.controller;
+        adapter.running(plPlayerController.enginePlaying);
+      }
+      adapter.updateOption(option);
+      return Obx(() {
+        adapter.show(enabled: plPlayerController.enableShowLiveDanmaku.value,
+          opacity: plPlayerController.danmakuOpacity.value);
+        return const SizedBox.shrink();
+      });
+    }
     return Obx(
       () => AnimatedOpacity(
         opacity: plPlayerController.enableShowLiveDanmaku.value

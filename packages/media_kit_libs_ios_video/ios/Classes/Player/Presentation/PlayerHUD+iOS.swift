@@ -51,6 +51,11 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
     canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     root.addSubview(canvas)
     canvas.captions.onPadding = { [weak self] value in self?.send("padding", ["bottom": value]) }
+    canvas.captions.onFrame = { [weak self] rect in
+      guard let rect else { self?.send("captionFrame"); return }
+      self?.send("captionFrame", ["left": rect.minX, "top": rect.minY,
+                                  "width": rect.width, "height": rect.height])
+    }
     Self.registry.setObject(self, forKey: key)
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self, Self.registry.object(forKey: self.key) === self else { return result(nil) }
@@ -58,6 +63,11 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       switch call.method {
       case "sync":
         if let media = data["media"] as? Double, let speed = data["rate"] as? Double {
+          if self.key.intValue < 0 {
+            self.mpv["playing"] = speed > 0 ? "yes" : "no"
+            self.mpv["speed"] = String(speed > 0 ? speed : 1)
+            self.mpv["time-pos"] = String(media)
+          }
           self.canvas.engine(media: media, speed: speed)
         }
         result(true)
@@ -97,8 +107,8 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
     guard let delta = event["properties"] as? [String: String],
           let next = event["source"] as? Int, next >= source else { return }
     if next > source {
+      if source != 0 { mpv.removeAll() }
       source = next
-      mpv.removeAll()
       canvas.captions.embedded = ""
     }
     for name in ["time-pos", "playing", "speed", "seeking", "paused-for-cache", "sub-text", "secondary-sub-text"] {

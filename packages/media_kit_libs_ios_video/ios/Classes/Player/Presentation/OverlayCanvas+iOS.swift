@@ -36,7 +36,6 @@ final class OverlayCanvas: UIView {
   private var rejected = 0
   private var expired = 0
   private var refreshListeners = [NSObjectProtocol]()
-  private var nextBoundary: Double?
   private var held: Item?
   var onCloseMenu: (() -> Void)?
   var live = false
@@ -183,7 +182,6 @@ final class OverlayCanvas: UIView {
   private func update() {
     timer?.cancel()
     timer = nil
-    nextBoundary = nil
     guard !background, window != nil, bounds.width > 0, bounds.height > 0 else { return }
     let now = mediaTime
     var next = captions.update(at: now) ?? .infinity
@@ -206,7 +204,6 @@ final class OverlayCanvas: UIView {
     }
     CATransaction.commit()
     guard clock.rate > 0, next.isFinite else { return }
-    nextBoundary = next
     let work = DispatchWorkItem { [weak self] in self?.update() }
     timer = work
     DispatchQueue.main.asyncAfter(deadline: .now() + min(3600, max(0.002, (next - now) / clock.rate)),
