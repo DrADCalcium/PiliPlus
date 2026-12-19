@@ -1396,6 +1396,7 @@ _SampleEntryInfo _parseVideoEntry(
   _AvcConfig? avcConfig;
   _DvConfig? dvConfig;
   _ColorInfo? colr;
+  var progressiveField = false;
   var cursor = p + 78;
   var boxCount = 0;
   while (cursor < entryBox.end) {
@@ -1447,6 +1448,16 @@ _SampleEntryInfo _parseVideoEntry(
           throw const Fmp4Exception('色彩信息重复');
         }
         colr = _parseColr(reader, child);
+        break;
+      case 'fiel':
+        // FFmpeg 8 writes field handling even for progressive HEVC.
+        if (progressiveField ||
+            child.payloadSize != 2 ||
+            reader.bytes[child.payloadStart] != 1 ||
+            reader.bytes[child.payloadStart + 1] != 0) {
+          throw const Fmp4Exception('不支持的场序配置');
+        }
+        progressiveField = true;
         break;
       case 'pasp':
         if (child.payloadSize != 8) {

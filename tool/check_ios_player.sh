@@ -14,7 +14,12 @@ for name in Mpv MoltenVK Placebo media_kit_video media_kit_native_event_loop med
   case "$name" in
     Mpv)
       xcrun otool -L "$bin" | grep -F 'MoltenVK.framework/MoltenVK'
-      xcrun nm -gU "$bin" | grep ' _mpv_render_context_create$'
+      exports=$(xcrun nm -gU "$bin")
+      for api in render_context_create create initialize set_option_string command \
+        wait_event observe_property get_property_string get_property set_property_string \
+        free free_node_contents wakeup terminate_destroy; do
+        grep -E " _mpv_${api}$" <<<"$exports" || { echo "Missing mpv_$api"; exit 1; }
+      done
       ;;
     media_kit_video) xcrun nm -gU "$bin" | grep 'VideoOutput' > /dev/null ;;
     media_kit_native_event_loop) xcrun nm -gU "$bin" | grep ' _MediaKitEventLoopHandlerInitialize$' ;;

@@ -15,6 +15,40 @@ private final class VideoMetalLayer: CAMetalLayer {
   private var generation = 0
   private var drawableAcquired = false
 
+  struct PresentationSample {
+    var presented: Bool
+    var drawableAcquired: Bool
+  }
+
+  var hasPresentedFrame: Bool { presentationSample.presented }
+
+  #if targetEnvironment(simulator)
+  // iOS Simulator lacks MTLDrawable presentation timestamps and callbacks.
+  // An acquired drawable never counts as physical HDR presentation.
+  var presentationSample: PresentationSample {
+    lock.lock()
+    defer { lock.unlock() }
+    return PresentationSample(presented: false, drawableAcquired: drawableAcquired)
+  }
+
+  func resetPresentation() {
+    lock.lock()
+    generation &+= 1
+    drawableAcquired = false
+    lock.unlock()
+  }
+
+  override func nextDrawable() -> CAMetalDrawable? {
+    lock.lock()
+    let epoch = generation
+    lock.unlock()
+    guard let drawable = super.nextDrawable() else { return nil }
+    lock.lock()
+    if epoch == generation { drawableAcquired = true }
+    lock.unlock()
+    return drawable
+  }
+  #else
   /// 对交换链 drawable 的弱引用，避免诊断记录本身持有或耗尽交换链。
   private final class WeakDrawable {
     weak var value: CAMetalDrawable?
@@ -31,11 +65,6 @@ private final class VideoMetalLayer: CAMetalLayer {
 
   private static let maxRecentDrawables = 3
 
-  struct PresentationSample {
-    var presented: Bool
-    var drawableAcquired: Bool
-  }
-
   /// 清理已释放的弱引用并返回当前仍存活的 drawable，调用时须持有 `lock`。
   private func liveDrawablesLocked() -> [(CAMetalDrawable, CFTimeInterval)] {
     recentDrawables.removeAll { $0.value == nil }
@@ -43,10 +72,6 @@ private final class VideoMetalLayer: CAMetalLayer {
       guard let drawable = record.value else { return nil }
       return (drawable, record.initialTime)
     }
-  }
-
-  var hasPresentedFrame: Bool {
-    presentationSample.presented
   }
 
   /// 在锁外读取仍存活 drawable 的 `presentedTime`，随后复查 generation，
@@ -120,6 +145,7 @@ private final class VideoMetalLayer: CAMetalLayer {
     }
     return drawable
   }
+  #endif
 }
 
 /// The `media_kit_hdr/surface-view` platform view on iOS. Backed directly by a
