@@ -42,8 +42,18 @@ Future<void> main() async {
     record('Surface registration: $info');
     final clip = File('$docs/sdr.mp4');
     if (!clip.existsSync()) throw StateError('Missing test media');
-    await testHUD(record).timeout(const Duration(seconds: 15));
-    await testNative(clip.path, record).timeout(const Duration(seconds: 80));
+    final errors = <Object>[];
+    Future<void> exercise(Future<void> test, int seconds) async {
+      try {
+        await test.timeout(Duration(seconds: seconds));
+      } catch (error, stack) {
+        record('Test error $error\n$stack');
+        errors.add(error);
+      }
+    }
+
+    await exercise(testHUD(record), 30);
+    await exercise(testNative(clip.path, record), 80);
     for (final mode in ['sdr', 'audio', 'live-photo-video', 'sdr']) {
       record('Opening $mode');
       final player = await Player.create(
@@ -99,6 +109,7 @@ Future<void> main() async {
     }
     // The pinned fork defers mpv_terminate_destroy by five seconds.
     await Future<void>.delayed(const Duration(seconds: 6));
+    if (errors.isNotEmpty) throw StateError(errors.join(', '));
     record('PASS');
   } catch (error, stack) {
     record('FAIL $error\n$stack');
@@ -126,6 +137,18 @@ Future<void> testHUD(void Function(String) record) async {
   );
   final overlay = MethodChannel('piliplus/player-hud/${await ready.future}');
   await WidgetsBinding.instance.endOfFrame;
+  // Flutter creates a zero-size UIKit view before the compositor's first
+  // layout. Wait for a real window and bounds, not a fixed startup delay.
+  for (var i = 0; i < 120; i++) {
+    final state = await overlay.invokeMapMethod('stats');
+    if (state?['attached'] == true &&
+        state?['width'] == 320 &&
+        state?['height'] == 192)
+      break;
+    if (i == 119) throw StateError('Overlay failed to attach $state');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await WidgetsBinding.instance.endOfFrame;
+  }
   await overlay.invokeMethod('sync', {'media': 1.0, 'rate': 0.0});
   await overlay.invokeMethod('running', {'running': true});
   await overlay.invokeMethod('clear', {'epoch': 1});
@@ -173,8 +196,9 @@ Future<void> testHUD(void Function(String) record) async {
   await overlay.invokeMethod('sync', {'media': 2.0, 'rate': 0.0});
   await overlay.invokeMethod('clear', {'epoch': 2});
   final end = await overlay.invokeMapMethod('stats');
-  if (end?['caption'] != false || end?['visible'] != 0)
+  if (end?['caption'] != false || end?['visible'] != 0) {
     throw StateError('Overlay still visible');
+  }
   record('Swift captions, deduplication, hit and seek OK');
 }
 

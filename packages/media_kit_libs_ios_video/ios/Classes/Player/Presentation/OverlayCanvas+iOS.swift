@@ -44,7 +44,8 @@ final class OverlayCanvas: UIView {
     ["queued": accepted, "placed": placed, "blocked": rejected, "expired": expired,
      "visible": active.count, "lanes": style.lanes(height: Double(bounds.height)),
      "ids": active.map { $0.message.id }, "caption": captions.hasText,
-     "media": mediaTime, "rate": clock.rate]
+     "media": mediaTime, "rate": clock.rate, "attached": window != nil,
+     "width": bounds.width, "height": bounds.height]
   }
 
   init() {

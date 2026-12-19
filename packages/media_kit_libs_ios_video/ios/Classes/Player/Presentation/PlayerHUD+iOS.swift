@@ -3,6 +3,21 @@ import AVFoundation
 import Flutter
 import UIKit
 
+final class PlayerHUDRoot: UIView {
+  let overlay = OverlayCanvas()
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    clipsToBounds = true
+    addSubview(overlay)
+  }
+  required init?(coder: NSCoder) { nil }
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    overlay.frame = bounds
+  }
+}
+
 final class PlayerHUDFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
   init(_ registrar: FlutterPluginRegistrar) {
@@ -27,8 +42,8 @@ final class PlayerHUDFactory: NSObject, FlutterPlatformViewFactory {
 final class PlayerHUD: NSObject, FlutterPlatformView {
   private static let registry = NSMapTable<NSNumber, PlayerHUD>.strongToWeakObjects()
   private let key: NSNumber
-  let root = UIView()
-  let canvas = OverlayCanvas()
+  let root = PlayerHUDRoot(frame: .zero)
+  var canvas: OverlayCanvas { root.overlay }
   let channel: FlutterMethodChannel
   let viewport: Int
   private var mpv = [String: String]()
@@ -48,8 +63,6 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
     root.clipsToBounds = true
     canvas.live = args["live"] as? Bool == true
     canvas.frame = root.bounds
-    canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    root.addSubview(canvas)
     canvas.captions.onPadding = { [weak self] value in self?.send("padding", ["bottom": value]) }
     canvas.captions.onFrame = { [weak self] rect in
       guard let rect else { self?.send("captionFrame"); return }
