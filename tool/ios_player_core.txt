@@ -4,3 +4,5 @@ packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashHTTP.swift
 packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashMedia.swift
 packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashServer.swift
 packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashLease.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Engines/MpvLibrary.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Engines/MpvPlayback.swift

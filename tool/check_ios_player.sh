@@ -17,7 +17,9 @@ for name in Mpv MoltenVK Placebo media_kit_video media_kit_native_event_loop med
       exports=$(xcrun nm -gU "$bin")
       for api in render_context_create create initialize set_option_string command \
         wait_event observe_property get_property_string get_property set_property_string \
-        free free_node_contents wakeup terminate_destroy; do
+        free free_node_contents wakeup terminate_destroy client_api_version set_wakeup_callback \
+        request_log_messages render_context_set_update_callback render_context_render \
+        render_context_update render_context_free; do
         grep -E " _mpv_${api}$" <<<"$exports" || { echo "Missing mpv_$api"; exit 1; }
       done
       ;;

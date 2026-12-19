@@ -1,9 +1,11 @@
 import AVKit
+import media_kit_libs_ios_video
 import CoreImage
 import Flutter
 import UIKit
 
-/// Picture-in-Picture for the SDR video texture rendered by media_kit (mpv).
+/// SDR PiP accepts a Swift-owned IOSurface (negative session key) or a
+/// legacy media_kit texture. HDR PiP remains owned by AVPlayer.
 ///
 /// mpv renders into `CVPixelBuffer`s owned by a `FlutterTexture` that is
 /// private to media_kit_video, so the engine's texture registry is hooked to
@@ -58,6 +60,8 @@ final class PipPlugin: NSObject, FlutterPlugin {
         }
       }
     }
+    PiliNativeFrames.onFrame = TextureTracker.onFrameAvailable
+    PiliNativeFrames.onClose = TextureTracker.onTextureInvalidated
     backendObserver = NotificationCenter.default.addObserver(
       forName: PipPlugin.backendNotification, object: nil, queue: .main
     ) { [weak self] notification in
@@ -112,6 +116,7 @@ final class PipPlugin: NSObject, FlutterPlugin {
         session = current
       } else {
         tearDown()
+        if textureId < 0 { PiliNativeFrames.observe(textureId) }
         session = PipSession(textureId: textureId, textureGeneration: generation) {
           [weak self] method, arguments in
           self?.channel.invokeMethod(method, arguments: arguments)
@@ -466,6 +471,7 @@ private final class PipSession: NSObject {
     }
     _invalidated = true
     invalidatedLock.unlock()
+    if textureId < 0 { PiliNativeFrames.observe(nil) }
 
     if autoEnter { autoEnter = false }
     pendingStart = false
@@ -497,17 +503,19 @@ private final class PipSession: NSObject {
 
   /// Must be called on the main thread.
   func frameAvailable(force: Bool = false) {
-    guard !isInvalidated, !frameInFlight,
-      let texture = TextureTracker.texture(
-        for: textureId, generation: textureGeneration)
-    else {
-      return
-    }
+    guard !isInvalidated, !frameInFlight, isCurrentTexture else { return }
     let now = CACurrentMediaTime()
     if !force && !isActive && now - lastFrameTime < Self.idleFrameInterval {
       return
     }
-    guard let source = texture.copyPixelBuffer()?.takeRetainedValue() else { return }
+    let sourceBuffer: CVPixelBuffer?
+    if textureId < 0 {
+      sourceBuffer = PiliNativeFrames.buffer(for: textureId, generation: textureGeneration)
+    } else {
+      sourceBuffer = TextureTracker.texture(for: textureId, generation: textureGeneration)?
+        .copyPixelBuffer()?.takeRetainedValue()
+    }
+    guard let source = sourceBuffer else { return }
     lastFrameTime = now
     frameInFlight = true
     // The source buffer is reused by mpv a few frames later, so it is copied
@@ -855,6 +863,7 @@ private enum TextureTracker {
   }
 
   static func generation(for textureId: Int64) -> UInt64? {
+    if textureId < 0 { return PiliNativeFrames.generation(for: textureId) }
     lock.lock()
     defer { lock.unlock() }
     guard let entry = textures[textureId], entry.value != nil else { return nil }
@@ -862,6 +871,7 @@ private enum TextureTracker {
   }
 
   static func isCurrent(textureId: Int64, generation: UInt64) -> Bool {
+    if textureId < 0 { return PiliNativeFrames.generation(for: textureId) == generation }
     lock.lock()
     defer { lock.unlock() }
     guard let entry = textures[textureId], entry.generation == generation else {

@@ -35,6 +35,9 @@ public final class MediaKitHdrPlugin: NSObject, FlutterPlugin {
     #endif
     let plugin = MediaKitHdrPlugin(
       surface: MpvSurfacePlugin.register(with: registrar), system: system)
+    #if os(iOS)
+    plugin.surface.connectNativePlayer(registrar)
+    #endif
     registrar.publish(plugin)
   }
 }

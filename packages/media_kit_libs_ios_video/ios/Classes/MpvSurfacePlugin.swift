@@ -164,6 +164,16 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
   private let displayInfoOverride: (() -> DisplayInfo?)?
   private let scheduleTimer: ScheduleTimer
   /// Stops the headroom refresh timer; non-nil while it runs. Main only.
+  #if os(iOS)
+  private var nativePlayer: NativeMpvPlugin?
+
+  func connectNativePlayer(_ registrar: FlutterPluginRegistrar) {
+    nativePlayer = NativeMpvPlugin(registrar: registrar, queue: queue) { [weak self] handle in
+      self?.forgetAttachment(handle) ?? []
+    }
+  }
+  #endif
+
   private var stopDisplayRefresh: (() -> Void)?
   /// The last info sent, so the timer only sends changes. Main only.
   private var lastDisplayInfo: DisplayInfo?
@@ -341,8 +351,13 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
     }
 
     let args = call.arguments as? [String: Any] ?? [:]
-    guard let handleValue = (args["handle"] as? NSNumber)?.intValue,
-      let handle = OpaquePointer(bitPattern: handleValue)
+    let supplied = (args["handle"] as? NSNumber)?.intValue ?? 0
+    #if os(iOS)
+    let handleValue = supplied < 0 ? (nativePlayer?.resolve(supplied) ?? 0) : supplied
+    #else
+    let handleValue = supplied
+    #endif
+    guard let handle = OpaquePointer(bitPattern: handleValue)
     else {
       result(FlutterError(code: "bad-args", message: "\(call.method): missing handle", details: nil))
       return

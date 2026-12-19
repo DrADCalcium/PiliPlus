@@ -7,6 +7,9 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
+
 Future<void> main() async {
   stdout.writeln('Starting Dart player test');
   WidgetsFlutterBinding.ensureInitialized();
@@ -38,6 +41,7 @@ Future<void> main() async {
     record('Surface registration: $info');
     final clip = File('$docs/sdr.mp4');
     if (!clip.existsSync()) throw StateError('Missing test media');
+    await testNative(clip.path, record).timeout(const Duration(seconds: 80));
     for (final mode in ['sdr', 'audio', 'live-photo-video', 'sdr']) {
       record('Opening $mode');
       final player = await Player.create(
@@ -96,5 +100,72 @@ Future<void> main() async {
     record('PASS');
   } catch (error, stack) {
     record('FAIL $error\n$stack');
+  }
+}
+
+Future<void> testNative(String clip, void Function(String) record) async {
+  record('Opening Swift mpv');
+  final player = await IosMpvPlayer.create(
+    owner: Object(),
+    configuration: const PlayerConfiguration(
+      vo: 'libmpv',
+      options: {'ao': 'null', 'vid': 'no', 'hwdec': 'no'},
+    ),
+  );
+  try {
+    final output = IosSdrOutput(player);
+    void mount(int order) => runApp(
+      Directionality(
+        key: ValueKey(order),
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(width: 320, height: 192, child: output.buildView()),
+        ),
+      ),
+    );
+    mount(1);
+    await WidgetsBinding.instance.endOfFrame;
+    record('Swift host attached');
+    player.stream.error.listen((e) => record('Native engine error $e'));
+    await player.open(Media(clip), play: false);
+    await output.waitUntilFirstFrameRendered.timeout(
+      const Duration(seconds: 20),
+    );
+    await player.refresh();
+    record('Swift first frame');
+    if (player.state.width != 160 ||
+        player.state.height != 96 ||
+        player.state.audioParams.sampleRate != 48000 ||
+        output.id.value != null ||
+        player.getProperty('current-vo') != 'libmpv') {
+      throw StateError('Missing native SDR frame or audio');
+    }
+    await player.setRate(1.5);
+    await player.play();
+    await player.stream.position
+        .firstWhere((v) => v.inMilliseconds > 300)
+        .timeout(const Duration(seconds: 10));
+    await player.pause();
+    await player.seek(const Duration(milliseconds: 1300));
+    mount(2);
+    await WidgetsBinding.instance.endOfFrame;
+    await player.play();
+    await player.stream.position
+        .firstWhere((v) => v.inMilliseconds > 1600)
+        .timeout(const Duration(seconds: 10));
+    await player.pause();
+    final image = await player.screenshot();
+    if (image == null || image.width != 160 || image.height != 96) {
+      throw StateError('No native screenshot');
+    }
+    image.dispose();
+    record(
+      'Swift SDR 160x96, 48kHz, texture=null, seek, reattach and screenshot OK',
+    );
+  } finally {
+    runApp(const SizedBox.shrink());
+    await WidgetsBinding.instance.endOfFrame;
+    await player.dispose();
+    await player.dispose();
   }
 }
