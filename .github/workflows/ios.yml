@@ -19,6 +19,11 @@ on:
         description: Use the Intel macOS 26 runner when Apple Silicon is busy
         type: boolean
         default: false
+      player:
+        description: Internal iOS player stage (never used by tagged builds)
+        type: choice
+        options: [legacy, hdr, transport, engines, overlays, native]
+        default: legacy
       simulator:
         description: Check SDR, audio and separate video players in the iOS Simulator
         type: boolean
@@ -49,9 +54,15 @@ jobs:
         shell: pwsh
         run: lib/scripts/patch.ps1 iOS
 
+      - name: Test native player contracts
+        run: |
+          xcrun swiftc -swift-version 5 $(cat tool/ios_player_core.txt) tool/ios_player_tests.swift -o "$RUNNER_TEMP/player-tests"
+          "$RUNNER_TEMP/player-tests"
+
       - name: Test iOS player adapter
         run: >-
           flutter test --no-pub
+          test/plugin/pl_player/ios_native
           test/plugin/pl_player/ios_surface_test.dart
           test/plugin/pl_player/backend_feature_bounds_test.dart
           test/plugin/pl_player/windows_geometry_test.dart
@@ -63,8 +74,10 @@ jobs:
           test/pages/video/ios_video_mask_test.dart
 
       - name: Build iOS
+        env:
+          PLAYER_STAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.player || 'legacy' }}
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
+          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --dart-define="PILI_IOS_PLAYER=$PLAYER_STAGE" --no-pub
           bash tool/check_ios_player.sh build/ios/iphoneos/Runner.app
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...

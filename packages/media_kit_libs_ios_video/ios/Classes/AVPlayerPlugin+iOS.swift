@@ -21,6 +21,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
 
   private var sink: FlutterEventSink?
   private var sessions: [Int: AVPlaybackSession] = [:]
+  private var wires: [Int: PlayerWire] = [:]
   private var hosts: [Int64: AVPlayerHostView] = [:]
   private var pipControllers: [Int: AVPlayerPictureInPicture] = [:]
   private var hostOrder: [Int64: UInt64] = [:]
@@ -52,6 +53,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     if let backendObserver {
       NotificationCenter.default.removeObserver(backendObserver)
     }
+    for session in sessions.values { session.release() }
     for coordinator in Array(pipControllers.values) {
       coordinator.invalidate(emit: false, reason: .release)
     }
@@ -99,7 +101,8 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
       return
     }
     invalidatePiP(for: bound, reason: .release, emit: false)
-    sessions.removeValue(forKey: bound)?.release()
+    // A versioned session is released by its owner, never by a stale UIView.
+    if wires[bound] == nil { sessions.removeValue(forKey: bound)?.release() }
   }
 
   // MARK: Picture in Picture
@@ -238,6 +241,9 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     -> FlutterError?
   {
     sink = events
+    for wire in Array(wires.values) {
+      for event in wire.snapshot() { events(event) }
+    }
     return nil
   }
 
@@ -247,16 +253,63 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   }
 
   private func send(_ event: [String: Any]) {
-    sink?(event)
+    if let id = event["session"] as? Int, let wire = wires[id] {
+      if let event = wire.event(event) { sink?(event) }
+    } else {
+      sink?(event)
+    }
   }
 
   // MARK: Methods
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
+    if call.method == "negotiate" {
+      return result(["protocolVersion": PlayerWire.version,
+                     "capabilities": ["avPlayer", "reattach", "snapshot"]])
+    }
+    if call.method == "dispatch" {
+      guard let cmd = PlayerWire.Command(args) else {
+        return result(FlutterError(code: "protocol", message: "播放器协议不匹配", details: nil))
+      }
+      let id = cmd.handle
+      if cmd.method == "open" {
+        guard wires[id] == nil, sessions[id] == nil,
+          !wires.values.contains(where: { $0.sessionId == cmd.sessionId }),
+          let wire = PlayerWire(cmd)
+        else { return result(cmd.reply(false)) }
+        wires[id] = wire
+      } else if cmd.method == "release", wires[id] == nil {
+        return result(cmd.reply(nil))
+      } else if wires[id]?.accept(cmd) != true {
+        return result(cmd.reply(false))
+      }
+      var arguments = cmd.arguments
+      arguments["session"] = id
+      if cmd.method == "open" {
+        arguments["start"] = Double(intArg(arguments["startMs"]) ?? 0) / 1000
+        arguments["timeout"] = Double(intArg(arguments["timeoutMs"]) ?? 15000) / 1000
+      }
+      execute(cmd.method, args: arguments) { [weak self] value in
+        if cmd.method == "release" || (cmd.method == "open" && value as? Bool != true) {
+          self?.wires.removeValue(forKey: id)
+        }
+        if let error = value as? FlutterError { return result(error) }
+        if let value, value as AnyObject === FlutterMethodNotImplemented {
+          return result(FlutterMethodNotImplemented)
+        }
+        result(cmd.reply(value))
+      }
+      return
+    }
+    if let id = intArg(args["session"]), wires[id] != nil { return result(false) }
+    execute(call.method, args: args, result: result)
+  }
+
+  private func execute(_ method: String, args: [String: Any], result: @escaping FlutterResult) {
     let id = intArg(args["session"])
     let session = id.flatMap { sessions[$0] }
-    switch call.method {
+    switch method {
     case "open":
       guard let id else {
         return result(FlutterError(code: "args", message: "缺少参数", details: nil))
@@ -290,6 +343,11 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
           sessions.removeValue(forKey: oldId)?.release()
         } else {
           refreshPipLayer(for: oldId)
+        }
+      }
+      if wires[session.id] != nil {
+        for previous in hosts.values where previous !== host && previous.boundSession == session.id {
+          previous.bind(nil)
         }
       }
       host.bind(session)

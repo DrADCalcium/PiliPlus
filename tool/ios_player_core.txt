@@ -1,0 +1,1 @@
+packages/media_kit_libs_ios_video/ios/Classes/Player/Bridge/PlayerWire.swift

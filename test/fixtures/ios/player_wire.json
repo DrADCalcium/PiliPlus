@@ -1,0 +1,13 @@
+[
+  {"method":"open","generation":2,"seq":1,"accepted":true},
+  {"method":"attach","generation":2,"seq":2,"accepted":true},
+  {"method":"attach","generation":2,"seq":3,"accepted":true},
+  {"method":"play","generation":1,"seq":99,"accepted":false},
+  {"method":"play","generation":2,"seq":4,"accepted":true},
+  {"method":"seek","generation":2,"seq":5,"accepted":true},
+  {"method":"seek","generation":2,"seq":5,"accepted":false},
+  {"method":"pause","generation":2,"seq":4,"accepted":false},
+  {"method":"pause","generation":2,"seq":6,"accepted":true},
+  {"method":"release","generation":2,"seq":7,"accepted":true},
+  {"method":"play","generation":2,"seq":8,"accepted":false}
+]

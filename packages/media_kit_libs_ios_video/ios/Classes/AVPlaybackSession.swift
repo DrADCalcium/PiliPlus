@@ -30,6 +30,7 @@ final class AVPlaybackSession {
   private var pendingStart: CMTime?
   private var startRequested = false
   private var startSeekInFlight = false
+  private var seekSerial = 0
   private var startFailed = false
   private var readyTimeout: DispatchWorkItem?
   private var lastPlaying: Bool?
@@ -345,11 +346,13 @@ final class AVPlaybackSession {
   /// Completes with false when superseded, cancelled or released.
   func seek(milliseconds: Int, done: @escaping (Bool) -> Void) {
     guard !released, item != nil, milliseconds >= 0 else { return done(false) }
+    seekSerial &+= 1
+    let currentSeek = seekSerial
     let time = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
     player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
       DispatchQueue.main.async {
         guard let self, !self.released else { return done(false) }
-        done(finished)
+        done(finished && self.seekSerial == currentSeek)
       }
     }
   }

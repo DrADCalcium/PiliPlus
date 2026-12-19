@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/player_wire.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:flutter/services.dart';
@@ -58,7 +60,33 @@ final class SystemPlaybackState {
 /// session id; events of another id are dropped, so a replaced session can
 /// never update the controller.
 final class SystemPlayerSession {
-  SystemPlayerSession._(this.id, this.input, this.owner);
+  SystemPlayerSession._(this.id, this.input, this.owner)
+    : _wire = IosPlayerOptions.current.enabled ? PlayerWire.forOwner(id, owner) : null;
+
+  final PlayerWire? _wire;
+  int? _view;
+  int _seekSerial = 0;
+  bool _opened = false;
+  String? _fit;
+
+  Future<T?> _invoke<T>(String method, Map<String, Object?> args) =>
+      _wire?.send<T>(_channel, method, args) ??
+      _channel.invokeMethod<T>(method, {...args, 'session': id});
+
+  Future<void> _mount(int view) async {
+    if (_released) return;
+    _view = view;
+    if (!_created.isCompleted) _created.complete(view);
+    if (_wire == null || !_opened) return;
+    try {
+      final ok = await _call<bool>('attach', {'view': view});
+      if (_released || _view != view) return;
+      if (ok != true) return _fail('系统播放器图层重绑失败');
+      if (_fit case final fit?) await setFit(fit);
+    } on Object {
+      if (_view == view) _fail('系统播放器图层重绑失败');
+    }
+  }
 
   static const viewType = 'piliplus/avplayer-view';
   static const _channel = MethodChannel('piliplus/avplayer');
@@ -90,16 +118,13 @@ final class SystemPlayerSession {
     child: UiKitView(
       key: ObjectKey(this),
       viewType: viewType,
-      onPlatformViewCreated: (view) {
-        if (!_created.isCompleted) _created.complete(view);
-      },
+      onPlatformViewCreated: _mount,
     ),
   );
 
   Future<T?> _call<T>(String method, [Map<String, Object?> args = const {}]) {
     if (_released) return Future<T?>.value();
-    final native = _channel
-        .invokeMethod<T>(method, {...args, 'session': id})
+    final native = _invoke<T>(method, args)
         .timeout(
           const Duration(seconds: 5),
           onTimeout: () => throw TimeoutException('系统播放器命令超时'),
@@ -151,13 +176,20 @@ final class SystemPlayerSession {
       onError: (Object _) => _fail('系统播放器事件通道中断'),
     );
     final ms = start?.inMilliseconds;
+    if (_wire case final wire?) {
+      await _guard(wire.negotiate(_channel, 'avPlayer'));
+      _check();
+    }
     final opened = await _guard(
-      _channel
-          .invokeMethod<bool>('open', {
+      _invoke<bool>('open', {
             ...input.channelArguments,
-            'session': id,
-            'start': ms != null && ms > 0 ? ms / 1000 : null,
-            'timeout': timeout.inMilliseconds / 1000,
+            if (_wire == null) ...{
+              'start': ms != null && ms > 0 ? ms / 1000 : null,
+              'timeout': timeout.inMilliseconds / 1000,
+            } else ...{
+              'startMs': ms != null && ms > 0 ? ms : 0,
+              'timeoutMs': timeout.inMilliseconds,
+            },
           })
           .timeout(
             const Duration(seconds: 5),
@@ -166,9 +198,11 @@ final class SystemPlayerSession {
     );
     _check();
     if (opened != true) throw StateError('系统播放器拒绝此输入');
-    final attached = await _guard(_call<bool>('attach', {'view': view}));
+    final target = _view ?? view;
+    _opened = true;
+    final attached = await _guard(_call<bool>('attach', {'view': target}));
     _check();
-    if (attached != true) throw StateError('系统播放器图层未绑定');
+    if (attached != true && target == _view) throw StateError('系统播放器图层未绑定');
     await _waitFor(
       () => state.itemReady && state.layerReady,
       timeout + const Duration(seconds: 2),
@@ -277,6 +311,7 @@ final class SystemPlayerSession {
 
   void _onEvent(dynamic raw) {
     if (_released || raw is! Map || raw['session'] != id) return;
+    if (_wire?.accept(raw) == false) return;
     final name = raw['event'];
     if (name is! String) return;
     switch (name) {
@@ -376,11 +411,13 @@ final class SystemPlayerSession {
       _call<bool>('volume', {'volume': volume.isFinite ? volume : 1.0});
 
   Future<bool> seek(Duration position) async {
-    final ms = position.inMilliseconds;
-    final ok = await _call<bool>('seek', {'position': ms < 0 ? 0 : ms});
-    if (ok == true && !_released) {
+    final serial = ++_seekSerial;
+    final ms = position.isNegative ? 0 : position.inMilliseconds;
+    final ok = await _call<bool>('seek', {'position': ms});
+    if (serial != _seekSerial || _released) return false;
+    if (ok == true) {
       state
-        ..position = position
+        ..position = Duration(milliseconds: ms)
         ..completed = false;
       _changes.add('position');
     }
@@ -391,6 +428,7 @@ final class SystemPlayerSession {
       await _call<bool>('audio', {'index': index}) == true;
 
   Future<void> setFit(String fit) async {
+    _fit = fit;
     await _call<bool>('fit', {'fit': fit});
   }
 
@@ -493,8 +531,7 @@ final class SystemPlayerSession {
     // Dart-side cleanup, so they never serialize behind a slow subscription.
     final native = () async {
       try {
-        await _channel
-            .invokeMethod<void>('release', {'session': id})
+        await _invoke<void>('release', const {})
             .timeout(const Duration(seconds: 5));
       } on Object {
         // The native side also releases when its platform view is disposed.
