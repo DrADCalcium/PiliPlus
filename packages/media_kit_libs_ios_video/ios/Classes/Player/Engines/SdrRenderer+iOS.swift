@@ -104,12 +104,16 @@ final class SdrRenderer: MpvFrameSink {
       self.height = height
       self.pool = nil
       if let cache = self.cache { CVOpenGLESTextureCacheFlush(cache, 0) }
-      let settings: [CFString:Any] = [
+      var settings: [CFString:Any] = [
         kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
         kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
         kCVPixelBufferMetalCompatibilityKey: true,
       ]
+      #if !targetEnvironment(simulator)
+      settings[kCVPixelBufferOpenGLESCompatibilityKey] = true
+      settings[kCVPixelBufferIOSurfaceOpenGLESFBOCompatibilityKey] = true
+      #endif
       let status = CVPixelBufferPoolCreate(nil, nil, settings as CFDictionary, &self.pool)
       guard status == kCVReturnSuccess else { return self.fail("pool", status) }
       self.draw(force: true)
@@ -140,6 +144,33 @@ final class SdrRenderer: MpvFrameSink {
     failed = true
   }
 
+  #if targetEnvironment(simulator)
+  private func readSimulatedFrame(_ buffer: CVPixelBuffer) -> Bool {
+    guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return false }
+    defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+    let stride = CVPixelBufferGetBytesPerRow(buffer)
+    guard let address = CVPixelBufferGetBaseAddress(buffer), stride >= width * 4 else { return false }
+    glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
+    glPixelStorei(GLenum(GL_PACK_ALIGNMENT), 4)
+    glReadPixels(0, 0, GLsizei(width), GLsizei(height), GLenum(GL_RGBA),
+                 GLenum(GL_UNSIGNED_BYTE), address)
+    guard glGetError() == GLenum(GL_NO_ERROR) else { return false }
+    // Expand tightly packed RGBA rows in place, from the end to avoid overlap.
+    let bytes = address.assumingMemoryBound(to: UInt8.self)
+    for y in (0..<height).reversed() {
+      let row = bytes.advanced(by: stride * y)
+      if stride != width * 4 { memmove(row, bytes.advanced(by: width * 4 * y), width * 4) }
+      for x in 0..<width {
+        let i = x * 4
+        let red = row[i]
+        row[i] = row[i + 2]
+        row[i + 2] = red
+      }
+    }
+    return true
+  }
+  #endif
+
   private func draw(force: Bool) {
     guard let context, let cache, !failed else { return }
     guard EAGLContext.setCurrent(gl) else { return fail("context") }
@@ -159,9 +190,23 @@ final class SdrRenderer: MpvFrameSink {
     let cv = CVOpenGLESTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, target,
       GLint(GL_RGBA), GLsizei(width), GLsizei(height), GLenum(GL_BGRA),
       GLenum(GL_UNSIGNED_BYTE), 0, &texture)
-    guard cv == kCVReturnSuccess, let texture else { return fail("texture", cv) }
-    let textureName = CVOpenGLESTextureGetName(texture)
-    glBindTexture(target, textureName)
+    var textureName: GLuint = 0
+    if cv == kCVReturnSuccess, let texture {
+      textureName = CVOpenGLESTextureGetName(texture)
+      glBindTexture(target, textureName)
+    } else {
+      #if targetEnvironment(simulator)
+      // Some simulator runtimes reject IOSurface interop even for BGRA8.
+      // Exercise the actual mpv renderer and display layer there as well.
+      guard cv == kCVReturnPixelBufferNotOpenGLCompatible else { return fail("texture", cv) }
+      glGenTextures(1, &textureName)
+      glBindTexture(target, textureName)
+      glTexImage2D(target, 0, GL_RGBA, GLsizei(width), GLsizei(height), 0, GLenum(GL_RGBA),
+                   GLenum(GL_UNSIGNED_BYTE), nil)
+      #else
+      return fail("texture", cv)
+      #endif
+    }
     glTexParameteri(target, GLenum(GL_TEXTURE_MIN_FILTER), GL_LINEAR)
     glTexParameteri(target, GLenum(GL_TEXTURE_MAG_FILTER), GL_LINEAR)
     glTexParameteri(target, GLenum(GL_TEXTURE_WRAP_S), GL_CLAMP_TO_EDGE)
@@ -175,6 +220,9 @@ final class SdrRenderer: MpvFrameSink {
       glBindFramebuffer(GLenum(GL_FRAMEBUFFER), fbo)
       glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), target, 0, 0)
       glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
+      #if targetEnvironment(simulator)
+      if texture == nil { glDeleteTextures(1, &textureName) }
+      #endif
       withExtendedLifetime(texture) {}
     }
     let state = glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER))
@@ -184,6 +232,12 @@ final class SdrRenderer: MpvFrameSink {
       [Param(3, UnsafeMutableRawPointer(ptr)), Param()].withUnsafeBytes { render(context, $0.baseAddress!) }
     }
     guard code >= 0 else { return fail("render", code) }
+    #if targetEnvironment(simulator)
+    if texture == nil {
+      guard readSimulatedFrame(buffer) else { return fail("simulator-copy") }
+      if first { event(["event": "simulatorCopy"]) }
+    }
+    #endif
     glFlush()
     display.submit(buffer)
     if first {

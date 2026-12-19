@@ -323,7 +323,11 @@ Future<void> testNative(String clip, void Function(String) record) async {
         player.state.audioParams.sampleRate != 48000 ||
         output.id.value != null ||
         player.getProperty('current-vo') != 'libmpv') {
-      throw StateError('Missing native SDR frame or audio');
+      throw StateError(
+        'Invalid Swift output ${player.state.width}x${player.state.height} '
+        'audio=${player.state.audioParams.sampleRate} '
+        'texture=${output.id.value} vo=${player.getProperty("current-vo")}',
+      );
     }
     await player.setRate(1.5);
     await player.play();
