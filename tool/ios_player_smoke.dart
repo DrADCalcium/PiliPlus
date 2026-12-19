@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
@@ -127,7 +128,7 @@ Future<void> testHUD(void Function(String) record) async {
           height: 192,
           child: UiKitView(
             viewType: 'piliplus/player-hud',
-            creationParams: const {'engine': -9000},
+            creationParams: const {'engine': -9000, 'controls': true},
             creationParamsCodec: const StandardMessageCodec(),
             onPlatformViewCreated: ready.complete,
           ),
@@ -200,6 +201,73 @@ Future<void> testHUD(void Function(String) record) async {
     throw StateError('Overlay still visible');
   }
   record('Swift captions, deduplication, hit and seek OK');
+  final play = {
+    'id': 'playOrPause',
+    'family': Icons.play_arrow.fontFamily,
+    'icon': Icons.play_arrow.codePoint,
+    'label': '播放',
+    'width': 42.0,
+    'size': 20.0,
+  };
+  final menu = {
+    'visible': true,
+    'thin': 'alwaysShow',
+    'quick': true,
+    'full': true,
+    'top': {
+      'title': '视频标题',
+      'left': [
+        {
+          ...play,
+          'id': 'back',
+          'icon': Icons.arrow_back.codePoint,
+          'label': '返回',
+        },
+      ],
+    },
+    'bottom': {
+      'left': [
+        play,
+        {'id': 'time', 'text': '00:00', 'width': 36.0},
+      ],
+      'right': [
+        {'id': 'speed', 'text': '1.0X', 'label': '倍速'},
+      ],
+    },
+  };
+  await overlay.invokeMethod('controls', menu);
+  await overlay.invokeMethod('markers', {
+    'accent': 0xffcc3388,
+    'trend': [0.1, 0.3, 0.2],
+  });
+  await overlay.invokeMethod('time', {
+    'position': 13000,
+    'total': 120000,
+    'buffer': 23000,
+  });
+  final result = await overlay.invokeMapMethod('diagnostics');
+  if (result?['icons'] != 2 ||
+      result?['visible'] != true ||
+      result?['progress'] != true ||
+      (result?['controls'] as List?)?.length != 4) {
+    throw StateError('Native controls unavailable $result');
+  }
+  final sheet = overlay.invokeMapMethod('panel', {
+    'title': '测试',
+    'rows': [
+      {'label': '字幕设置'},
+      {'label': '字号', 'slider': true, 'value': 0.4},
+    ],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 500));
+  await overlay.invokeMethod('closePanel');
+  if ((await sheet)?['index'] != -1)
+    throw StateError('Native panel did not cancel');
+  await overlay.invokeMethod('controls', {...menu, 'visible': false});
+  if ((await overlay.invokeMapMethod('diagnostics'))?['thin'] != true) {
+    throw StateError('Missing thin bar');
+  }
+  record('Swift player bars, icon fonts, progress visibility and panel teardown OK');
 }
 
 Future<void> testNative(String clip, void Function(String) record) async {

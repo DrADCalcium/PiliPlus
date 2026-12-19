@@ -5,6 +5,12 @@ import UIKit
 
 final class PlayerHUDRoot: UIView {
   let overlay = OverlayCanvas()
+  var controls: PlayerControls? {
+    didSet {
+      oldValue?.removeFromSuperview()
+      if let controls { addSubview(controls); setNeedsLayout() }
+    }
+  }
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
@@ -15,6 +21,7 @@ final class PlayerHUDRoot: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     overlay.frame = bounds
+    controls?.frame = bounds
   }
 }
 
@@ -69,11 +76,23 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       self?.send("captionFrame", ["left": rect.minX, "top": rect.minY,
                                   "width": rect.width, "height": rect.height])
     }
+    if args["controls"] as? Bool == true {
+      root.controls = PlayerControls(canvas: canvas, viewport: viewport) { [weak self] action, data in
+        self?.send(action, data)
+      }
+      canvas.onCloseMenu = { [weak self] in _ = self?.root.controls?.dismissMessage() }
+    }
     Self.registry.setObject(self, forKey: key)
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self, Self.registry.object(forKey: self.key) === self else { return result(nil) }
       let data = call.arguments as? [String: Any] ?? [:]
       switch call.method {
+      case "panel":
+        guard let controls = self.root.controls else { return result(nil) }
+        controls.showPanel(data, result: result)
+      case "closePanel":
+        self.root.controls?.panel?.cancel()
+        result(true)
       case "sync":
         if let media = data["media"] as? Double, let speed = data["rate"] as? Double {
           if self.key.intValue < 0 {
@@ -93,7 +112,8 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       case "captionEnd":
         self.canvas.captions.endDrag(cancelled: data["cancel"] as? Bool == true)
         result(true)
-      default: result(self.canvas.command(call.method, data))
+      default:
+        result(self.root.controls?.update(call.method, data) ?? self.canvas.command(call.method, data))
       }
     }
   }
@@ -101,6 +121,7 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
   func view() -> UIView { root }
 
   deinit {
+    root.controls?.panel?.cancel()
     channel.setMethodCallHandler(nil)
     if Self.registry.object(forKey: key) === self { Self.registry.removeObject(forKey: key) }
   }

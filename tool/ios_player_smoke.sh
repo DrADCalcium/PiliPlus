@@ -21,7 +21,7 @@ for name in ["media_kit", "media_kit_video", "media_kit_native_event_loop", "med
     uri = urllib.parse.urljoin(config.as_uri(), packages[name])
     deps[name] = {"path": urllib.parse.unquote(urllib.parse.urlparse(uri).path)}
 spec = {"name": "player_smoke", "publish_to": "none", "environment": {"sdk": "^3.10.0"},
-        "dependencies": deps, "dependency_overrides": {"media_kit": deps["media_kit"]}}
+        "flutter": {"uses-material-design": True}, "dependencies": deps, "dependency_overrides": {"media_kit": deps["media_kit"]}}
 (pathlib.Path(sys.argv[1]) / "pubspec.yaml").write_text(json.dumps(spec))
 PY
 cd "$host"
