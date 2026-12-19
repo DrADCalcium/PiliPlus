@@ -92,6 +92,17 @@ final class DashResource {
   final Future<List<int>> Function(int start, int end)? _read;
 }
 
+/// Owns a single, revocable loopback URL. The AVPlayer adapter never accepts
+/// an arbitrary URI from an external source.
+abstract interface class ManifestTransport {
+  bool get isClosed;
+  bool ownsManifest(Uri uri);
+  Stream<DashTransportFailure> get failures;
+  Future<void> close();
+  Future<void> beforeSeek();
+  String get label;
+}
+
 /// 有界会话资源层：向上游按绝对闭区间读取 fMP4 字节，并可通过仅监听
 /// IPv4 127.0.0.1 临时端口的本地服务，把固定名称的清单和分片交给系统播放器。
 ///
@@ -101,7 +112,18 @@ final class DashResource {
 ///   目录穿越或任意远程地址。
 /// - 并发、单次读取大小、重定向次数和续期次数都有上限；关闭或会话取消会中断在途请求。
 /// - 不记录地址、会话路径或请求头；错误消息和响应体也不包含这些信息。
-final class DashTransport {
+final class DashTransport implements ManifestTransport {
+  @override
+  String get label => 'Dart 本地清单';
+
+  @override
+  Future<void> beforeSeek() async {}
+
+  List<Uri> currentUris(bool video) =>
+      List.unmodifiable((video ? _video : _audio).uris);
+
+  int? totalLength(bool video) => (video ? _video : _audio).totalLength;
+
   DashTransport({
     required List<Uri> videoUris,
     required List<Uri> audioUris,
@@ -241,16 +263,19 @@ final class DashTransport {
   DashTransportFailure? _lastFailure;
 
   /// 运行时失败通知。订阅后只收到不含地址和凭据的摘要。
+  @override
   Stream<DashTransportFailure> get failures => _failures.stream;
 
   /// 最近一次运行时失败；没有则为 null。
   DashTransportFailure? get lastFailure => _lastFailure;
 
   /// 是否已关闭或因会话取消而停止。
+  @override
   bool get isClosed => _closed;
 
   /// 判断 [uri] 是否为当前未关闭传输通过 [serve] 返回的清单地址。
   /// 只比较精确规范字符串，不记录或输出地址。
+  @override
   bool ownsManifest(Uri uri) {
     if (_closed) return false;
     final manifest = _manifestUri;
@@ -442,6 +467,7 @@ final class DashTransport {
   }
 
   /// 幂等关闭：中断在途上游请求、强制关闭本地服务并结束失败通知。
+  @override
   Future<void> close() {
     if (_closing case final closing?) return closing;
     final completer = Completer<void>();

@@ -1,1 +1,6 @@
 packages/media_kit_libs_ios_video/ios/Classes/Player/Bridge/PlayerWire.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashIndex.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashHTTP.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashMedia.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashServer.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Transport/DashLease.swift

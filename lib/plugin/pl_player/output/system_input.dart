@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
-
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 
 /// What the system player may open. P8 only has [LocalSystemInput]; P9 adds
@@ -90,7 +89,7 @@ final class RegisteredManifestSystemInput extends SystemPlaybackInput {
   /// Tracks actually inspected when this exact manifest was registered.
   final Fmp4Track? video;
   final Fmp4Track? audio;
-  final DashTransport _transport;
+  final ManifestTransport _transport;
   Uri? _manifestUri;
   final bool _isLocalVerification;
   Future<void>? _disposing;
@@ -122,7 +121,9 @@ final class RegisteredManifestSystemInput extends SystemPlaybackInput {
   }
 
   @override
-  String get label => '本地清单';
+  String get label => _transport.label;
+
+  Future<void> beforeSeek() => _transport.beforeSeek();
 
   @override
   bool get isLocalVerification => _isLocalVerification;

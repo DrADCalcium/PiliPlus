@@ -31,6 +31,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   private var backendObserver: NSObjectProtocol?
   private var channel: FlutterMethodChannel?
   private var events: FlutterEventChannel?
+  private var dash: NativeDashPlugin?
 
   static func register(with registrar: FlutterPluginRegistrar) -> AVPlayerPlugin {
     let plugin = AVPlayerPlugin()
@@ -45,6 +46,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     events.setStreamHandler(plugin)
     plugin.channel = channel
     plugin.events = events
+    plugin.dash = NativeDashPlugin(messenger: messenger)
     plugin.observePiPBackend()
     return plugin
   }

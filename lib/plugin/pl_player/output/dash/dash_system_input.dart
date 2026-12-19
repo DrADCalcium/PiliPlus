@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:PiliPlus/plugin/pl_player/ios_native/native_dash.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/hls_manifest.dart';
@@ -49,6 +50,7 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
   required DashCancelCheck isCancelled,
   DashFailureListener? onFailure,
   bool isLocalVerification = true,
+  bool useSwift = false,
 }) async {
   final cancelled = _safeCancelCheck(isCancelled);
   if (cancelled()) {
@@ -62,22 +64,36 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
     isCancelled: isCancelled,
     onFailure: onFailure,
   );
+  final videoProbe = useSwift ? DashProbe(transport, true) : null;
+  final audioProbe = useSwift ? DashProbe(transport, false) : null;
+  NativeDashTransport? native;
   try {
-    final videoTrack = await inspectFmp4(
-      video: true,
-      initialization: videoInitialization,
-      indexRange: videoIndexRange,
-      read: (start, end) => transport.read(true, start, end),
-      cancelled: cancelled,
-    );
-    _throwIfCancelled(cancelled);
-    final audioTrack = await inspectFmp4(
-      video: false,
-      initialization: audioInitialization,
-      indexRange: audioIndexRange,
-      read: (start, end) => transport.read(false, start, end),
-      cancelled: cancelled,
-    );
+    final Fmp4Track videoTrack;
+    final Fmp4Track audioTrack;
+    if (videoProbe != null && audioProbe != null) {
+      final tracks = await Future.wait([
+        videoProbe.inspect(videoInitialization, videoIndexRange, cancelled),
+        audioProbe.inspect(audioInitialization, audioIndexRange, cancelled),
+      ], eagerError: true);
+      videoTrack = tracks[0];
+      audioTrack = tracks[1];
+    } else {
+      videoTrack = await inspectFmp4(
+        video: true,
+        initialization: videoInitialization,
+        indexRange: videoIndexRange,
+        read: (start, end) => transport.read(true, start, end),
+        cancelled: cancelled,
+      );
+      _throwIfCancelled(cancelled);
+      audioTrack = await inspectFmp4(
+        video: false,
+        initialization: audioInitialization,
+        indexRange: audioIndexRange,
+        read: (start, end) => transport.read(false, start, end),
+        cancelled: cancelled,
+      );
+    }
     _throwIfCancelled(cancelled);
     final manifests = buildHlsManifests(
       video: videoTrack,
@@ -88,6 +104,29 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       audioFrameDurationTicks: audioTrack.audioFrameDurationTicks,
     );
     final diagnostics = _buildDiagnostics(videoTrack, audioTrack);
+    if (videoProbe != null && audioProbe != null) {
+      native = NativeDashTransport(
+        cancelled: cancelled,
+        headers: headersFor,
+        renew: renewTrack,
+        onFailure: onFailure,
+      );
+      final url = await native.start(videoProbe, audioProbe, manifests);
+      await transport.close();
+      _throwIfCancelled(cancelled);
+      return DashSystemPrepareResult(
+        input: RegisteredManifestSystemInput(
+          transport: native,
+          manifestUri: url,
+          video: videoTrack,
+          audio: audioTrack,
+          isLocalVerification: isLocalVerification,
+        ),
+        videoTrack: videoTrack,
+        audioTrack: audioTrack,
+        diagnostics: diagnostics,
+      );
+    }
     final videoReader = _TrackSegmentReader(
       track: videoTrack,
       video: true,
@@ -131,6 +170,11 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       diagnostics: diagnostics,
     );
   } on Object {
+    try {
+      await native?.close();
+    } on Object {
+      // Keep the original preparation failure.
+    }
     try {
       await transport.close();
     } on Object {
@@ -176,8 +220,7 @@ String _buildDiagnostics(Fmp4Track video, Fmp4Track audio) {
     if (video.initNormalizations.isNotEmpty)
       '视频初始化规范化 ${video.initNormalizations.join('、')}',
     '音频编码 ${audio.codec}',
-    if (audio.audioObjectType case final objectType?)
-      '音频对象类型 $objectType',
+    if (audio.audioObjectType case final objectType?) '音频对象类型 $objectType',
     if (audio.initNormalizations.isNotEmpty)
       '音频初始化规范化 ${audio.initNormalizations.join('、')}',
     '音视频起始时差 $startDifference 微秒',
@@ -242,15 +285,17 @@ final class _TrackSegmentReader {
     final pending = _inFlight[index];
     if (pending != null) return pending;
     late final Future<Fmp4Segment> future;
-    future = _validate(index).then((segment) {
-      _checkVideoOffset(index, segment);
-      _confirmed[index] = segment;
-      return segment;
-    }).whenComplete(() {
-      if (identical(_inFlight[index], future)) {
-        _inFlight.remove(index);
-      }
-    });
+    future = _validate(index)
+        .then((segment) {
+          _checkVideoOffset(index, segment);
+          _confirmed[index] = segment;
+          return segment;
+        })
+        .whenComplete(() {
+          if (identical(_inFlight[index], future)) {
+            _inFlight.remove(index);
+          }
+        });
     _inFlight[index] = future;
     return future;
   }

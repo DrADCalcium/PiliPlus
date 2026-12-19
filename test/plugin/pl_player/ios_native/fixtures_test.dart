@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/hls_manifest.dart';
@@ -48,6 +49,14 @@ void main() {
           frameRate: 25,
           audioFrameDurationTicks: audio.audioFrameDurationTicks,
         );
+        for (final name in ['video.m3u8', 'audio.m3u8']) {
+          expect(
+            lists[name],
+            File('test/fixtures/ios/$name')
+                .readAsStringSync()
+                .replaceAll('\r\n', '\n'),
+          );
+        }
         expect(
           lists['master.m3u8'],
           contains('VIDEO-RANGE=${name.toUpperCase()}'),

@@ -412,6 +412,10 @@ final class SystemPlayerSession {
 
   Future<bool> seek(Duration position) async {
     final serial = ++_seekSerial;
+    if (input case final RegisteredManifestSystemInput manifest) {
+      await manifest.beforeSeek();
+      if (_released || serial != _seekSerial) return false;
+    }
     final ms = position.isNegative ? 0 : position.inMilliseconds;
     final ok = await _call<bool>('seek', {'position': ms});
     if (serial != _seekSerial || _released) return false;

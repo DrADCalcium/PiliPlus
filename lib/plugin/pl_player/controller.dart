@@ -2085,6 +2085,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         renewTrack: dash.renewTrack,
         isCancelled: () => cancelled || !current() || !dash.isValid,
         isLocalVerification: false,
+        useSwift: IosPlayerOptions.current.useSwiftDash,
       );
       final prepared = await pending.timeout(const Duration(seconds: 10));
       if (!current() || !dash.isValid) {

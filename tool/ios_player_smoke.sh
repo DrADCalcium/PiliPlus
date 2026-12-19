@@ -40,7 +40,7 @@ mkdir -p "$container/Documents"
 cp "$root/test/fixtures/ios/sdr.mp4" "$container/Documents/sdr.mp4"
 xcrun simctl launch --stdout="$RUNNER_TEMP/player.stdout" --stderr="$RUNNER_TEMP/player.stderr" "$device" "$bundle"
 log="$container/Documents/playback.log"
-for ((i = 0; i < 120; i++)); do
+for ((i = 0; i < 240; i++)); do
   if [[ -f $log ]]; then
     if grep -qx PASS "$log"; then cat "$log"; exit 0; fi
     if grep -q '^FAIL' "$log"; then break; fi

@@ -1,10 +1,200 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 @main
 struct PlayerTests {
-  static func main() throws {
+  static func main() async throws {
     try testWire()
+    try testDashIndex()
+    try await testTransport()
+    try testLease()
     print("Native player tests passed")
+  }
+
+  private actor MediaFixture {
+    let bytes: Data
+    var downloads = 0
+    var renewals = 0
+
+    init(_ data: Data) { bytes = data }
+
+    func fetch(_ endpoint: DashEndpoint, _ range: Range<Int>) async throws -> DashReply {
+      if endpoint.url.path == "/expired" { throw DashError.upstreamStatus(403) }
+      downloads += 1
+      try await Task.sleep(nanoseconds: 5_000_000)
+      return DashReply(data: bytes.subdata(in: range), total: bytes.count)
+    }
+
+    func refresh() throws -> [DashEndpoint] {
+      renewals += 1
+      return [try DashEndpoint(address: "https://test.bilivideo.com/current", headers: [:])]
+    }
+  }
+
+  static func testTransport() async throws {
+    let (index, bytes) = try sample("pq")
+    let end = index.fragments[0].start
+    let middle = bytes.range(of: Data("sidx".utf8))!.lowerBound - 4
+    let identity = try DashSourceIdentity(total: bytes.count, initialization: bytes.prefix(middle),
+      initOffset: 0, sidx: bytes.subdata(in: middle..<end), indexOffset: middle)
+    let fixture = MediaFixture(bytes)
+    let source = try DashEndpoint(address: "https://test.bilivideo.com/expired", headers: [:])
+    let media = try DashMedia(index: index, identity: identity, endpoints: [source],
+      read: { try await fixture.fetch($0, $1) }, renew: { try await fixture.refresh() })
+    let server = try DashServer(resources: [
+      "master.m3u8": .fixed(Data("#EXTM3U\n".utf8), "application/vnd.apple.mpegurl"),
+      "video-1.m4s": .segment(media, 1)
+    ]) { error in preconditionFailure("unexpected server failure \(error)") }
+    defer { server.cancel(closing: true) }
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    @Sendable func load(_ name: String, _ range: String?, _ method: String = "GET") async throws -> (Int, Data) {
+      let url = URL(string: server.manifest)!.deletingLastPathComponent().appendingPathComponent(name)
+      var request = URLRequest(url: url, timeoutInterval: 4)
+      request.httpMethod = method
+      request.setValue(range, forHTTPHeaderField: "Range")
+      let (reply, response) = try await session.data(for: request)
+      return ((response as! HTTPURLResponse).statusCode, reply)
+    }
+    let (ok, master) = try await load("master.m3u8", nil)
+    precondition(ok == 200 && master == Data("#EXTM3U\n".utf8))
+    let head = try await load("video-1.m4s", nil, "HEAD")
+    precondition(head.0 == 200 && head.1.isEmpty)
+    async let a = load("video-1.m4s", "bytes=1-7")
+    async let b = load("video-1.m4s", "bytes=-10")
+    let (range, suffix) = try await (a, b)
+    let start = index.fragments[1].start
+    precondition(range.0 == 206 && range.1 == bytes.subdata(in: (start + 1)..<(start + 8)))
+    precondition(suffix.0 == 206 && suffix.1 == bytes.suffix(10))
+    let renewals = await fixture.renewals
+    let reads = await fixture.downloads
+    precondition(renewals == 1 && reads == 2)
+    for value in ["bytes=900000-", "bytes=1-0", "bytes=0-1,3-5", "bytes=-0"] {
+      let bad = try await load("video-1.m4s", value)
+      precondition(bad.0 == 416)
+    }
+    let unknown = try await load("video-2.m4s", nil)
+    precondition(unknown.0 == 404)
+    let host = "Host: 127.0.0.1:1234\r\n\r\n"
+    let invalid = try? DashRequest(header: "GET /other/master.m3u8 HTTP/1.1\r\n" + host, token: "ok", port: 1234)
+    precondition(invalid == nil)
+    for status in [200, 206, 416] {
+      let response = HTTPURLResponse(url: source.url, statusCode: status,
+        httpVersion: "HTTP/1.1", headerFields: ["Content-Range":"bytes 0-8/10"])!
+      let bad = try? DashReply.validate(response, range: 0..<10)
+      precondition(bad == nil)
+    }
+    server.cancel(closing: false)
+    await media.cancel(closing: false)
+    let full = try await load("video-1.m4s", nil)
+    precondition(full.0 == 200 && full.1 == bytes.suffix(from: start))
+    var other = bytes
+    other[1] ^= 1
+    let changed = MediaFixture(other)
+    let fresh = try await fixture.refresh()
+    let invalidMedia = try DashMedia(index: index, identity: identity, endpoints: fresh,
+      read: { try await changed.fetch($0, $1) }, renew: { [] })
+    do {
+      _ = try await invalidMedia.bytes(0, offset: 0, end: 1, initial: true)
+      preconditionFailure("accepted another source with the same length")
+    } catch DashError.contentMismatch {}
+    let interrupted = try DashMedia(index: index, identity: identity, endpoints: fresh,
+      read: { _, _ in
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        throw DashError.upstreamTimeout
+      }, renew: { [] })
+    let old = Task { try await interrupted.bytes(0, offset: 0, end: 1, initial: true) }
+    try await Task.sleep(nanoseconds: 10_000_000)
+    await interrupted.cancel(closing: true)
+    do { _ = try await old.value; preconditionFailure("cancelled read delivered data") }
+    catch DashError.cancelled {}
+    await media.cancel(closing: true)
+    let stale = try? await media.bytes(1, offset: 0, end: 1, initial: true)
+    precondition(stale == nil)
+  }
+
+  static func testLease() throws {
+    var raw = [String: Any]()
+    let master = """
+    #EXTM3U
+    #EXT-X-VERSION:8
+    #EXT-X-INDEPENDENT-SEGMENTS
+    #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",LANGUAGE="und",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"
+    #EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS="hvc1.2.4.L30.B0,mp4a.40.2",VIDEO-RANGE=PQ,AUDIO="audio"
+    video.m3u8
+
+    """
+    var lists = ["master.m3u8": master]
+    for name in ["video", "audio"] {
+      let (index, bytes) = try sample(name == "audio" ? "aac" : "pq")
+      let mid = bytes.range(of: Data("sidx".utf8))!.lowerBound - 4
+      let initData = bytes.subdata(in: 0..<mid)
+      let endpoints: [[String: Any]] = [["address": "https://test.bilivideo.com/current",
+                                        "headers": ["user-agent": "test"]]]
+      raw[name] = [
+        "original": initData, "initialization": initData, "initOffset": 0, "indexOffset": mid,
+        "index": bytes.subdata(in: mid..<index.fragments[0].start), "total": bytes.count,
+        "trackId": 1, "timescale": index.scale, "pts": 0, "dts": 0, "duration": 0, "size": 0,
+        "flags": 0, "count": 2, "last": bytes.count - 1, "endpoints": endpoints
+      ] as [String: Any]
+      lists[name + ".m3u8"] = try String(contentsOfFile: "test/fixtures/ios/\(name).m3u8", encoding: .utf8)
+    }
+    raw["manifests"] = lists
+    func open() throws -> DashLease {
+      try DashLease(raw, renew: { _ in [] }, failure: { _ in preconditionFailure() })
+    }
+    let lease = try open()
+    precondition(lease.manifest.hasPrefix("http://127.0.0.1:"))
+    lease.close()
+    lease.close()
+    lists["master.m3u8"] = master.replacingOccurrences(of: "audio.m3u8", with: "https://example.org/audio.m3u8")
+    raw["manifests"] = lists
+    do { try open().close(); preconditionFailure("accepted external master") } catch is DashError {}
+    lists["master.m3u8"] = master
+    lists["video.m3u8"]! += "#EXT-X-ENDLIST\n"
+    raw["manifests"] = lists
+    do { try open().close(); preconditionFailure("accepted inconsistent playlist") } catch is DashError {}
+    for url in ["http://a.bilivideo.com/", "https://test.bilivideo.com.evil.example/",
+                "https://user@test.bilivideo.com/", "https://127.0.0.1:1234/"] {
+      let source = try? DashEndpoint(address: url, headers: [:])
+      precondition(source == nil)
+    }
+  }
+
+  static func sample(_ name: String) throws -> (DashIndex, Data) {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "test/fixtures/ios/\(name).mp4"))
+    let start = data.range(of: Data("sidx".utf8))!.lowerBound - 4
+    let end = data.range(of: Data("moof".utf8))!.lowerBound - 4
+    let index = try DashIndex(sidx: data.subdata(in: start..<end), start: start,
+                              trackID: 1, scale: name == "aac" ? 48000 : 12800, pts: 0, dts: 0)
+    return (index, data)
+  }
+
+  static func testDashIndex() throws {
+    for name in ["pq", "hlg", "aac"] {
+      let (index, data) = try sample(name)
+      let audio = name == "aac"
+      precondition(index.fragments.count == 2)
+      precondition(index.fragments.map(\.duration) == (audio ? [48128,47936] : [12800,12800]))
+      let playlist = try index.playlist(prefix: audio ? "audio" : "video", target: 2)
+      let oracle = try String(contentsOfFile: "test/fixtures/ios/\(audio ? "audio" : "video").m3u8",
+                              encoding: .utf8)
+      precondition(playlist == oracle)
+      for item in index.fragments {
+        var prefix = data.subdata(in: item.start..<(item.start + item.length))
+        let payload = prefix.range(of: Data("mdat".utf8))!.upperBound
+        prefix = prefix.prefix(payload)
+        try index.validate(prefix, fragment: item)
+        let track = prefix.range(of: Data("tfhd".utf8))!.upperBound + 7
+        prefix[track] ^= 1
+        do {
+          try index.validate(prefix, fragment: item)
+          preconditionFailure("accepted changed track")
+        } catch is DashError {}
+      }
+    }
   }
 
   static func testWire() throws {

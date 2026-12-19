@@ -8,14 +8,29 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 Future<void> main() async {
+  stdout.writeln('Starting Dart player test');
   WidgetsFlutterBinding.ensureInitialized();
-  final docs = '${Platform.environment['HOME']}/Documents';
+  runApp(const SizedBox.expand());
+  final docs =
+      [
+        '${Platform.environment['HOME']}/Documents',
+        '${Directory.systemTemp.parent.path}/Documents',
+      ].firstWhere(
+        (dir) => File('$dir/sdr.mp4').existsSync(),
+        orElse: () => throw StateError('Missing test fixture in Documents'),
+      );
   final log = File('$docs/playback.log');
-  void record(String line) =>
-      log.writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
+  void record(String line) {
+    stdout.writeln(line);
+    log.writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
+  }
 
   try {
     record('Starting player smoke test');
+    await WidgetsBinding.instance.endOfFrame.timeout(
+      const Duration(seconds: 25),
+    );
+    record('Flutter frame ready');
     MediaKit.ensureInitialized();
     const surface = MethodChannel('media_kit_hdr/surface');
     final info = await surface.invokeMapMethod<String, Object?>('eligibility');
@@ -41,11 +56,18 @@ Future<void> main() async {
           );
         }
         await player.open(Media(clip.path));
-        if (video != null) await video.waitUntilFirstFrameRendered;
-        if (player.state.position.inMilliseconds < 400) {
-          await player.stream.position.firstWhere(
-            (p) => p.inMilliseconds >= 400,
+        if (video != null) {
+          record('Waiting for frame');
+          await video.waitUntilFirstFrameRendered.timeout(
+            const Duration(seconds: 30),
           );
+        }
+        if (player.state.position.inMilliseconds < 400) {
+          await player.stream.position
+              .firstWhere(
+                (p) => p.inMilliseconds >= 400,
+              )
+              .timeout(const Duration(seconds: 30));
         }
         final state = player.state;
         final vo = player.getProperty('current-vo');
