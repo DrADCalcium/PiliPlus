@@ -1,4 +1,4 @@
-"""Rebuild the tiny, synthetic fMP4 range-test vectors with FFmpeg + libx265."""
+"""Rebuild synthetic fMP4 range-test vectors with FFmpeg, libx264 and libx265."""
 import json
 from pathlib import Path
 import subprocess
@@ -47,7 +47,21 @@ def encode(name, source, options):
     ]))["streams"][0]
 
 
+def avc_control():
+    stream = encode(
+        "avc", "testsrc2=size=160x96:rate=25:duration=2",
+        ["-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+         "-tag:v", "avc1", "-color_range", "tv", "-color_primaries", "bt709",
+         "-color_trc", "bt709", "-colorspace", "bt709", "-x264-params",
+         "threads=1:bframes=0:keyint=25:scenecut=0:open-gop=0:"
+         "colorprim=bt709:transfer=bt709:colormatrix=bt709"]
+    )
+    assert stream["codec_name"] == "h264" and stream["color_transfer"] == "bt709"
+    print("avc", stream["profile"], stream["color_primaries"], stream["duration"])
+
+
 if __name__ == "__main__":
+    avc_control()
     # Legal-range *code values* with a moving marker. No SDR footage is relabelled.
     for name, transfer in (("pq", "smpte2084"), ("hlg", "arib-std-b67")):
         stream = encode(

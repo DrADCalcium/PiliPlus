@@ -34,6 +34,9 @@ actor DashMedia {
 
   nonisolated let index: DashIndex
   private let identity: DashSourceIdentity
+  // A local track pins the inspected file descriptor for the entire lease.
+  // All file reads are synchronous, bounded and actor-isolated off the UI thread.
+  private let file: FileHandle?
   private let read: Read
   private let renew: Renew
   private var endpoints: [DashEndpoint]
@@ -48,9 +51,26 @@ actor DashMedia {
   private var closed = false
 
   init(index: DashIndex, identity: DashSourceIdentity, endpoints: [DashEndpoint],
-       read: @escaping Read, renew: @escaping Renew) throws {
+       read: @escaping Read, renew: @escaping Renew, path: String? = nil) throws {
     guard let tail = index.fragments.last, tail.start + tail.length <= identity.total,
-          !endpoints.isEmpty else { throw DashError.resource }
+          endpoints.isEmpty == (path != nil) else { throw DashError.resource }
+    if let path {
+      guard path.hasPrefix("/"), !path.utf8.contains(0),
+            let handle = FileHandle(forReadingAtPath: path) else { throw DashError.resource }
+      do {
+        guard try handle.seekToEnd() == UInt64(identity.total) else { throw DashError.contentMismatch }
+        for (range, expected) in identity.original {
+          try handle.seek(toOffset: UInt64(range.lowerBound))
+          guard try handle.read(upToCount: range.count) == expected else { throw DashError.contentMismatch }
+        }
+      } catch {
+        try? handle.close()
+        throw DashError.contentMismatch
+      }
+      file = handle
+    } else {
+      file = nil
+    }
     self.index = index
     self.identity = identity
     self.endpoints = endpoints
@@ -59,7 +79,7 @@ actor DashMedia {
   }
 
   func cancel(closing: Bool) {
-    if closing { closed = true }
+    if closing && !closed { closed = true; try? file?.close() }
     generation &+= 1
     for request in pending.values { request.task.cancel() }
     for request in validating.values { request.task.cancel() }
@@ -120,6 +140,19 @@ actor DashMedia {
   }
 
   private func fetch(_ range: Range<Int>, epoch: Int) async throws -> Data {
+    if let file {
+      try check(epoch)
+      guard range.lowerBound >= 0, range.upperBound <= identity.total, range.count <= Self.block else {
+        throw DashError.requestInvalid
+      }
+      do {
+        try file.seek(toOffset: UInt64(range.lowerBound))
+        guard let data = try file.read(upToCount: range.count), data.count == range.count else {
+          throw DashError.contentMismatch
+        }
+        return data
+      } catch { throw DashError.contentMismatch }
+    }
     var failure = DashError.upstreamUnavailable
     var attempts = 0
     for round in 0...1 {

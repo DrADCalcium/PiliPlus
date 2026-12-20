@@ -12,7 +12,7 @@ struct PlayerTests {
     try testWire()
     try testDashIndex()
     try await testTransport()
-    try testLease()
+    try await testLease()
     testGeometry()
     testOverlay()
     testControls()
@@ -248,7 +248,7 @@ struct PlayerTests {
     precondition(g.zoom == 1 && g.flipX)
   }
 
-  static func testLease() throws {
+  static func testLease() async throws {
     var raw = [String: Any]()
     let master = """
     #EXTM3U
@@ -282,6 +282,35 @@ struct PlayerTests {
     precondition(lease.manifest.hasPrefix("http://127.0.0.1:"))
     lease.close()
     lease.close()
+    let network = raw
+    raw["offline"] = true
+    do { try open().close(); preconditionFailure("mixed transport") } catch is DashError {}
+    for (name, file) in [("video","pq"), ("audio","aac")] {
+      var track = raw[name] as! [String: Any]
+      track.removeValue(forKey: "endpoints")
+      track["path"] = URL(fileURLWithPath: "test/fixtures/ios/\(file).mp4").path
+      raw[name] = track
+    }
+    let local = try open()
+    let reader = URLSession(configuration: .ephemeral)
+    defer { reader.invalidateAndCancel(); local.close() }
+    let base = URL(string: local.manifest)!.deletingLastPathComponent()
+    for (name, file) in [("video","pq"), ("audio","aac")] {
+      let (index, original) = try sample(file)
+      for (i, fragment) in index.fragments.enumerated() {
+        let path = base.appendingPathComponent("\(name)-\(i).m4s")
+        let (data, response) = try await reader.data(from:path)
+        precondition((response as? HTTPURLResponse)?.statusCode == 200)
+        precondition(data == original.subdata(in: fragment.start..<(fragment.start + fragment.length)))
+        await local.seek()
+      }
+    }
+    local.close()
+    var wrong = raw["video"] as! [String: Any]
+    wrong["path"] = URL(fileURLWithPath: "test/fixtures/ios/hlg.mp4").path
+    raw["video"] = wrong
+    do { try open().close(); preconditionFailure("changed cached file") } catch is DashError {}
+    raw = network
     lists["master.m3u8"] = master.replacingOccurrences(of: "audio.m3u8", with: "https://example.org/audio.m3u8")
     raw["manifests"] = lists
     do { try open().close(); preconditionFailure("accepted external master") } catch is DashError {}

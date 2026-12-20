@@ -1,6 +1,7 @@
 // Simulator-only entry point. The fixture is a four-second 160x96 H.264
 // color bar clip with silent mono AAC. No user media or network is needed.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -12,6 +13,9 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
+import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
+import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
+import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 
 Future<void> main() async {
   stdout.writeln('Starting Dart player test');
@@ -57,6 +61,7 @@ Future<void> main() async {
     await exercise(testHUD(record), 30);
     await exercise(testNative(clip.path, record), 80);
     await exercise(testListening(clip.path, record), 30);
+    await exercise(testSystem(docs, record), 60);
     for (final mode in ['sdr', 'audio', 'live-photo-video', 'sdr']) {
       record('Opening $mode');
       final player = await Player.create(
@@ -490,6 +495,107 @@ Future<void> testHUD(void Function(String) record) async {
     throw StateError('Missing thin bar');
   }
   record('Swift player bars, icon fonts, progress visibility and panel teardown OK');
+}
+
+/// Use the production session, event filter, frame host and Swift transport.
+/// PQ and HLG validate the actual media stream over HTTP; simulated hardware
+/// is not used to certify a physical HDR display.
+Future<void> testSystem(String docs, void Function(String) record) async {
+  final host = Object();
+  Future<DashSystemPrepareResult> paired(String file) =>
+      prepareCachedDashSystemInput(
+        video: File('$docs/$file.mp4'), audio: File('$docs/aac.mp4'),
+        frameRate: 25, isCancelled: () => false, isLocalVerification: false,
+      );
+  for (final range in ['pq', 'hlg']) {
+    final prepared = await paired(range);
+    final local = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      final url = Uri.parse(prepared.input.channelArguments['manifestUrl'] as String);
+      final master = await (await local.getUrl(url)).close();
+      final text = await master.transform(utf8.decoder).join();
+      if (!text.contains('VIDEO-RANGE=${range.toUpperCase()}')) {
+        throw StateError('Incorrect range declaration');
+      }
+      for (final track in ['video', 'audio']) {
+        final entry = track == 'video' ? prepared.videoTrack : prepared.audioTrack;
+        for (var i = 0; i < entry.segments.length; i++) {
+          final res = await (await local.getUrl(url.resolve('$track-$i.m4s'))).close();
+          final bytes = await res.fold<int>(0, (n, data) => n + data.length);
+          if (res.statusCode != 200 || bytes != entry.segments[i].length) {
+            throw StateError('Incomplete Swift $track fragment $i');
+          }
+        }
+        await prepared.input.beforeSeek();
+      }
+    } finally {
+      local.close(force: true);
+      await prepared.input.dispose();
+    }
+    record('Swift $range HLS manifest and both tracks OK');
+  }
+  for (final file in [true, false]) {
+    final input = file ? LocalSystemInput.tryCreate('$docs/sdr.mp4')! :
+        (await paired('avc')).input;
+    final session = SystemPlayerSession.create(input, host);
+    final state = session.state;
+    final name = file ? 'file' : 'dual-track HLS';
+    void mount(int generation) {
+      runApp(Directionality(
+        key: ValueKey((session.id, generation)),
+        textDirection: TextDirection.ltr,
+        child: Center(child: SizedBox(
+          width: generation == 1 ? 320 : 350,
+          height: 192, child: session.buildView(),
+        )),
+      ));
+    }
+    Future<int> ready(int previous) async {
+      for (var i = 0; i < 60; i++) {
+        final value = await session.evidence();
+        final revision = value['attachment'] as int? ?? 0;
+        if (value['boundLayers'] == 1 && value['activeViews'] == 1 &&
+            revision > previous && value['layerReady'] == true &&
+            value['actualDynamicRange'] == 'unknown') {
+          return revision;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+      throw StateError('No sole ready AVPlayerLayer after $name remount');
+    }
+    try {
+      record('Opening AVPlayer $name');
+      mount(1);
+      await session.open(start: const Duration(milliseconds: 160));
+      final revision = await ready(0);
+      if (!state.itemReady || !state.layerReady || state.duration.inMilliseconds < 1500) {
+        throw StateError('Missing item, frame or duration for $name');
+      }
+      await session.setVolume(0);
+      await session.setRate(1.25);
+      await session.play();
+      if (state.position.inMilliseconds < 460) {
+        await session.changes.firstWhere((_) => state.position.inMilliseconds >= 460)
+            .timeout(const Duration(seconds: 5));
+      }
+      await session.pause();
+      if (!await session.seek(const Duration(milliseconds: 800))) {
+        throw StateError('Could not seek on $name');
+      }
+      mount(2);
+      await ready(revision);
+      if (state.error != null || state.playing ||
+          (state.position.inMilliseconds - 800).abs() > 220) {
+        throw StateError('AVPlayer $name state lost on remount');
+      }
+      record('AVPlayer $name open, 1.25x, pause, seek and single-layer remount OK');
+    } finally {
+      await session.release();
+      await session.release();
+      runApp(const SizedBox.expand());
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
 }
 
 Future<void> testListening(String clip, void Function(String) record) async {

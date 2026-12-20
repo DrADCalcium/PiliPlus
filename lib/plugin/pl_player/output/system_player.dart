@@ -420,12 +420,21 @@ final class SystemPlayerSession {
 
   Future<bool> seek(Duration position) async {
     final serial = ++_seekSerial;
-    if (input case final RegisteredManifestSystemInput manifest) {
-      await manifest.beforeSeek();
-      if (_released || serial != _seekSerial) return false;
-    }
+    if (_released) return false;
     final ms = position.isNegative ? 0 : position.inMilliseconds;
-    final ok = await _call<bool>('seek', {'position': ms});
+    final bool? ok;
+    try {
+      if (input case final RegisteredManifestSystemInput manifest) {
+        await manifest.beforeSeek();
+        if (_released || serial != _seekSerial) return false;
+      }
+      ok = await _call<bool>('seek', {'position': ms});
+    } on Object {
+      if (!_released && serial == _seekSerial) {
+        _fail('系统播放器定位失败', kind: DashFailureKind.localServer);
+      }
+      return false;
+    }
     if (serial != _seekSerial || _released) return false;
     if (ok == true) {
       state

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
@@ -8,12 +9,87 @@ import 'package:flutter/services.dart';
 /// original initialization bytes separate from the normalized HLS init so a
 /// CDN switch can be checked against the source, not our normalized copy.
 final class DashProbe {
-  DashProbe(this.transport, this.video);
-  final DashTransport transport;
+  DashProbe(DashTransport source, this.video)
+    : transport = source,
+      _file = null;
+  DashProbe.file(File file, this.video) : transport = null, _file = file;
+  final DashTransport? transport;
+  final File? _file;
+  RandomAccessFile? _handle;
+  int? _length;
+  int? get _total => _length ?? transport?.totalLength(video);
+  bool get offline => _file != null;
   final bool video;
   late Uint8List _init, _index;
   late int _initOffset, _indexOffset;
   late Fmp4Track _track;
+
+  Future<Uint8List> _read(int start, int end) async {
+    if (transport case final source?) return source.read(video, start, end);
+    final handle = _handle;
+    if (handle == null ||
+        start < 0 ||
+        end < start ||
+        end >= _length! ||
+        end - start >= 5 << 20) {
+      throw const FormatException('缓存索引超出文件范围');
+    }
+    await handle.setPosition(start);
+    final data = await handle.read(end - start + 1);
+    if (data.length != end - start + 1) {
+      throw const FormatException('缓存文件不完整');
+    }
+    return data;
+  }
+
+  /// Cached DASH tracks do not always retain SegmentBase. Find top-level
+  /// boxes by declared size, never by matching a byte string inside a payload.
+  Future<Fmp4Track> inspectFile(DashCancelCheck cancelled) async {
+    final file = _file;
+    if (file == null || _handle != null) throw StateError('缓存轨道不可用');
+    final handle = _handle = await file.open();
+    try {
+      final length = _length = await handle.length();
+      var offset = 0;
+      var movie = false;
+      for (
+        var boxes = 0;
+        boxes < 128 && offset <= 4 << 20 && offset + 8 <= length;
+        boxes++
+      ) {
+        if (cancelled()) {
+          throw DashTransportException(DashFailureKind.cancelled, '会话已取消');
+        }
+        final header = ByteData.sublistView(await _read(offset, offset + 7));
+        var size = header.getUint32(0);
+        final type = header.getUint32(4);
+        if (size == 1) {
+          size = ByteData.sublistView(await _read(offset + 8, offset + 15))
+              .getUint64(0);
+          if (size < 16) break;
+        }
+        if (size < 8 ||
+            size > length - offset ||
+            type == 0x6d6f6f66 ||
+            type == 0x6d646174) {
+          break;
+        }
+        if (type == 0x6d6f6f76) movie = true;
+        if (type == 0x73696478 && movie && size <= 1 << 20) {
+          return await inspect(
+            '0-${offset - 1}',
+            '$offset-${offset + size - 1}',
+            cancelled,
+          );
+        }
+        offset += size;
+      }
+      throw const FormatException('缓存缺少可用的分片索引');
+    } finally {
+      _handle = null;
+      await handle.close();
+    }
+  }
 
   Future<Fmp4Track> inspect(
     String initialization,
@@ -33,7 +109,7 @@ final class DashProbe {
               last >= first &&
               last - first < 1 << 20) {
         metadataStart = start;
-        metadata = await transport.read(video, start, last);
+        metadata = await _read(start, last);
       }
     }
     int? prefixStart;
@@ -47,7 +123,7 @@ final class DashProbe {
       read: (start, end) async {
         if (step < 2) {
           final bytes = metadata == null
-              ? await transport.read(video, start, end)
+              ? await _read(start, end)
               : Uint8List.sublistView(
                   metadata,
                   start - metadataStart!,
@@ -64,11 +140,10 @@ final class DashProbe {
         }
         // moof, tfhd and mdat headers are normally close together. Avoid a
         // round trip per box without reading a whole media segment.
-        final total = transport.totalLength(video);
+        final total = _total;
         if (prefixStart == null && total != null && total > end) {
           prefixStart = start;
-          prefix = await transport.read(
-            video,
+          prefix = await _read(
             start,
             (start + 32767).clamp(end, total - 1),
           );
@@ -81,15 +156,18 @@ final class DashProbe {
             end - from < data.length) {
           return Uint8List.sublistView(data, start - from, end - from + 1);
         }
-        return transport.read(video, start, end);
+        return _read(start, end);
       },
     );
     return _track;
   }
 
   Future<Map<String, Object?>> describe(DashHeaderCallback? headers) async => {
-    'endpoints': await _endpoints(transport.currentUris(video), headers),
-    'total': transport.totalLength(video),
+    if (_file case final file?)
+      'path': file.absolute.path
+    else
+      'endpoints': await _endpoints(transport!.currentUris(video), headers),
+    'total': _total,
     'original': _init,
     'initOffset': _initOffset,
     'initialization': _track.initBytes,
@@ -149,7 +227,8 @@ final class NativeDashTransport implements ManifestTransport {
   Future<void>? _closing;
 
   @override
-  String get label => 'Swift 本地清单';
+  String get label => _offline ? 'Swift 离线双轨清单' : 'Swift 本地清单';
+  bool _offline = false;
 
   @override
   bool get isClosed => _closing != null || cancelled();
@@ -199,8 +278,13 @@ final class NativeDashTransport implements ManifestTransport {
     if (isClosed) {
       throw DashTransportException(DashFailureKind.closed, '分片服务已关闭');
     }
+    if (!video.video || audio.video || video.offline != audio.offline) {
+      throw const FormatException('分片音视频来源不一致');
+    }
+    _offline = video.offline;
     final args = {
       'id': _id,
+      if (_offline) 'offline': true,
       'video': await video.describe(headers),
       'audio': await audio.describe(headers),
       'manifests': manifests,

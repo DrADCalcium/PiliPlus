@@ -72,6 +72,7 @@ jobs:
           test/plugin/pl_player/playback_report_test.dart
           test/plugin/pl_player/recovery_ledger_test.dart
           test/pages/video/ios_video_mask_test.dart
+          test/pages/video/download_selection_test.dart
 
       - name: Build iOS
         env:

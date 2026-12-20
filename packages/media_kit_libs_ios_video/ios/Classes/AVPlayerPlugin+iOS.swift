@@ -393,6 +393,11 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
           FlutterError(code: "session", message: "系统播放器会话不存在", details: nil))
       }
       var values = session.evidence()
+      values["boundLayers"] = hosts.values.filter { $0.boundSession == id }.count
+      values["activeViews"] = hosts.values.filter { isHostReady($0, session: session) }.count
+      values["attachment"] = hosts.compactMap { view, host in
+        host.boundSession == id ? hostOrder[view] : nil
+      }.max().map { NSNumber(value:$0) } ?? NSNumber(value:0)
       values["layerReady"] =
         hosts.values.first { $0.boundSession == id }?.playerLayer.isReadyForDisplay ?? false
       result(values)

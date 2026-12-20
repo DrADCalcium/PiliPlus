@@ -43,6 +43,7 @@ final class DashLease {
       let mime = "application/vnd.apple.mpegurl"
       var resources: [String: DashResource] = ["master.m3u8": .fixed(Data(master.utf8), mime)]
       var tracks: [DashMedia] = []
+      let offline = input["offline"] as? Bool == true
       for name in ["video", "audio"] {
         guard let raw = input[name] as? [String: Any], let original = raw["original"] as? Data,
               let normalized = raw["initialization"] as? Data,
@@ -59,9 +60,13 @@ final class DashLease {
           defaultDuration: number("duration"), defaultSize: number("size"), defaultFlags: number("flags"))
         guard index.fragments.count == (try number("count")), let last = index.fragments.last,
               last.start + last.length - 1 == (try number("last")) else { throw DashError.contentMismatch }
+        let path = raw["path"] as? String
+        guard offline == (path != nil), offline == (raw["endpoints"] == nil) else {
+          throw DashError.requestInvalid
+        }
         let media = try DashMedia(index: index, identity: identity,
-          endpoints: Self.endpoints(raw["endpoints"]), read: http.read,
-          renew: { try await renew(name == "video") })
+          endpoints: offline ? [] : Self.endpoints(raw["endpoints"]), read: http.read,
+          renew: { try await renew(name == "video") }, path: path)
         tracks.append(media)
         resources["\(name)-init.mp4"] = .fixed(normalized, "\(name)/mp4")
         for i in index.fragments.indices { resources["\(name)-\(i).m4s"] = .segment(media, i) }

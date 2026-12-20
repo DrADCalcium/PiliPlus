@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/ios_native/native_dash.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
@@ -27,6 +28,64 @@ final class DashSystemPrepareResult {
 
   /// 不含地址、令牌或路径的诊断摘要。
   final String diagnostics;
+}
+
+/// Read just the cached init, sidx and first moof headers. The native lease
+/// then pins both files and serves the media without a CDN or account.
+Future<DashSystemPrepareResult> prepareCachedDashSystemInput({
+  required File video,
+  required File audio,
+  required DashCancelCheck isCancelled,
+  required bool isLocalVerification,
+  double? frameRate,
+}) async {
+  final cancelled = _safeCancelCheck(isCancelled);
+  _throwIfCancelled(cancelled);
+  final videoProbe = DashProbe.file(video, true);
+  final audioProbe = DashProbe.file(audio, false);
+  final native = NativeDashTransport(cancelled: cancelled);
+  try {
+    final tracks = await Future.wait([
+      videoProbe.inspectFile(cancelled),
+      audioProbe.inspectFile(cancelled),
+    ]);
+    _throwIfCancelled(cancelled);
+    final videoTrack = tracks.first;
+    final audioTrack = tracks.last;
+    final lists = buildHlsManifests(
+      video: videoTrack,
+      audio: audioTrack,
+      // The builder computes peak bandwidth from each actual segment.
+      videoBandwidth: 1,
+      audioBandwidth: 1,
+      frameRate: frameRate,
+      audioFrameDurationTicks: audioTrack.audioFrameDurationTicks,
+    );
+    final uri = await native.start(videoProbe, audioProbe, lists);
+    _throwIfCancelled(cancelled);
+    return DashSystemPrepareResult(
+      input: RegisteredManifestSystemInput(
+        transport: native,
+        manifestUri: uri,
+        video: videoTrack,
+        audio: audioTrack,
+        isLocalVerification: isLocalVerification,
+      ),
+      videoTrack: videoTrack,
+      audioTrack: audioTrack,
+      diagnostics: _buildDiagnostics(videoTrack, audioTrack),
+    );
+  } catch (error) {
+    try {
+      await native.close();
+    } on Object {
+      // Preserve the preparation failure without disclosing a file path.
+    }
+    if (error is FileSystemException) {
+      throw DashTransportException(DashFailureKind.resource, '无法读取离线音视频');
+    }
+    rethrow;
+  }
 }
 
 /// 读取两条 DASH 轨道的初始化段和分片索引，生成点播 HLS 清单并登记到

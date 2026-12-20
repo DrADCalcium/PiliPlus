@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
+import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -122,6 +123,107 @@ void main() {
     );
     return result.future;
   }
+
+  Future<DashSystemPrepareResult> cached(String name, {bool verify = false}) =>
+      prepareCachedDashSystemInput(
+        video: File('test/fixtures/ios/$name.mp4'),
+        audio: File('test/fixtures/ios/aac.mp4'),
+        isLocalVerification: verify,
+        isCancelled: () => cancelled,
+      );
+
+  test('offline BT.709 AVC / AAC control uses the same bounded probe', () async {
+    final result = await cached('avc');
+    addTearDown(result.input.dispose);
+    expect(result.videoTrack.sampleEntry, 'avc1');
+    expect(result.videoTrack.width, 160);
+    expect(result.videoTrack.height, 96);
+    expect(result.videoTrack.segments, hasLength(2));
+    expect(result.videoTrack.videoRange, isNot(anyOf('PQ', 'HLG')));
+    expect(result.audioTrack.sampleRate, 48000);
+  });
+  test(
+    'offline PQ and HLG use their own index without HTTP or credentials',
+    () async {
+      for (final name in ['pq', 'hlg']) {
+        final result = await cached(name, verify: name == 'hlg');
+        final input = result.input;
+        try {
+          expect(input.isLocalVerification, name == 'hlg');
+          expect(input.label, contains('离线'));
+          expect(result.videoTrack.videoRange, name.toUpperCase());
+          expect(result.audioTrack.sampleRate, 48000);
+          final args = calls.last.arguments as Map;
+          expect(args['offline'], true);
+          expect(args['video']['count'], 2);
+          expect(args['video']['path'], endsWith('$name.mp4'));
+          expect(args['audio']['path'], endsWith('aac.mp4'));
+          expect(args['audio']['endpoints'], isNull);
+          expect(args['video']['endpoints'], isNull);
+          expect(result.diagnostics, isNot(contains('fixtures')));
+          expect(input.channelArguments, {'manifestUrl': url});
+          expect(reads, 0);
+        } finally {
+          await input.dispose();
+        }
+      }
+    },
+  );
+
+  test(
+    'unindexed, truncated, missing or cancelled caches never open a lease',
+    () async {
+      await expectLater(cached('sdr'), throwsA(isA<FormatException>()));
+      await expectLater(
+        cached('missing'),
+        throwsA(isA<DashTransportException>()),
+      );
+      final dir = await Directory.systemTemp.createTemp('dash_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final partial = await File('${dir.path}/fragment.m4s').writeAsBytes(
+        video.bytes.take(25).toList(),
+      );
+      await expectLater(
+        prepareCachedDashSystemInput(
+          video: partial,
+          audio: File('test/fixtures/ios/aac.mp4'),
+          isLocalVerification: false,
+          isCancelled: () => false,
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      cancelled = true;
+      await expectLater(cached('pq'), throwsA(isA<DashTransportException>()));
+      expect(calls, isEmpty);
+      expect(reads, 0);
+    },
+  );
+
+  test(
+    'a failed seek after release cannot report a fault on the next session',
+    () async {
+      final prepared = await cached('pq');
+      final session = SystemPlayerSession.create(prepared.input, Object());
+      final entered = Completer<void>();
+      final finish = Completer<void>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'seek') {
+          entered.complete();
+          await finish.future;
+          throw PlatformException(code: 'cancelled');
+        }
+        return null;
+      });
+      final result = session.seek(const Duration(seconds: 1));
+      await entered.future;
+      final closed = session.release();
+      finish.complete();
+      expect(await result, isFalse);
+      await closed;
+      expect(session.state.error, isNull);
+      expect(await session.seek(Duration.zero), isFalse);
+    },
+  );
 
   test(
     'probe to Swift handoff, typed failure, renewal and stale close',
