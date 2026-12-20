@@ -497,7 +497,12 @@ Future<void> testListening(String clip, void Function(String) record) async {
   try {
     final output = IosSdrOutput(audio);
     if (output.buildView() is! SizedBox) throw StateError('Unexpected video host');
+    await audio.applyGain(1.25, 'alimiter=level_in=1.953:limit=1:level=0');
+    if (!audio.getProperty('af').contains('alimiter') || audio.state.volume != 100) {
+      throw StateError('Native audio gain unavailable');
+    }
     for (var i = 0; i < 2; i++) {
+      if (i == 1) await audio.applyGain(1, null);
       await audio.open(Media(clip, start: const Duration(milliseconds: 200)), play: false);
       await audio.setRate(1.25);
       await audio.play();

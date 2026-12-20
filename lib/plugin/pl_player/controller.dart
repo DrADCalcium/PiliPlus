@@ -1949,6 +1949,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return true;
   }).toList();
 
+  // Transient settings are scoped to this engine. A new session restores
+  // the stored preference even when the previous gain was temporary.
+  double? _appliedIosGain;
+  double get iosPlayerGain => _appliedIosGain ?? Pref.playerVolume;
+
   bool get allowIosSystemHdr => IosPlayerOptions.current.preferSystemHdr &&
       Pref.playerVolume <= 100 && !onlyPlayAudio.value && !isLive;
 
@@ -1958,6 +1963,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     DashSource? dash,
   ) {
     if (!Platform.isIOS || dash == null || !dash.isValid || isLive || onlyPlayAudio.value) {
+      return false;
+    }
+    if (IosPlayerOptions.current.useNativeMpv && Pref.playerVolume > 100) {
       return false;
     }
     final mode = selection.dolbyMode;
@@ -3962,6 +3970,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     );
     _reportDataSource = dataSource;
     _reportSelection = dataSource.selection;
+    _appliedIosGain = null;
     _reportInputLabel = dataSource is FileSource
         ? '本地文件'
         : dataSource is NetworkSource
@@ -5378,6 +5387,34 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   final double maxVolume = PlatformUtils.isDesktop ? Pref.maxVolume : 1.0;
 
+  /// Only acknowledge an applied setting on the same item. A concurrent
+  /// source change must not persist an old slider event into the new video.
+  Future<bool> applyIosGain(double percent) async {
+    if (!IosPlayerOptions.current.useControls || !percent.isFinite ||
+        percent < 100 || percent > 300) {
+      return false;
+    }
+    final owner = _session;
+    final player = _videoPlayerController;
+    final system = _system;
+    if (player != null) {
+      await setVolumeCapped(player, percent / 100);
+    } else if (system != null && percent == 100) {
+      await system.setVolume(1);
+    } else {
+      return false;
+    }
+    if (owner != _session || !identical(player, _videoPlayerController) ||
+        !identical(system, _system)) {
+      return false;
+    }
+    _appliedIosGain = percent;
+    if (!tempPlayerConf) {
+      await setting.put(SettingBoxKey.playerVolume, percent);
+    }
+    return true;
+  }
+
   /// 设置播放器增益（百分比）。mpv 沿用原有增益范围，AVPlayer 限制在
   /// 0 至 100%，不叠加 mpv 增益或音量均衡。
   Future<void> setPlayerVolumePercent(double percent) async {
@@ -5427,8 +5464,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (this.volume.value != target) {
       this.volume.value = target;
       try {
-        if (_system case final system?) {
-          // System volume stays with the device; this is the player gain.
+        if (_system case final system? when !IosPlayerOptions.current.useControls) {
+          // Legacy AVPlayer uses the item's volume for this gesture.
           await system.setVolume(target);
         } else if (PlatformUtils.isDesktop) {
           await setVolumeCapped(_videoPlayerController, target);

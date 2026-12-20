@@ -147,8 +147,8 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
             Icons.volume_up,
             _iosGain,
             note: bounds.isAvPlayer
-                ? '系统播放器上限 100%，不支持增益叠加'
-                : '当前 ${Pref.playerVolume.toStringAsFixed(0)}%',
+                ? '超过 100% 时尝试同轨切换至原生 mpv'
+                : '当前 ${p.iosPlayerGain.toStringAsFixed(0)}%',
           ),
         if (!file)
           row(
@@ -300,18 +300,14 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
 
   void _iosGain() {
     final p = plPlayerController;
-    if (p.backendBounds.isAvPlayer) {
-      SmartDialog.showToast(p.backendBounds.gainLimitHint);
-      return;
-    }
-    if (p.videoPlayerController == null) {
+    if (!p.hasEngine) {
       SmartDialog.showToast('当前没有可调的播放器');
       return;
     }
     _sheet('播放器音量', [
       IosMenuItem.slider(
         '播放器音量',
-        Pref.playerVolume,
+        p.iosPlayerGain.clamp(kMinVolume, kMaxVolume).toDouble(),
         min: kMinVolume,
         max: kMaxVolume,
         step: (kMaxVolume - kMinVolume) / 40,
@@ -319,12 +315,19 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
         unit: '%',
         reset: 100,
         continuous: false,
-        changed: (value) {
+        changed: (value) async {
           if (!_activeHud) return;
-          if (!p.tempPlayerConf) {
-            GStorage.setting.put(SettingBoxKey.playerVolume, value);
+          final detail = videoDetailController;
+          final content = detail.cid.value;
+          if (p.backendBounds.isAvPlayer && value > 100) _nativeMenu?.close();
+          try {
+            if (await detail.setIosPlayerGain(value)) return;
+          } catch (_) {
+            // Keep the old preference on cancellation or a rejected filter.
           }
-          p.setPlayerVolumePercent(value);
+          if (!detail.isClosed && content == detail.cid.value) {
+            SmartDialog.showToast('当前轨道无法应用增益，已保留原设置');
+          }
         },
       ),
     ]);

@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:PiliPlus/models/video/play/url.dart' show Volume;
+import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:media_kit/media_kit.dart' show Player;
 
@@ -107,6 +108,9 @@ mixin AudioNormalizationMixin {
     assert(volume >= 0);
     if (player == null) return null;
     final boost = _boostAf(volume);
+    if (player is IosMpvPlayer) {
+      return player.applyGain(volume, boost);
+    }
     if (boost == null) {
       if (_alimiter != null) {
         player.setProperty('af', '');

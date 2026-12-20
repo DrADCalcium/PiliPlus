@@ -3075,6 +3075,7 @@ class VideoDetailController extends GetxController
     required DashSource? dashSource,
     required int requested,
     required bool manual,
+    required bool preferMpvForGain,
   }) {
     final attempts = <_IosRecoveryAttempt>[];
     if (initialSelection == null) return attempts;
@@ -3112,6 +3113,10 @@ class VideoDetailController extends GetxController
       );
     }
 
+    if (preferMpvForGain) {
+      final mpv = PlaybackPolicy.forIosGain(initialSelection, capabilities);
+      if (mpv != null) addInitial(mpv);
+    }
     final mode = initialSelection.dolbyMode;
     if (plPlayerController.canPrepareSystemTrack(
       initialSelection, capabilities, dashSource,
@@ -3125,6 +3130,9 @@ class VideoDetailController extends GetxController
         ),
       );
     }
+    // A gain change is a same-track handoff. If EDR failed its masked
+    // checks, restore the previously working system route at the same time.
+    if (preferMpvForGain) return attempts;
     final directCandidates = PlaybackPolicy.candidates(
       initialSelection,
       capabilities,
@@ -3408,6 +3416,7 @@ class VideoDetailController extends GetxController
     required bool shouldPlay,
     required bool retryRecovery,
     required bool retrySelection,
+    required bool preferMpvForGain,
     required VoidCallback onAttemptInit,
   }) async {
     final previousCancel = _iosAttemptCancel;
@@ -3436,6 +3445,7 @@ class VideoDetailController extends GetxController
       dashSource: dashSource,
       requested: requested,
       manual: manual,
+      preferMpvForGain: preferMpvForGain,
     );
     final ctx = _IosRecoveryContext(
       cid: content,
@@ -4381,8 +4391,44 @@ class VideoDetailController extends GetxController
     return null;
   }
 
+  Future<bool> setIosPlayerGain(double percent) async {
+    final p = plPlayerController;
+    if (isClosed || !IosPlayerOptions.current.useControls || _isControlledVerification ||
+        !percent.isFinite || percent < 100 || percent > 300) {
+      return false;
+    }
+    final system = p.systemFor(videoPlayerKey);
+    if (percent <= 100 || system == null) return p.applyIosGain(percent);
+    final selection = _selection;
+    if (selection == null || isFileSource || p.onlyPlayAudio.value ||
+        !IosPlayerOptions.current.useNativeMpv || p.isIosPipHolding) {
+      return false;
+    }
+    final caps = selection.capabilities ?? _selectionCapabilities ??
+        p.iosCapabilities(container: VerificationContainer.dashFmp4);
+    if (PlaybackPolicy.forIosGain(selection, caps) == null) return false;
+    final content = cid.value;
+    final id = _selectionId;
+    final before = _playbackId;
+    final position = p.currentPosition;
+    final playing = p.enginePlaying;
+    var opened = false;
+    await playerInit(
+      autoplay: playing,
+      gainPosition: position,
+      onInitSuccess: () => opened = true,
+    );
+    if (!opened || isClosed || content != cid.value || id != _selectionId ||
+        before + 1 != _playbackId || p.systemSession != null ||
+        p.mountFor(videoPlayerKey) == null) {
+      return false;
+    }
+    return p.applyIosGain(percent);
+  }
+
   Future<void> playerInit({
     bool? autoplay,
+    Duration? gainPosition,
     bool autoFullScreenFlag = false,
     VoidCallback? onInitSuccess,
     bool retryIosRecovery = false,
@@ -4558,7 +4604,7 @@ class VideoDetailController extends GetxController
     );
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
-    seek ??= getFirstSegment();
+    seek = gainPosition ?? seek ?? getFirstSegment();
     final useIosRecovery =
         Platform.isIOS &&
         !isFileSource &&
@@ -4581,6 +4627,7 @@ class VideoDetailController extends GetxController
         shouldPlay: shouldPlay,
         retryRecovery: retryIosRecovery,
         retrySelection: retryIosSelection,
+        preferMpvForGain: gainPosition != null,
         onAttemptInit: () {
           if (!current()) return;
           videoState.value = true;

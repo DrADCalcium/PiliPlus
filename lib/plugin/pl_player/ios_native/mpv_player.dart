@@ -531,6 +531,24 @@ final class IosMpvPlayer extends PlatformPlayer implements NativePlayer {
     positionController.add(position);
   }
 
+  String? _limiter;
+
+  /// Apply gain on the owning queue. Wait for both acknowledgements before
+  /// persisting the setting. In particular a new session has no old filter.
+  Future<void> applyGain(double gain, String? limiter) =>
+      lock.synchronized(() async {
+        throwIfDisposed();
+        final old = _limiter;
+        if (old != limiter) await _put('af', limiter ?? '');
+        try {
+          await setVolume(limiter == null ? gain * 100 : 100);
+          _limiter = limiter;
+        } catch (_) {
+          if (!disposed && old != limiter) await _put('af', old ?? '');
+          rethrow;
+        }
+      });
+
   @override
   Future<void> setVolume(double volume, {bool synchronized = true}) async {
     await _put('volume', volume.toString());

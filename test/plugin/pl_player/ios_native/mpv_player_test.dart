@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:PiliPlus/models/common/audio_normalization.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/backend_feature_bounds.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
@@ -9,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+
+class _Gain with AudioNormalizationMixin {}
 
 void main() {
   final messenger =
@@ -120,6 +123,31 @@ void main() {
         await audio.dispose();
       }
       expect(player.disposed, isFalse);
+    },
+  );
+
+  test(
+    'limiter is acknowledged once per player and removed before returning to 100%',
+    () async {
+      final gain = _Gain();
+      final next = await create();
+      try {
+        await gain.setVolumeCapped(player, 1.5);
+        await gain.setVolumeCapped(player, 1.5);
+        await gain.setVolumeCapped(next, 1.5);
+        expect(player.getProperty('af'), startsWith('alimiter=level_in='));
+        expect(next.getProperty('af'), player.getProperty('af'));
+        expect(next.state.volume, 100);
+        await gain.setVolumeCapped(next, 1);
+        expect(next.getProperty('af'), isEmpty);
+        expect(player.getProperty('af'), contains('level=0'));
+        final filters = commands.where(
+          (command) => command['args']['key'] == 'af',
+        );
+        expect(filters, hasLength(3));
+      } finally {
+        await next.dispose();
+      }
     },
   );
 
