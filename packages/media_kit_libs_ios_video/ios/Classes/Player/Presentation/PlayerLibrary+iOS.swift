@@ -16,6 +16,15 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
   private let active: Int
   private var revision = 0
   private var loading = false
+  private var downloads: PlayerDownloadBar?
+  private var rank: Bool { options.string("kind") == "rank" }
+  private var notes: Bool { options.string("kind") == "notes" }
+  private let write = UIButton(type: .system)
+  private let empty = UIButton(type: .system)
+  private var pending = Set<Int>()
+  private var tabVersions = [Int: Int]()
+  private var fetchingNext = Set<Int>()
+  private var attempted = Set<Int>()
   private var autoNext = true
   private var reversed = Set<Int>()
   private var offsets = [Int: CGFloat]()
@@ -83,23 +92,64 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
         table.refreshControl = refresh
       }
     }
+    if notes || rank {
+      toolbar.isHidden = rank
+      table.register(PlayerAuthorCell.self, forCellReuseIdentifier: "author")
+      let refresh = UIRefreshControl()
+      refresh.addTarget(self, action: #selector(reloadSection), for: .valueChanged)
+      table.refreshControl = refresh
+      empty.addTarget(self, action: #selector(reloadSection), for: .touchUpInside)
+      empty.tintColor = foreground.withAlphaComponent(0.62)
+      empty.titleLabel?.font = .systemFont(ofSize: 14)
+      table.backgroundView = empty
+      if rank {
+        load.frame = CGRect(x: 0,y: 0,width: 200,height: 46)
+        load.tintColor = accent
+        load.addTarget(self, action: #selector(nextPage), for: .touchUpInside)
+      } else if tools.count > 1 {
+        write.setTitle(tools[1].string("label"), for: .normal)
+        write.tag = 5
+        write.tintColor = accent
+        write.backgroundColor = accent.withAlphaComponent(0.13)
+        write.layer.cornerRadius = 6
+        write.addTarget(self, action: #selector(control(_:)), for: .touchUpInside)
+        box.addSubview(write)
+      }
+    }
+    if let values = options["downloads"] as? PlayerMap {
+      toolbar.isHidden = true
+      strip.isHidden = true
+      downloads = PlayerDownloadBar(box: box, values: values, tools: tools,
+        foreground: foreground, accent: accent, update: update, tool: { [weak self] index in
+          self?.finish?(["revision":0,"phase":"tool","index":index])
+        })
+    }
     select(active, initial: true)
   }
 
   func layout(in box: CGRect, title: UILabel) {
+    if let downloads {
+      title.isHidden = true
+      downloads.layout(box, table: table)
+      return
+    }
     let w = box.width
     let width = min(max(36,title.intrinsicContentSize.width),max(36,w * 0.32))
     title.frame.size.width = width
     toolbar.frame = CGRect(x: width + 18, y: 0, width: max(1,w - width - 64), height: 45)
     let h: CGFloat = tabs.count > 1 ? 42 : 0
     strip.frame = CGRect(x: 0,y: 45,width: w,height: h)
-    table.frame = CGRect(x: 0,y: 45 + h,width: w,height: max(1,box.height - h - 45))
+    let footer: CGFloat = write.superview == nil ? 0 : 48
+    write.frame = CGRect(x: 12,y: box.height - 42,width: max(1,w - 24),height: 36)
+    table.frame = CGRect(x: 0,y: 45 + h,width: w,height: max(1,box.height - h - 45 - footer))
   }
 
   func start() {
     if tabButtons.indices.contains(page) {
       strip.scrollRectToVisible(tabButtons[page].frame, animated: false)
     }
+    if rank { fetchSection(next: false) }
+    if notes { renderStatus() }
     jump(to: currentRow(), animated: false)
   }
 
@@ -111,13 +161,13 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
       let glyph: PlayerMap
       let label: String
       if i < 4 {
-        button.isHidden = i == 3 && !options.flag("sortable")
+        button.isHidden = notes || rank || (i == 3 && !options.flag("sortable"))
         glyph = icons[names[i]] as? PlayerMap ?? [:]
         label = labels[i]
       } else {
         glyph = tools[i-4]
         label = glyph.string("label")
-        button.isHidden = glyph.flag("activeOnly") && page != active
+        button.isHidden = (notes && i != 4) || (glyph.flag("activeOnly") && page != active)
       }
       guard !button.isHidden else { continue }
       let text = UILabel()
@@ -174,6 +224,11 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
     }
     renderControls()
     if initial { return }
+    if rank {
+      table.refreshControl?.endRefreshing()
+      if !attempted.contains(page) { fetchSection(next: false) }
+      renderStatus()
+    }
     if tabButtons.indices.contains(page) { strip.scrollRectToVisible(tabButtons[page].frame, animated: true) }
     table.reloadData()
     table.layoutIfNeeded()
@@ -181,7 +236,38 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
   }
 
   @objc private func previousPage() { request("previous") }
-  @objc private func nextPage() { request("next") }
+  @objc private func nextPage() {
+    if rank { fetchSection(next: true) } else { request("next") }
+  }
+
+  @objc private func reloadSection() {
+    if rank {
+      fetchSection(next: false)
+    } else if notes {
+      table.refreshControl?.endRefreshing()
+      finish?(["revision":revision, "phase":"tool", "index":0])
+    }
+  }
+
+  private func renderStatus() {
+    empty.isHidden = !items.isEmpty
+    let busy = pending.contains(page)
+    empty.setTitle(busy ? "加载中" : "暂无数据，点击刷新", for: .normal)
+    empty.isEnabled = !busy
+    if rank {
+      load.setTitle(busy ? "加载中" : "加载更多", for: .normal)
+      table.tableFooterView = tabs[page].flag("more") ? load : nil
+    }
+  }
+
+  private func fetchSection(next: Bool) {
+    guard rank, options.flag("lazy"), tabs.indices.contains(page),
+          !next || tabs[page].flag("more"), pending.insert(page).inserted else { return }
+    if next { fetchingNext.insert(page) }
+    attempted.insert(page)
+    renderStatus()
+    update(["library":"section","index":page,"sectionVersion":tabVersions[page] ?? 0,"next":next])
+  }
   private func request(_ action: String) {
     guard options.flag("load"), !loading else { return }
     loading = true
@@ -190,6 +276,33 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
   }
 
   func refresh(_ data: PlayerMap) {
+    if rank {
+      guard data["request"] as? Int == options["request"] as? Int,
+            let index = data["section"] as? Int, tabs.indices.contains(index),
+            let version = data["sectionVersion"] as? Int,
+            let tab = data["tab"] as? PlayerMap, pending.remove(index) != nil else { return }
+      let append = fetchingNext.remove(index) != nil
+      tabVersions[index] = version
+      tabs[index] = tab
+      if !append && !data.flag("failed") { offsets[index] = 0 }
+      guard index == page else { return }
+      table.refreshControl?.endRefreshing()
+      items = tab["items"] as? [PlayerMap] ?? []
+      table.reloadData()
+      if !append && !data.flag("failed") { table.contentOffset = .zero }
+      renderStatus()
+      return
+    }
+    if let downloads {
+      guard data["request"] as? Int == options["request"] as? Int else { return }
+      if let config = data["downloads"] as? PlayerMap { downloads.configure(config) }
+      if let index = data["index"] as? Int, items.indices.contains(index),
+         let entry = data["entry"] as? PlayerMap {
+        items[index] = entry
+        table.reloadRows(at: [IndexPath(row:index,section:0)], with:.none)
+      }
+      return
+    }
     guard loading, data["request"] as? Int == options["request"] as? Int,
           let version = data["revision"] as? Int, version == revision || version == revision + 1 else { return }
     loading = false
@@ -213,32 +326,52 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
   }
 
   func scrollViewDidScroll(_ view: UIScrollView) {
-    if options.flag("load"), autoNext, view.isDragging || view.isDecelerating,
+    if (options.flag("load") || rank), autoNext, view.isDragging || view.isDecelerating,
        view.contentOffset.y > 0, view.bounds.maxY > view.contentSize.height - 90 { nextPage() }
   }
 
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
   func tableView(_ tableView: UITableView, heightForRowAt path: IndexPath) -> CGFloat {
+    if rank { return 60 }
     let item = items[originalIndex(path.row)]
+    if notes { return PlayerAuthorCell.height(item, width: tableView.bounds.width) }
     return (item["parts"] as? [PlayerMap])?.isEmpty == false ? 165 : 110
   }
   func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
-    let cell = tableView.dequeueReusableCell(withIdentifier: "media", for: path) as! PlayerLibraryCell
     let index = originalIndex(path.row)
     let row = items[index]
+    if rank || notes {
+      let author = tableView.dequeueReusableCell(withIdentifier: "author", for: path) as! PlayerAuthorCell
+      author.show(row, rank: rank, index: index, foreground: foreground, accent: accent)
+      let tab = page, version = revision
+      author.showAuthor = { [weak self] in
+        guard let self, self.page == tab, self.revision == version, row.flag("hold") else { return }
+        self.finish?(["revision":version,"tab":tab,"index":index,"phase":"hold"])
+      }
+      return author
+    }
+    let cell = tableView.dequeueReusableCell(withIdentifier: "media", for: path) as! PlayerLibraryCell
     cell.show(row, accent: accent, foreground: foreground)
     let tab = page, version = revision
     cell.choose = { [weak self] phase, part in
       guard let self, self.page == tab, self.revision == version,
             phase == "part" || row.flag(phase) else { return }
-      self.finish?(["revision":version,"tab":tab,"index":index,"part":part,"phase":phase])
+      if self.downloads != nil && phase == "part" {
+        self.update(["library":"download","index":index,"part":part,"action":phase])
+      } else {
+        self.finish?(["revision":version,"tab":tab,"index":index,"part":part,"phase":phase])
+      }
     }
     return cell
   }
   func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
     let index = originalIndex(path.row)
     if items[index].flag("enabled") {
-      finish?(["revision":revision,"tab":page,"index":index,"phase":"open"])
+      if downloads != nil { update(["library":"download","index":index,"action":"open"]) }
+      else {
+        finish?(["revision":revision,"tab":page,"index":index,"phase":"open",
+                 "sectionVersion":tabVersions[page] ?? 0])
+      }
     }
   }
 }

@@ -177,6 +177,8 @@ mixin TimeBatteryMixin<T extends StatefulWidget> on State<T> {
   }
 }
 
+typedef DanmakuReportPresenter = Future<void> Function(OnReport send, int? mid);
+
 class HeaderControl extends StatefulWidget {
   const HeaderControl({
     required this.isPortrait,
@@ -248,30 +250,35 @@ class HeaderControl extends StatefulWidget {
     BuildContext context, {
     required VideoDanmaku extra,
     required PlPlayerController ctr,
+    DanmakuReportPresenter? present,
   }) {
     if (Accounts.main.isLogin) {
+      final cid = ctr.cid!;
+      Future<LoadingState> send(int reasonType, String? reasonDesc, bool banUid) {
+        if (banUid) {
+          final filter = ctr.filters;
+          if (filter.dmUid.add(extra.mid)) {
+            filter.count++;
+            GStorage.localCache.put(LocalCacheKey.danmakuFilterRules, filter);
+          }
+          DanmakuFilterHttp.danmakuFilterAdd(filter: extra.mid, type: 2);
+        }
+        return DanmakuHttp.danmakuReport(
+          reason: reasonType,
+          cid: cid,
+          id: extra.id,
+          content: reasonDesc,
+        );
+      }
+
+      if (present != null) return present(send, int.tryParse(extra.mid));
       return autoWrapReportDialog(
         context,
         mid: () => int.parse(extra.mid),
         ReportOptions.danmakuReport,
         withContent: ReportOptions.danmakuReportCheck,
         contentRequired: ReportOptions.danmakuReportCheck,
-        (reasonType, reasonDesc, banUid) {
-          if (banUid) {
-            final filter = ctr.filters;
-            if (filter.dmUid.add(extra.mid)) {
-              filter.count++;
-              GStorage.localCache.put(LocalCacheKey.danmakuFilterRules, filter);
-            }
-            DanmakuFilterHttp.danmakuFilterAdd(filter: extra.mid, type: 2);
-          }
-          return DanmakuHttp.danmakuReport(
-            reason: reasonType,
-            cid: ctr.cid!,
-            id: extra.id,
-            content: reasonDesc,
-          );
-        },
+        send,
       );
     } else {
       return SmartDialog.showToast('请先登录');
@@ -283,40 +290,30 @@ class HeaderControl extends StatefulWidget {
     required int roomId,
     required String msg,
     required LiveDanmaku extra,
+    DanmakuReportPresenter? present,
   }) {
     if (Accounts.main.isLogin) {
+      Future<LoadingState> send(int reasonType, String? reasonDesc, bool banUid) {
+        return LiveHttp.liveDmReport(
+          roomId: roomId,
+          mid: extra.mid,
+          msg: msg,
+          reason: ReportOptions.liveDanmakuReport['']![reasonType]!,
+          reasonId: reasonType,
+          dmType: extra.dmType,
+          idStr: extra.id,
+          ts: extra.ts,
+          sign: extra.ct,
+        );
+      }
+
+      if (present != null) return present(send, null);
       return autoWrapReportDialog(
         context,
         ReportOptions.liveDanmakuReport,
         withContent: ReportOptions.liveDanmakuReportCheck,
         contentRequired: ReportOptions.liveDanmakuReportCheck,
-        (reasonType, reasonDesc, banUid) {
-          // if (banUid) {
-          //   final filter = ctr.filters;
-          //   if (filter.dmUid.add(extra.mid)) {
-          //     filter.count++;
-          //     GStorage.localCache.put(
-          //       LocalCacheKey.danmakuFilterRules,
-          //       filter,
-          //     );
-          //   }
-          //   DanmakuFilterHttp.danmakuFilterAdd(
-          //     filter: extra.mid,
-          //     type: 2,
-          //   );
-          // }
-          return LiveHttp.liveDmReport(
-            roomId: roomId,
-            mid: extra.mid,
-            msg: msg,
-            reason: ReportOptions.liveDanmakuReport['']![reasonType]!,
-            reasonId: reasonType,
-            dmType: extra.dmType,
-            idStr: extra.id,
-            ts: extra.ts,
-            sign: extra.ct,
-          );
-        },
+        send,
       );
     } else {
       return SmartDialog.showToast('请先登录');

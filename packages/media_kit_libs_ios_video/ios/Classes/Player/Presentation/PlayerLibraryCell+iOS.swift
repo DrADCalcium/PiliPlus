@@ -79,7 +79,11 @@ final class PlayerLibraryCell: UITableViewCell, UICollectionViewDataSource, UICo
     badge.backgroundColor = accent
     duration.text = row.string("duration")
     duration.isHidden = row.string("duration").isEmpty
-    removal.isHidden = !row.flag("remove")
+    let cached = row.flag("downloaded")
+    removal.isHidden = !row.flag("remove") && !cached
+    removal.isUserInteractionEnabled = !cached
+    removal.setImage(UIImage(systemName: cached ? "checkmark.circle.fill" : "trash"),for:.normal)
+    removal.accessibilityLabel = cached ? "已缓存" : "移出列表"
     removal.tintColor = note.textColor
     parts = row["parts"] as? [PlayerMap] ?? []
     if !parts.isEmpty && rail == nil {
@@ -142,13 +146,13 @@ final class PlayerLibraryCell: UITableViewCell, UICollectionViewDataSource, UICo
       cell.contentView.layer.cornerRadius = 6
     }
     let color = item.flag("current") ? accent : foreground
-    text.text = item.string("title")
+    text.text = (item.flag("downloaded") ? "✓ " : "") + item.string("title")
     text.textColor = color
     cell.contentView.backgroundColor = color.withAlphaComponent(0.08)
     return cell
   }
   func collectionView(_ view: UICollectionView, didSelectItemAt path: IndexPath) {
-    choose?("part", path.item)
+    if !parts[path.item].flag("downloaded") { choose?("part", path.item) }
   }
 }
 #endif

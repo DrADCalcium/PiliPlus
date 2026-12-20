@@ -6513,7 +6513,11 @@ class VideoDetailController extends GetxController
     );
   }
 
-  Future<void> onDownload(BuildContext context) async {
+  Future<void> onDownload(
+    BuildContext context, {
+    Future<void> Function(VideoDownloads)? present,
+  }) async {
+    final source = cid.value;
     VideoDetailData? videoDetail;
     List<ugc.BaseEpisodeItem>? episodes;
     PgcInfoModel? pgcItem;
@@ -6558,6 +6562,16 @@ class VideoDetailController extends GetxController
       final targetCid = isUgc ? ugcIntroCtr.seasonCid ?? cid.value : cid.value;
       final index = episodes.indexWhere((e) => e.cid == targetCid);
 
+      if (source != cid.value || isClosed) return;
+      final selection = VideoDownloads(
+        service: downloadService,
+        index: index,
+        videoDetail: videoDetail,
+        pgcItem: pgcItem,
+        episodes: episodes,
+        cidSet: cidSet,
+      );
+      if (present != null) return present(selection);
       showModalBottomSheet(
         context: context,
         useSafeArea: true,
@@ -6578,15 +6592,9 @@ class VideoDetailController extends GetxController
             maxChildSize: maxChildSize,
             initialChildSize: maxChildSize,
             builder: (context, scrollController) => DownloadPanel(
-              index: index,
-              videoDetail: videoDetail,
-              pgcItem: pgcItem,
-              episodes: episodes!,
+              selection: selection,
               scrollController: scrollController,
-              videoDetailController: this,
-              heroTag: heroTag,
               ugcIntroController: isUgc ? ugcIntroCtr : null,
-              cidSet: cidSet,
             ),
           );
         },

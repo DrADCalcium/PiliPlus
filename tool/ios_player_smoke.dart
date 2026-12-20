@@ -389,6 +389,71 @@ Future<void> testHUD(void Function(String) record) async {
     throw StateError('Stale library selection after dismissal');
   }
   record('Swift tabbed episode library and part rail OK');
+  final downloads = {
+    'quality': ['1080P', '4K'],
+    'qualityIndex': 1,
+    'audio': ['高'],
+    'audioIndex': 0,
+    'captions': true,
+    'captionIcon': play,
+    'network': play,
+  };
+  final cache = overlay.invokeMapMethod('panel', {
+    'request': 11, 'title': '离线缓存', 'library': true, 'downloads': downloads,
+    'tabs': [
+      {
+        'items': [{'title': '测试缓存', 'current': true, 'enabled': true}],
+      },
+    ],
+    'tools': [{'label':'缓存全部'}, {'label':'查看缓存'}],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 120));
+  await overlay.invokeMethod('libraryUpdate', {
+    'request':11, 'index':0, 'entry':{'title':'测试缓存','downloaded':true},
+  });
+  await overlay.invokeMethod('libraryUpdate', {
+    'request':11, 'downloads':{...downloads,'wifi':true,'qualityIndex':0},
+  });
+  await overlay.invokeMethod('closePanel');
+  if ((await cache)?['index'] != -1) throw StateError('Cache cancellation');
+  record('Swift cache panel, quality and queued row updates OK');
+  const author = {
+    'title': '作者', 'note': '段落一\n带有中文和 emoji 的笔记 👩‍💻', 'badge': 'Lv6',
+    'duration': '12:34', 'enabled': true, 'hold': true,
+  };
+  final notes = overlay.invokeMapMethod('panel', {
+    'request': 12, 'title': '笔记', 'library': true, 'kind': 'notes',
+    'tools': [{'label': '刷新'}, {'label': '开始记笔记'}],
+    'tabs': [{'items': [author]}],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 120));
+  await overlay.invokeMethod('closePanel');
+  if ((await notes)?['index'] != -1) throw StateError('Notes cancellation');
+  final firstTab = Completer<Map>();
+  overlay.setMethodCallHandler((call) async {
+    if (call.method == 'panelChange' && !firstTab.isCompleted) {
+      firstTab.complete(call.arguments as Map);
+    }
+    return null;
+  });
+  final rank = overlay.invokeMapMethod('panel', {
+    'request': 13, 'title': '贡献榜', 'library': true, 'kind': 'rank', 'lazy': true,
+    'tabs': [{'title': '在线', 'items': []}, {'title': '日榜', 'items': []}],
+  });
+  final request = await firstTab.future.timeout(const Duration(seconds: 5));
+  if (request['library'] != 'section' || request['request'] != 13 ||
+      request['index'] != 0 || request['sectionVersion'] != 0) {
+    throw StateError('Invalid rank request');
+  }
+  await overlay.invokeMethod('libraryUpdate', {
+    'request': 13, 'section': 0, 'sectionVersion': 1,
+    'tab': {'title': '在线', 'items': [author]},
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 120));
+  await overlay.invokeMethod('closePanel');
+  if ((await rank)?['index'] != -1) throw StateError('Rank cancellation');
+  overlay.setMethodCallHandler(null);
+  record('Swift notes and live contribution rank response OK');
   await overlay.invokeMethod('controls', {...menu, 'visible': false});
   if ((await overlay.invokeMapMethod('diagnostics'))?['thin'] != true) {
     throw StateError('Missing thin bar');

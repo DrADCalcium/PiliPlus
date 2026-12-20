@@ -159,6 +159,72 @@ void main() {
     },
   );
 
+  test(
+    'Rank sections coalesce requests and never select a stale author',
+    () async {
+      final library = IosLibrary(view);
+      final selected = <String>[];
+      final pending = <Completer<IosLibraryTab?>>[];
+      IosLibraryTab group(String name) => IosLibraryTab(name, [
+        IosLibraryEntry(name, open: () => selected.add(name)),
+      ], more: true);
+      for (final version in [1, 2]) {
+        pending.clear();
+        final browse = library.show(
+          title: '贡献榜',
+          kind: IosLibraryKind.rank,
+          tabs: const [IosLibraryTab('在线', []), IosLibraryTab('日榜', [])],
+          accent: Colors.pink,
+          foreground: Colors.black,
+          background: Colors.white,
+          fetch: (index, next) {
+            final reply = Completer<IosLibraryTab?>();
+            pending.add(reply);
+            return reply.future;
+          },
+        );
+        final serial = calls.last.arguments['request'];
+        Future<void> load(int index, [int v = 0]) => library.change({
+          'library': 'section',
+          'index': index,
+          'request': serial,
+          'sectionVersion': v,
+        });
+        final first = load(0);
+        await load(0);
+        await load(3);
+        final second = load(1);
+        expect(pending, hasLength(2));
+        pending.last.complete(group('day'));
+        await second;
+        expect(calls.last.arguments['section'], 1);
+        pending.first.complete(group('online'));
+        await first;
+        expect(calls.last.arguments['section'], 0);
+        await load(1);
+        expect(pending, hasLength(2));
+        final refresh = load(1, 1);
+        pending.last.complete(group('updated'));
+        await refresh;
+        final late = load(0, 1);
+        replies.last.complete({
+          'index': 0,
+          'phase': 'open',
+          'tab': 1,
+          'revision': 0,
+          'sectionVersion': version,
+        });
+        await browse;
+        final count = calls.length;
+        pending.last.complete(group('late'));
+        await late;
+        expect(calls, hasLength(count));
+      }
+      expect(selected, ['updated']);
+      library.dispose();
+    },
+  );
+
   test('Inline action is exclusive and validates the button index', () async {
     final events = <String>[];
     for (final i in [1, 2, -1, 0]) {
@@ -180,6 +246,59 @@ void main() {
       expect(await sheet, i == 0);
     }
     expect(events, ['seek']);
+  });
+
+  test('Downloads remain scoped to the open sheet and queued part', () async {
+    final library = IosLibrary(view);
+    var clicks = 0;
+    var quality = 1;
+    final configuration = IosDownloadOptions(
+      describe: () => {'quality': quality},
+      configure: (key, i) {
+        if (key == 'quality') quality = i;
+      },
+    );
+    final sheet = library.show(
+      title: '缓存',
+      tabs: [
+        IosLibraryTab('', [
+          IosLibraryEntry(
+            '合集',
+            open: null,
+            parts: [
+              IosLibraryEntry(
+                'P1',
+                downloaded: () => clicks > 0,
+                open: () => clicks++,
+              ),
+            ],
+          ),
+        ]),
+      ],
+      accent: Colors.pink,
+      background: Colors.white,
+      foreground: Colors.black,
+      downloads: configuration,
+    );
+    final data = {
+      'library': 'download',
+      'request': calls.last.arguments['request'],
+      'index': 0,
+    };
+    await library.change({...data, 'action': 'quality', 'index': 3});
+    expect(quality, 3);
+    await library.change({...data, 'action': 'part', 'part': 1});
+    expect(clicks, 0);
+    final action = {...data, 'action': 'part', 'part': 0};
+    await library.change(action);
+    await library.change(action);
+    expect(clicks, 1);
+    expect(calls.last.arguments['entry']['parts'].first['downloaded'], true);
+    replies.last.complete({'index': -1});
+    await sheet;
+    await library.change({...data, 'action': 'quality', 'index': 0});
+    expect(quality, 3);
+    library.dispose();
   });
 
   test('bottom bar order uses all 14 actions at the 500 point breakpoint', () {

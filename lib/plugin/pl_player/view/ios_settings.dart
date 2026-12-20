@@ -93,13 +93,13 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
           row(
             '查看笔记',
             Icons.note_alt_outlined,
-            () => detail.showNoteList(context),
+            _iosNotes,
           ),
         if (!file)
           row(
             '离线缓存',
             MdiIcons.folderDownloadOutline,
-            () => detail.onDownload(context),
+            _iosDownload,
           ),
         if (detail.cover.value.isNotEmpty)
           row(

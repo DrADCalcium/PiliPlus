@@ -9,8 +9,15 @@ extension _IosEpisodes on _PLVideoPlayerState {
     List<IosMenuItem> tools = const [],
     Future<List<IosLibraryEntry>> Function(bool previous)? load,
     bool previous = false,
+    IosDownloadOptions? downloads,
+    IosLibraryKind kind = IosLibraryKind.video,
+    Future<IosLibraryTab?> Function(int, bool)? fetch,
   }) async {
-    if (!_activeHud || tabs.every((tab) => tab.entries.isEmpty)) return;
+    if (!_activeHud ||
+        kind == IosLibraryKind.video &&
+            tabs.every((tab) => tab.entries.isEmpty)) {
+      return;
+    }
     final player = plPlayerController..cancelHideTask();
     await _nativeLibrary!.show(
       title: title,
@@ -23,6 +30,9 @@ extension _IosEpisodes on _PLVideoPlayerState {
       background: colorScheme.surface,
       load: load,
       previous: previous,
+      downloads: downloads,
+      kind: kind,
+      fetch: fetch,
     );
     if (_activeHud &&
         !_nativeLibrary!.shown &&

@@ -224,12 +224,18 @@ extension _IosPlayerActions on _PLVideoPlayerState {
         if (extra is LiveDanmaku) {
           HeaderControl.reportLiveDanmaku(
             context,
+            present: _iosReport,
             roomId: _liveBar.liveRoomCtr.roomId,
             msg: item.text,
             extra: extra,
           );
         } else if (extra is VideoDanmaku && !item.selfSend) {
-          HeaderControl.reportDanmaku(context, extra: extra, ctr: p);
+          HeaderControl.reportDanmaku(
+            context,
+            extra: extra,
+            ctr: p,
+            present: _iosReport,
+          );
         }
     }
   }
@@ -324,7 +330,7 @@ extension _IosPlayerActions on _PLVideoPlayerState {
           videoDetailController.showShootDanmakuSheet();
         }
       case 'audience' when p.isLive:
-        _liveHeader.onShowRank?.call();
+        _iosRank();
       case 'refresh' when p.isLive:
         _liveBar.onRefresh();
       case 'block' when p.isLive:
@@ -420,7 +426,7 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       case 'favorite':
         _iosFavorite(hold);
       case 'cache':
-        videoDetailController.onDownload(context);
+        _iosDownload();
       case 'share':
         _iosShare();
     }

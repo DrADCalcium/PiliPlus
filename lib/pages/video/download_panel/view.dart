@@ -14,7 +14,6 @@ import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/models_new/video/video_detail/page.dart';
 import 'package:PiliPlus/pages/download/download/view.dart';
-import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/page.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
@@ -33,42 +32,129 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
-class DownloadPanel extends StatefulWidget {
-  const DownloadPanel({
-    super.key,
+/// The native and Flutter pickers share queue identity, quality choices,
+/// season numbers and part expansion. Only the download service starts work.
+class VideoDownloads {
+  VideoDownloads({
+    required this.service,
     required this.index,
-    this.pgcItem,
-    this.videoDetail,
     required this.episodes,
-    required this.scrollController,
-    required this.videoDetailController,
-    required this.heroTag,
-    this.ugcIntroController,
     required this.cidSet,
-  });
+    this.videoDetail,
+    this.pgcItem,
+    VideoQuality? initialVideo,
+    AudioQuality? initialAudio,
+  }) : quality = initialVideo ?? VideoQuality.fromCode(Pref.defaultVideoQa),
+       audioQuality =
+           initialAudio ?? AudioQuality.fromCode(Pref.defaultAudioQa);
 
+  final DownloadService service;
   final int index;
   final PgcInfoModel? pgcItem;
   final VideoDetailData? videoDetail;
   final List<ugc.BaseEpisodeItem> episodes;
-  final ScrollController scrollController;
-  final VideoDetailController videoDetailController;
-  final String heroTag;
-  final UgcIntroController? ugcIntroController;
   final Set<int> cidSet;
+  VideoQuality quality;
+  AudioQuality audioQuality;
+
+  void enqueueAll() {
+    for (final (i, episode) in episodes.indexed) {
+      enqueue(indexInSeason: i, episode: episode, isDownloadAll: true);
+    }
+  }
+
+  bool enqueue({
+    required int indexInSeason,
+    required ugc.BaseEpisodeItem episode,
+    bool isFromList = false,
+    bool isDownloadAll = false,
+    ugc.EpisodeItem? parent,
+  }) {
+    if (episode is ugc.EpisodeItem) {
+      final pages = episode.pages;
+      if (pages == null || pages.isEmpty) return false;
+      if (pages.length > 1) {
+        if (isFromList && kDebugMode) {
+          SmartDialog.showToast('hasParts');
+        }
+        if (isDownloadAll) {
+          for (int i = 0; i < pages.length; i++) {
+            enqueue(
+              indexInSeason: indexInSeason,
+              episode: pages[i],
+              parent: episode,
+            );
+          }
+          return true;
+        }
+        return false;
+      }
+    }
+
+    final cid = episode.cid;
+    if (cid == null || cidSet.contains(cid)) return false;
+    try {
+      switch (episode) {
+        case Part part:
+          service.downloadVideo(
+            page: part,
+            videoDetail: parent == null ? videoDetail : null,
+            videoArc: parent,
+            videoQuality: quality,
+            audioQuality: audioQuality,
+            seasonInfo: videoDetail?.seasonInfo(indexInSeason),
+          );
+          break;
+        case ugc.EpisodeItem episode:
+          service.downloadVideo(
+            page: episode.pages!.first,
+            videoDetail: null,
+            videoArc: episode,
+            videoQuality: quality,
+            audioQuality: audioQuality,
+            seasonInfo: videoDetail?.seasonInfo(indexInSeason),
+          );
+          break;
+        case pgc.EpisodeItem episode:
+          service.downloadBangumi(
+            index: indexInSeason,
+            pgcItem: pgcItem!,
+            episode: episode,
+            quality: quality,
+            audioQuality: audioQuality,
+          );
+          break;
+      }
+      cidSet.add(cid);
+      return true;
+    } catch (e, s) {
+      Utils.reportError(e, s);
+      SmartDialog.showToast(e.toString());
+    }
+    return false;
+  }
+}
+
+class DownloadPanel extends StatefulWidget {
+  const DownloadPanel({
+    super.key,
+    required this.selection,
+    required this.scrollController,
+    this.ugcIntroController,
+  });
+
+  final VideoDownloads selection;
+  final ScrollController scrollController;
+  final UgcIntroController? ugcIntroController;
 
   @override
   State<DownloadPanel> createState() => _DownloadPanelState();
 }
 
 class _DownloadPanelState extends State<DownloadPanel> {
-  final DownloadService _downloadService = Get.find<DownloadService>();
   final ListController _listController = ListController();
-
-  late final cidSet = widget.cidSet;
-  VideoQuality _quality = VideoQuality.fromCode(Pref.defaultVideoQa);
-  AudioQuality _audioQuality = AudioQuality.fromCode(Pref.defaultAudioQa);
-
+  late final selection = widget.selection;
+  Set<int> get cidSet => selection.cidSet;
   late ColorScheme colorScheme;
 
   @override
@@ -80,10 +166,10 @@ class _DownloadPanelState extends State<DownloadPanel> {
   @override
   void initState() {
     super.initState();
-    if (widget.index != -1) {
+    if (selection.index != -1) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _listController.jumpToItem(
-          index: widget.index,
+          index: selection.index,
           scrollController: widget.scrollController,
           alignment: 0,
         );
@@ -124,9 +210,9 @@ class _DownloadPanelState extends State<DownloadPanel> {
                 Text('画质', style: textStyle),
                 Builder(
                   builder: (context) => PopupMenuButton<VideoQuality>(
-                    initialValue: _quality,
+                    initialValue: selection.quality,
                     onSelected: (value) {
-                      _quality = value;
+                      selection.quality = value;
                       (context as Element).markNeedsBuild();
                     },
                     itemBuilder: (context) => VideoQuality.values
@@ -137,15 +223,15 @@ class _DownloadPanelState extends State<DownloadPanel> {
                           ),
                         )
                         .toList(),
-                    child: _buildPopupMenuChild(_quality.desc),
+                    child: _buildPopupMenuChild(selection.quality.desc),
                   ),
                 ),
                 Text('音质', style: textStyle),
                 Builder(
                   builder: (context) => PopupMenuButton<AudioQuality>(
-                    initialValue: _audioQuality,
+                    initialValue: selection.audioQuality,
                     onSelected: (value) {
-                      _audioQuality = value;
+                      selection.audioQuality = value;
                       (context as Element).markNeedsBuild();
                     },
                     itemBuilder: (context) => AudioQuality.values
@@ -156,7 +242,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
                           ),
                         )
                         .toList(),
-                    child: _buildPopupMenuChild(_audioQuality.desc),
+                    child: _buildPopupMenuChild(selection.audioQuality.desc),
                   ),
                 ),
               ],
@@ -168,14 +254,14 @@ class _DownloadPanelState extends State<DownloadPanel> {
               iconSize: 20,
               tooltip: '缓存字幕/分段',
               onPressed: () {
-                _downloadService.toggleCachePlayInfo();
+                selection.service.toggleCachePlayInfo();
                 (context as Element).markNeedsBuild();
               },
               icon: Icon(
-                _downloadService.cachePlayInfo
+                selection.service.cachePlayInfo
                     ? Icons.subtitles_outlined
                     : Icons.subtitles_off_outlined,
-                color: _downloadService.cachePlayInfo
+                color: selection.service.cachePlayInfo
                     ? colorScheme.onSurfaceVariant
                     : colorScheme.outline,
               ),
@@ -236,7 +322,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
   }
 
   Widget _buildBody() {
-    final episodes = widget.episodes;
+    final episodes = selection.episodes;
     return Expanded(
       child: Material(
         type: MaterialType.transparency,
@@ -256,7 +342,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
                     index: index,
                     hasParts: hasParts,
                     episode: episode,
-                    isCurrentIndex: index == widget.index,
+                    isCurrentIndex: index == selection.index,
                   );
                   if (hasParts) {
                     return Column(
@@ -275,7 +361,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
                             ugcIntroController: widget.ugcIntroController!,
                             bvid: episode.bvid ?? IdUtils.av2bv(episode.aid!),
                             cidSet: cidSet,
-                            onDownload: (part) => _onDownload(
+                            onDownload: (part) => selection.enqueue(
                               indexInSeason: index,
                               episode: part,
                               parent: episode,
@@ -296,88 +382,6 @@ class _DownloadPanelState extends State<DownloadPanel> {
   }
 
   @pragma('vm:notify-debugger-on-exception')
-  bool _onDownload({
-    required int indexInSeason,
-    required ugc.BaseEpisodeItem episode,
-    bool isFromList = false,
-    bool isDownloadAll = false,
-    ugc.EpisodeItem? parent,
-  }) {
-    final cid = episode.cid;
-    // on download
-    if (cid == null) {
-      SmartDialog.showToast('null cid');
-      return false;
-    }
-
-    if (cidSet.contains(cid)) {
-      if (kDebugMode) {
-        SmartDialog.showToast('downloaded');
-      }
-      return false;
-    }
-
-    if (episode is ugc.EpisodeItem) {
-      final pages = episode.pages!;
-      if (pages.length > 1) {
-        if (isFromList && kDebugMode) {
-          SmartDialog.showToast('hasParts');
-        }
-        if (isDownloadAll) {
-          for (int i = 0; i < pages.length; i++) {
-            _onDownload(
-              indexInSeason: indexInSeason,
-              episode: pages[i],
-              parent: episode,
-            );
-          }
-          return true;
-        }
-        return false;
-      }
-    }
-
-    try {
-      switch (episode) {
-        case Part part:
-          _downloadService.downloadVideo(
-            page: part,
-            videoDetail: parent == null ? widget.videoDetail : null,
-            videoArc: parent,
-            videoQuality: _quality,
-            audioQuality: _audioQuality,
-            seasonInfo: widget.videoDetail?.seasonInfo(indexInSeason),
-          );
-          break;
-        case ugc.EpisodeItem episode:
-          _downloadService.downloadVideo(
-            page: episode.pages!.first,
-            videoDetail: null,
-            videoArc: episode,
-            videoQuality: _quality,
-            audioQuality: _audioQuality,
-            seasonInfo: widget.videoDetail?.seasonInfo(indexInSeason),
-          );
-          break;
-        case pgc.EpisodeItem episode:
-          _downloadService.downloadBangumi(
-            index: indexInSeason,
-            pgcItem: widget.pgcItem!,
-            episode: episode,
-            quality: _quality,
-            audioQuality: _audioQuality,
-          );
-          break;
-      }
-      cidSet.add(cid);
-      return true;
-    } catch (e, s) {
-      Utils.reportError(e, s);
-      SmartDialog.showToast(e.toString());
-    }
-    return false;
-  }
-
   Widget _buildItem({
     required int index,
     required bool hasParts,
@@ -398,8 +402,8 @@ class _DownloadPanelState extends State<DownloadPanel> {
     switch (episode) {
       case Part part:
         cid = part.cid;
-        cover = part.firstFrame ?? widget.videoDetail?.pic;
-        title = part.part ?? widget.videoDetail!.title!;
+        cover = part.firstFrame ?? selection.videoDetail?.pic;
+        title = part.part ?? selection.videoDetail!.title!;
         duration = part.duration;
         pubdate = part.ctime;
         cacheWidth = part.dimension?.cacheWidth;
@@ -447,7 +451,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
               type: MaterialType.transparency,
               child: InkWell(
                 onTap: () {
-                  if (_onDownload(
+                  if (selection.enqueue(
                     indexInSeason: index,
                     episode: episode,
                     isFromList: true,
@@ -598,13 +602,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
                 context: context,
                 title: const Text('确定缓存全部？'),
                 onConfirm: () {
-                  for (int i = 0; i < widget.episodes.length; i++) {
-                    _onDownload(
-                      indexInSeason: i,
-                      episode: widget.episodes[i],
-                      isDownloadAll: true,
-                    );
-                  }
+                  selection.enqueueAll();
                   if (mounted) setState(() {});
                 },
               );

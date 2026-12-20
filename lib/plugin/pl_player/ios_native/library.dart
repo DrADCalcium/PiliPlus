@@ -34,15 +34,20 @@ class IosLibraryEntry {
     this.hold,
     this.remove,
     this.note,
+    this.nameColor,
+    this.positionColor,
     this.cover,
     this.duration,
     this.badge,
     this.current = false,
+    this.downloaded,
     this.parts = const [],
   });
   final String title;
   final String? note, cover, duration, badge;
+  final Color? nameColor, positionColor;
   final bool current;
+  final bool Function()? downloaded;
   final VoidCallback? open, hold, remove;
   final List<IosLibraryEntry> parts;
 
@@ -50,9 +55,12 @@ class IosLibraryEntry {
     'title': title,
     'enabled': open != null,
     'current': current,
+    if (downloaded != null) 'downloaded': downloaded!(),
     'duration': ?duration,
     'badge': ?badge,
     'note': ?note,
+    'nameColor': ?nameColor?.toARGB32(),
+    'positionColor': ?positionColor?.toARGB32(),
     'cover': ?iosLibraryCover(cover),
     if (hold != null) 'hold': true,
     if (remove != null) 'remove': true,
@@ -60,14 +68,24 @@ class IosLibraryEntry {
   };
 }
 
+enum IosLibraryKind { video, notes, rank }
+
 class IosLibraryTab {
-  const IosLibraryTab(this.title, this.entries);
+  const IosLibraryTab(this.title, this.entries, {this.more = false});
+  final bool more;
   final String title;
   final List<IosLibraryEntry> entries;
   PlayerFields describe() => {
     'title': title,
     'items': [for (final entry in entries) entry.describe()],
+    if (more) 'more': true,
   };
+}
+
+class IosDownloadOptions {
+  const IosDownloadOptions({required this.describe, required this.configure});
+  final PlayerFields Function() describe;
+  final void Function(String field, int value) configure;
 }
 
 /// Selection always addresses the original tab and item, even when display
@@ -83,11 +101,106 @@ class IosLibrary {
   List<IosLibraryTab>? _tabs;
   Future<List<IosLibraryEntry>> Function(bool previous)? _load;
   bool get shown => _tabs != null;
+  IosDownloadOptions? _downloads;
+  Future<IosLibraryTab?> Function(int, bool)? _fetch;
+  final _pendingTabs = <int>{};
+  final _tabVersions = <int, int>{};
+
+  Future<void> _fetchTab(int serial, int index, bool next) async {
+    final fetch = _fetch;
+    final source = _tabs;
+    if (fetch == null ||
+        source == null ||
+        index < 0 ||
+        index >= source.length ||
+        (next && !source[index].more) ||
+        !_pendingTabs.add(index)) {
+      return;
+    }
+    IosLibraryTab? group;
+    try {
+      group = await fetch(index, next);
+    } catch (_) {
+      // Keep the selected tab available for retry.
+    }
+    if (_disposed || serial != _serial || _tabs == null) return;
+    _pendingTabs.remove(index);
+    if (group != null) {
+      _tabs![index] = group;
+      _tabVersions[index] = (_tabVersions[index] ?? 0) + 1;
+    }
+    view.send('libraryUpdate', {
+      'request': serial,
+      'section': index,
+      'sectionVersion': _tabVersions[index] ?? 0,
+      'failed': group == null,
+      'tab': (group ?? source[index]).describe(),
+    });
+  }
+
+  void refreshDownloads(IosDownloadOptions options) {
+    if (!identical(options, _downloads) || !shown || _disposed) return;
+    view.send('libraryUpdate', {
+      'request': _serial,
+      'downloads': options.describe(),
+    });
+  }
+
+  void _changeDownload(
+    Map args,
+    List<IosLibraryEntry> rows,
+    IosDownloadOptions options,
+  ) {
+    final action = args['action'];
+    final index = args['index'];
+    if (index is! int || index < 0) return;
+    if (action == 'open' || action == 'part') {
+      if (index >= rows.length) return;
+      final row = rows[index];
+      final part = args['part'];
+      final target = action == 'open'
+          ? row
+          : part is int && part >= 0 && part < row.parts.length
+          ? row.parts[part]
+          : null;
+      if (target == null ||
+          target.open == null ||
+          target.downloaded?.call() == true) {
+        return;
+      }
+      target.open!();
+      view.send('libraryUpdate', {
+        'request': _serial,
+        'index': index,
+        'entry': row.describe(),
+      });
+    } else if (action is String &&
+        const ['quality', 'audio', 'captions'].contains(action)) {
+      options.configure(action, index);
+      refreshDownloads(options);
+    }
+  }
 
   Future<void> change(Map args) async {
     final tabs = _tabs;
     final load = _load;
     final direction = args['library'];
+    if (direction == 'section' && args['request'] == _serial && !_disposed) {
+      final index = args['index'];
+      if (index is int &&
+          args['sectionVersion'] == (_tabVersions[index] ?? 0)) {
+        await _fetchTab(_serial, index, args['next'] == true);
+      }
+      return;
+    }
+    if (direction == 'download' &&
+        tabs?.length == 1 &&
+        args['request'] == _serial &&
+        !_disposed) {
+      final options = _downloads;
+      if (options != null) _changeDownload(args, tabs!.single.entries, options);
+      return;
+    }
     if (_disposed ||
         _loading ||
         tabs == null ||
@@ -135,17 +248,27 @@ class IosLibrary {
     List<IosMenuItem> tools = const [],
     Future<List<IosLibraryEntry>> Function(bool previous)? load,
     bool previous = false,
+    IosDownloadOptions? downloads,
+    IosLibraryKind kind = IosLibraryKind.video,
+    Future<IosLibraryTab?> Function(int, bool)? fetch,
   }) async {
     if (_disposed || tabs.isEmpty || !view.ready) return;
     final serial = ++_serial;
     _loading = false;
     _revision = 0;
-    _tabs = tabs;
+    _tabs = List.of(tabs);
+    _fetch = fetch;
+    _tabVersions.clear();
+    _pendingTabs.clear();
     _load = load;
+    _downloads = downloads;
     final reply = await view.request<Map>('panel', {
       'request': serial,
       'title': title,
       'library': true,
+      'kind': kind.name,
+      'lazy': fetch != null,
+      'downloads': ?downloads?.describe(),
       'tabs': [for (final tab in tabs) tab.describe()],
       'current': current,
       'sortable': sortable,
@@ -168,6 +291,9 @@ class IosLibrary {
     final source = _tabs;
     _tabs = null;
     _load = null;
+    _downloads = null;
+    _fetch = null;
+    _pendingTabs.clear();
     if (source == null || reply == null || reply['revision'] != _revision) {
       return;
     }
@@ -181,6 +307,10 @@ class IosLibrary {
     }
     final group = reply['tab'];
     if (group is! int || group < 0 || group >= source.length) return;
+    if (fetch != null &&
+        reply['sectionVersion'] != (_tabVersions[group] ?? 0)) {
+      return;
+    }
     final entries = source[group].entries;
     if (i >= entries.length) return;
     final row = entries[i];
@@ -205,5 +335,8 @@ class IosLibrary {
     if (shown) view.send('closePanel');
     _tabs = null;
     _load = null;
+    _downloads = null;
+    _fetch = null;
+    _pendingTabs.clear();
   }
 }

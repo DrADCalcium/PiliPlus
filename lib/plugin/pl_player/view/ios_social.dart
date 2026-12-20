@@ -1,6 +1,87 @@
 part of 'view.dart';
 
 extension _IosSocial on _PLVideoPlayerState {
+  Future<void> _iosReport(OnReport send, int? mid) async {
+    final player = plPlayerController;
+    final source = player.cid;
+    bool valid() => _activeHud && player.cid == source && Accounts.main.isLogin;
+    final options = (player.isLive
+        ? ReportOptions.liveDanmakuReport
+        : ReportOptions.danmakuReport)['']!;
+    final needsText = player.isLive
+        ? ReportOptions.liveDanmakuReportCheck
+        : ReportOptions.danmakuReportCheck;
+    bool block = false;
+    int? reason;
+    String text = '';
+    while (valid()) {
+      int? chosen;
+      await _sheet('请选择举报的理由', [
+        for (final entry in options.entries)
+          IosMenuItem(
+            entry.value,
+            selected: reason == entry.key,
+            tap: () => chosen = entry.key,
+          ),
+        if (mid != null) ...[
+          IosMenuItem.toggle(
+            '拉黑该用户',
+            block,
+            (flag) => block = flag,
+            checkbox: true,
+          ),
+          IosMenuItem(
+            '本地屏蔽',
+            placement: IosMenuPlacement.footer,
+            tap: () {
+              if (valid()) Pref.setBlackMid(mid);
+            },
+          ),
+        ],
+        IosMenuItem('取消', placement: IosMenuPlacement.footer),
+      ]);
+      final type = chosen;
+      if (!valid() || type == null) return;
+      reason = type;
+      final detail = needsText(type);
+      final response = await _form(
+        '举报',
+        body: options[type],
+        confirm: '确定',
+        fields: detail
+            ? [
+                {'label': '请补充问题类型和出现位置等详细信息', 'value': text},
+              ]
+            : null,
+      );
+      if (!valid() || response == null) return;
+      if (detail) {
+        if (response['fields'] case [final String value]) text = value.trim();
+        if (text.isEmpty) {
+          SmartDialog.showToast('理由不能为空');
+          continue;
+        }
+      }
+      SmartDialog.showLoading();
+      try {
+        final result = await send(
+          type,
+          detail ? text : null,
+          mid != null && block,
+        );
+        if (result.isSuccess) {
+          SmartDialog.showToast('举报成功');
+          return;
+        }
+        result.toast();
+      } catch (_) {
+        SmartDialog.showToast('提交失败，请重试');
+      } finally {
+        SmartDialog.dismiss(status: SmartStatus.loading);
+      }
+    }
+  }
+
   void _iosShare() {
     if (!_activeHud) return;
     final source = videoDetailController.cid.value;

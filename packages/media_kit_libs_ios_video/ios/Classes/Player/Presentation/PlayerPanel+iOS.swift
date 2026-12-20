@@ -141,7 +141,8 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
                          y: min(safe.maxY - 8 - h, max(safe.minY + 8, center.midY - h / 2)), width: w, height: h)
       table.frame = box.bounds.insetBy(dx: 0, dy: 8)
     } else {
-      let w = max(1, min(512, safe.width * (portrait ? 1 : 0.5)) - 24)
+      let limit: CGFloat = options.string("kind") == "rank" ? 450 : 512
+      let w = max(1, min(limit, safe.width * (portrait ? 1 : 0.5)) - 24)
       let h = max(1, safe.height * (portrait ? 0.7 : 1) - 24)
       box.frame = CGRect(x: portrait ? safe.midX - w / 2 : safe.maxX - 12 - w,
                          y: safe.maxY - 12 - h, width: w, height: h)
