@@ -61,7 +61,7 @@ final class PlayerCoins: UIView {
       coin[i].image = images[i == 0 ? "one" : "two"]
     }
     for (button,name,action) in [
-      (left,"一枚硬币",#selector(previous)), (right,"两枚硬币",#selector(next)),
+      (left,"一枚硬币",#selector(selectSingleCoin)), (right,"两枚硬币",#selector(selectDoubleCoin)),
       (character,"投币",#selector(pay)), (like,"同时点赞",#selector(toggleLike)), (close,"关闭",#selector(cancel))
     ] {
       stage.addSubview(button)
@@ -172,8 +172,8 @@ final class PlayerCoins: UIView {
       UIView.animate(withDuration: 0.2) { self.layoutIfNeeded() }
     }
   }
-  @objc private func previous() { select(1) }
-  @objc private func next() { select(2) }
+  @objc private func selectSingleCoin() { select(1) }
+  @objc private func selectDoubleCoin() { select(2) }
 
   @objc private func drag(_ gesture: UIPanGestureRecognizer) {
     guard gesture.state == .ended, !paying else { return }
