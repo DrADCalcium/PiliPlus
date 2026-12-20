@@ -7,6 +7,8 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     switch (action) {
       case 'action':
         _iosButton(args['id'] as String, phase as String);
+      case 'superChat':
+        if (p.isLive) _iosChatAction(args);
       case 'coinLike':
         if (_coinOpen && args['value'] is bool) {
           GStorage.setting.put(SettingBoxKey.coinWithLike, args['value']);

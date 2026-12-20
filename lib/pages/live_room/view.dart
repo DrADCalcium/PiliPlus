@@ -36,6 +36,7 @@ import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/pages/webview/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
@@ -335,7 +336,9 @@ class _LiveRoomPageState extends State<LiveRoomPage>
                         size: Size(width, height),
                       ),
               ),
-              if (liveController.isReconnecting.value)
+              if (liveController.isReconnecting.value &&
+                  !(Platform.isIOS && IosPlayerOptions.current.useControls &&
+                      plPlayerController.iosPresentationEngine != null))
                 const IgnorePointer(
                   child: ColoredBox(
                     color: Colors.black26,
@@ -385,6 +388,12 @@ class _LiveRoomPageState extends State<LiveRoomPage>
             bottom: 25,
             width: fullScreenSCWidth,
             child: Obx(() {
+              if (Platform.isIOS && IosPlayerOptions.current.useControls) {
+                plPlayerController.outputEpoch.value;
+                if (plPlayerController.iosPresentationEngine != null) {
+                  return const SizedBox.shrink();
+                }
+              }
               final item = liveController.fsSC.value;
               if (item == null) {
                 return const SizedBox.shrink();

@@ -11,7 +11,8 @@ extension _IosControlBinding on _PLVideoPlayerState {
       widget.headerControl as LiveHeaderControl;
   bool get _activeHud =>
       mounted &&
-      _presentation?.engine == plPlayerController.iosPresentationEngine;
+      _presentation != null &&
+      _presentation!.engine == plPlayerController.iosPresentationEngine;
 
   Widget _buildIosPlayer() {
     final p = plPlayerController;
@@ -31,6 +32,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
           if (widget.danmuWidget case final danmaku?)
             IosDanmakuScope(adapter: _nativeDanmaku!, child: danmaku),
           _iosOverlays(_hud),
+          if (p.isLive) _iosLiveCard(),
           // Separate reactive dependencies keep the clock from rebuilding the
           // action tree. Every observer returns a zero-size noninteractive child.
           Obx(() {
@@ -167,6 +169,8 @@ extension _IosControlBinding on _PLVideoPlayerState {
             final level = p.volume.value;
             final brightness = _brightnessValue.value;
             _hud.set('status', {
+              'reconnecting':
+                  p.isLive && _liveHeader.liveController.isReconnecting.value,
               'buffering':
                   p.dataStatus.loading || (busy && _nativePlaying.value),
               'retry': p.dataStatus.error,

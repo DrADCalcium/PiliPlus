@@ -661,27 +661,35 @@ class LiveRoomController extends GetxController
     onSendDanmaku();
   }
 
-  void reportSC(SuperChatItem item) {
+  void reportSC(
+    SuperChatItem item, {
+    Future<void> Function(OnReport send)? present,
+  }) {
     if (!isMainLogin) {
       toastNotLogin();
+      return;
+    }
+    Future<LoadingState> send(int reason, String? description, bool ban) =>
+        LiveHttp.superChatReport(
+          id: item.id,
+          roomId: roomId,
+          uid: item.uid,
+          msg: item.message,
+          reason: ReportOptions.liveDanmakuReport['']![reason]!,
+          ts: item.ts,
+          token: item.token,
+        );
+
+    if (present != null) {
+      present(send);
       return;
     }
     autoWrapReportDialog(
       Get.context!,
       ReportOptions.liveDanmakuReport,
+      send,
       withContent: ReportOptions.liveDanmakuReportCheck,
       contentRequired: ReportOptions.liveDanmakuReportCheck,
-      (reasonType, reasonDesc, banUid) {
-        return LiveHttp.superChatReport(
-          id: item.id,
-          roomId: roomId,
-          uid: item.uid,
-          msg: item.message,
-          reason: ReportOptions.liveDanmakuReport['']![reasonType]!,
-          ts: item.ts,
-          token: item.token,
-        );
-      },
     );
   }
 

@@ -21,6 +21,8 @@ final class PlayerControls: UIView {
   private let transport = PlayerBar()
   private let lockBar = PlayerBar()
   private let screenshot = PlayerBar()
+  private var superChat: PlayerSuperChat?
+  private let reconnect = UIView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private var clock: Timer?
   private let clockFormat: DateFormatter = {
@@ -179,6 +181,10 @@ final class PlayerControls: UIView {
     }
     spinner.color = .white
     spinner.hidesWhenStopped = true
+    reconnect.isHidden = true
+    reconnect.isUserInteractionEnabled = false
+    reconnect.backgroundColor = .black.withAlphaComponent(0.26)
+    addSubview(reconnect)
     addSubview(spinner)
     retry.setTitle("点击重试", for: .normal)
     retry.titleLabel?.font = .systemFont(ofSize: 14)
@@ -229,6 +235,8 @@ final class PlayerControls: UIView {
     let w = max(0, bounds.width - inset.left - inset.right)
     let h = bounds.height
     prompts.frame = bounds
+    reconnect.frame = bounds
+    superChat?.place(in: bounds, left: inset.left)
     prompts.setControls(visible: presented, locked: config.flag("lock"), full: config.flag("full"), insets: inset)
     let pad: CGFloat = live ? 14 : 10
     let topHeight: CGFloat = 58 + inset.top + (extraRow ? 34 : 0)
@@ -334,13 +342,25 @@ final class PlayerControls: UIView {
   func update(_ method: String, _ values: PlayerMap) -> Any? {
     switch method {
     case "controls": configure(values)
+    case "superChat":
+      superChat?.removeFromSuperview()
+      superChat = nil
+      if let id = values["id"] as? Int {
+        let card = PlayerSuperChat(id: id, values: values, emit: emit)
+        superChat = card
+        addSubview(card)
+        setNeedsLayout()
+      }
+    case "superChatImage": return superChat?.snapshot(values)
+    case "superChatResume": superChat?.resume(values)
     case "prompts": prompts.show(values)
     case "markers":
       progressConfig = values
       progress.configure(values)
     case "status":
       lastStatus = values
-      if values.flag("buffering") { spinner.startAnimating() } else { spinner.stopAnimating() }
+      reconnect.isHidden = !values.flag("reconnecting")
+      if values.flag("buffering") || !reconnect.isHidden { spinner.startAnimating() } else { spinner.stopAnimating() }
       retry.isHidden = !values.flag("retry")
       if !retry.isHidden && !values.string("error").isEmpty {
         retry.setTitle(values.string("error"), for: .normal)
@@ -372,7 +392,7 @@ final class PlayerControls: UIView {
     case "dmClose": if !dismissMessage() { canvas.resume() }
     case "diagnostics":
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
-      return ["controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
+      return ["superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil
     }
@@ -386,7 +406,8 @@ final class PlayerControls: UIView {
     let key = options.string("anchor")
     let button = transport.buttons[key] ?? navigation.buttons[key] ?? social.buttons[key]
     let panelId = options["request"] as? Int ?? -1
-    let sheet = PlayerPanel(options: options, anchor: button.map { $0.convert($0.bounds, to: window) },
+    let anchor: UIView? = key == "superChat" ? superChat : button
+    let sheet = PlayerPanel(options: options, anchor: anchor.map { $0.convert($0.bounds, to: window) },
       update: { [weak self] data in
         var change = data
         change["request"] = panelId

@@ -2,6 +2,7 @@
 // color bar clip with silent mono AAC. No user media or network is needed.
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/services.dart';
@@ -144,8 +145,9 @@ Future<void> testHUD(void Function(String) record) async {
     final state = await overlay.invokeMapMethod('stats');
     if (state?['attached'] == true &&
         state?['width'] == 320 &&
-        state?['height'] == 192)
+        state?['height'] == 192) {
       break;
+    }
     if (i == 119) throw StateError('Overlay failed to attach $state');
     await Future<void>.delayed(const Duration(milliseconds: 100));
     await WidgetsBinding.instance.endOfFrame;
@@ -285,8 +287,9 @@ Future<void> testHUD(void Function(String) record) async {
   });
   await Future<void>.delayed(const Duration(milliseconds: 500));
   await overlay.invokeMethod('closePanel');
-  if ((await sheet)?['index'] != -1)
+  if ((await sheet)?['index'] != -1) {
     throw StateError('Native panel did not cancel');
+  }
   for (final options in [
     {'title': '定时关闭', 'time': true, 'minutes': 75},
     {
@@ -454,6 +457,33 @@ Future<void> testHUD(void Function(String) record) async {
   if ((await rank)?['index'] != -1) throw StateError('Rank cancellation');
   overlay.setMethodCallHandler(null);
   record('Swift notes and live contribution rank response OK');
+  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final chat = {
+    'id': 77, 'message': '直播留言 👩‍💻', 'end': now + 60, 'width': 235.0,
+    'name': '观众', 'medal': '粉丝 12', 'price': '￥50', 'date': '12:34',
+    'bottom': 0xff32749b, 'top': 0xfffefefe,
+  };
+  await overlay.invokeMethod('superChat', chat);
+  await WidgetsBinding.instance.endOfFrame;
+  final card = await overlay.invokeMethod<Uint8List>('superChatImage', {'id': 77});
+  if (card == null || card.length < 1024 || card[0] != 137 || card[1] != 80) {
+    throw StateError('Missing PNG for live card');
+  }
+  final codec = await ui.instantiateImageCodec(card);
+  final decoded = (await codec.getNextFrame()).image;
+  if (decoded.width != 1200 || decoded.height <= 183) {
+    throw StateError('Incorrect live card size');
+  }
+  decoded.dispose();
+  codec.dispose();
+  await overlay.invokeMethod('superChat', {...chat, 'id': 78});
+  await overlay.invokeMethod('superChatResume', {'id': 77});
+  if (await overlay.invokeMethod('superChatImage', {'id': 77}) != null ||
+      (await overlay.invokeMapMethod('diagnostics'))?['superChat'] != 78) {
+    throw StateError('Stale super chat request');
+  }
+  await overlay.invokeMethod('superChat', {});
+  record('Swift live card PNG and stale callback rejection OK');
   await overlay.invokeMethod('controls', {...menu, 'visible': false});
   if ((await overlay.invokeMapMethod('diagnostics'))?['thin'] != true) {
     throw StateError('Missing thin bar');
