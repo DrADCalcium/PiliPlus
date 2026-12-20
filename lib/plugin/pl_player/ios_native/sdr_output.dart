@@ -13,6 +13,7 @@ final class IosSdrOutput extends PlatformVideoController {
       id.dispose();
       rect.dispose();
     });
+    if (player.headless) return;
     player.firstFrame.then((_) {
       if (!player.disposed &&
           !waitUntilFirstFrameRenderedCompleter.isCompleted) {
@@ -26,16 +27,20 @@ final class IosSdrOutput extends PlatformVideoController {
 
   final viewport = IosViewport();
 
-  Widget buildView() => IgnorePointer(
-    child: UiKitView(
-      key: ObjectKey(this),
-      viewType: 'piliplus/native-mpv-view',
-      creationParams: {
-        'session': (player as IosMpvPlayer).session,
-        ...viewport.arguments,
-      },
-      onPlatformViewCreated: (_) => viewport.attach(),
-      creationParamsCodec: const StandardMessageCodec(),
-    ),
-  );
+  // The page still needs a lifetime key for its HUD while listening.
+  // A headless session has neither a platform video view nor a render context.
+  Widget buildView() => (player as IosMpvPlayer).headless
+      ? const SizedBox.expand()
+      : IgnorePointer(
+          child: UiKitView(
+            key: ObjectKey(this),
+            viewType: 'piliplus/native-mpv-view',
+            creationParams: {
+              'session': (player as IosMpvPlayer).session,
+              ...viewport.arguments,
+            },
+            onPlatformViewCreated: (_) => viewport.attach(),
+            creationParamsCodec: const StandardMessageCodec(),
+          ),
+        );
 }

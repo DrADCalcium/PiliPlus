@@ -26,6 +26,19 @@ final class IosMpvPlayer extends PlatformPlayer implements NativePlayer {
   Future<void>? _disposing;
 
   int get session => _wire.handle;
+  bool get headless =>
+      configuration.vo == 'null' && configuration.options?['vid'] == 'no';
+
+  static Future<IosMpvPlayer> audio({
+    required Object owner,
+    required Map<String, String> options,
+  }) => create(
+    owner: owner,
+    configuration: PlayerConfiguration(
+      vo: 'null',
+      options: {...options, 'vo': 'null', 'vid': 'no', 'audio-display': 'no'},
+    ),
+  );
   Future<void> get firstFrame => _first.future;
 
   static Future<IosMpvPlayer> create({

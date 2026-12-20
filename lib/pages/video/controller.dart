@@ -2921,6 +2921,7 @@ class VideoDetailController extends GetxController
   // 原生输出选中的音轨单独打开时，需要重新建立输出并保留原选择。
   // 缓存视频没有在线画质列表可用于重选。
   bool get reopenForAudioMode =>
+      IosPlayerOptions.current.includeSdr ||
       (plPlayerController.dataSource.selection?.requiresHdrOutput == true &&
           (Platform.isWindows || Platform.isIOS)) ||
       (Platform.isWindows &&

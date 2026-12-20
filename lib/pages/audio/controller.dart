@@ -27,6 +27,8 @@ import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/triple_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/service_locator.dart';
@@ -71,7 +73,8 @@ class AudioController extends GetxController
 
   final audioItem = Rxn<DetailItem>();
 
-  bool _hasInit = false;
+  Future<void>? _initializing;
+  int _audioIntent = 0;
   @override
   Player? player;
   late int cacheAudioQa;
@@ -315,12 +318,14 @@ class AudioController extends GetxController
   }
 
   Future<bool> _queryPlayUrl() async {
+    final intent = ++_audioIntent;
     _querySponsorBlock();
     final res = await AudioGrpc.audioPlayUrl(
       itemType: itemType,
       oid: oid,
       subId: subId,
     );
+    if (isClosed || intent != _audioIntent) return false;
     if (res case Success(:final response)) {
       _onPlay(response);
       return true;
@@ -375,8 +380,9 @@ class AudioController extends GetxController
     http_model.Volume? volume,
   }) async {
     if (isClosed) return;
+    final intent = ++_audioIntent;
     await _initPlayerIfNeeded();
-    if (player == null || isClosed) return;
+    if (player == null || isClosed || intent != _audioIntent) return;
     player!.setMediaHeader(
       userAgent: ua,
       // mpv cannot clear referer option
@@ -386,8 +392,9 @@ class AudioController extends GetxController
       Media(url, start: _start, extras: audioFilterExtras(volume)),
       play: false,
     );
+    if (isClosed || intent != _audioIntent) return;
     await onPlay();
-    _start = null;
+    if (intent == _audioIntent) _start = null;
   }
 
   PlayerStatus _playerStatus = .paused;
@@ -402,22 +409,35 @@ class AudioController extends GetxController
     );
   }
 
-  Future<void> _initPlayerIfNeeded() async {
-    if (_hasInit || isClosed) return;
-    _hasInit = true;
-    assert(player == null, _subscriptions = null);
-    player = await Player.create(
-      configuration: PlayerConfiguration(
-        options: {
-          if (Platform.isAndroid) 'ao': Pref.audioOutput,
-          // 音频页只播放音频，不创建视频输出图层或 HDR 主视频宿主，
-          // 也不占用共享播放器的视频会话。
-          'vid': 'no',
-          'vo': 'null',
-          ...Pref.initBuffer(),
-        },
-      ),
-    );
+  Future<void> _initPlayerIfNeeded() {
+    if (isClosed) return Future.value();
+    return _initializing ??= _createAudioPlayer().whenComplete(() {
+      if (player == null) _initializing = null;
+    });
+  }
+
+  Future<Player> _audioEngine() async {
+    final options = {
+      if (Platform.isAndroid) 'ao': Pref.audioOutput,
+      ...Pref.initBuffer(),
+      'vid': 'no',
+      'vo': 'null',
+    };
+    final route = IosPlayerOptions.current;
+    if (route.includeSdr) {
+      try {
+        return await IosMpvPlayer.audio(owner: this, options: options);
+      } on Object {
+        if (route.strict || isClosed) rethrow;
+        SmartDialog.showToast('原生音频初始化失败，已使用兼容播放');
+      }
+    }
+    return Player.create(configuration: PlayerConfiguration(options: options));
+  }
+
+  Future<void> _createAudioPlayer() async {
+    assert(player == null && _subscriptions == null);
+    player = await _audioEngine();
     if (isClosed) {
       player!.dispose();
       player = null;
@@ -842,6 +862,7 @@ class AudioController extends GetxController
 
   @override
   void onClose() {
+    _audioIntent++;
     _stopStatusTimer();
     shutdownTimerService
       ..onPause = null

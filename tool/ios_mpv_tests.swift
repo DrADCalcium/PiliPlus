@@ -76,6 +76,31 @@ struct PlayerIntegration {
     wait("redacted error") {
       events.contains { $0["event"] as? String == "error" && $0["source"] as? Int == 3 }
     }
+    let listening = try queue.sync {
+      try MpvPlayback(queue:queue, options:[
+        "vo":"null", "vid":"no", "ao":"null", "audio-display":"no"
+      ]) { _ in }
+    }
+    defer { queue.sync { listening.close() } }
+    for generation in 1...2 {
+      try queue.sync {
+        try listening.load([["uri":root+"sdr.mp4", "options":"start=0.200"]],
+                           index:0, play:false, source:generation)
+        try listening.set("speed","1.25")
+        try listening.set("pause","no")
+      }
+      wait("listening with no video stream") {
+        listening.read("audio-params/samplerate") == "48000" &&
+        (Double(listening.read("time-pos")) ?? 0) >= 0.65
+      }
+      try queue.sync {
+        try listening.set("pause","yes")
+        let state = listening.snapshot()
+        precondition(state["vid"] == "no" && state["vo-configured"] != "yes")
+        precondition(listening.read("video-codec").isEmpty && listening.read("dheight").isEmpty)
+      }
+    }
+    print("Audio-only: two loads with no video or renderer")
     let count = queue.sync {
       precondition(!String(describing: events).contains("missing.mp4"))
       player.close()

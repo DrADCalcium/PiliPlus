@@ -4727,13 +4727,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final nativeSdr =
         host.candidate.output == VideoOutputKind.texture &&
         (isLive ? options.includeLive : options.includeSdr);
+    final headless = nativeSdr && onlyPlayAudio.value;
     final configuration = PlayerConfiguration(
-      vo: nativeSdr ? 'libmpv' : host.vo,
+      vo: nativeSdr && !headless ? 'libmpv' : host.vo,
       logLevel: kDebugMode ? .warn : .error,
       options: {
         ...opt,
         if (nativeEdr) 'keepaspect': 'no',
-        if (nativeSdr) ...{
+        if (headless) ...{
+          'vid': 'no',
+          'audio-display': 'no',
+        } else if (nativeSdr) ...{
           'hwdec': IosHdrSurface.hwdecOption(hwdec),
           'scale': 'bilinear',
           'dscale': 'bilinear',
@@ -4841,7 +4845,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         return;
       }
       outputEpoch.value++;
-      if (isAnim && superResolutionType.value != .disable) {
+      if (!onlyPlayAudio.value && isAnim && superResolutionType.value != .disable) {
         await setShader();
       }
     }

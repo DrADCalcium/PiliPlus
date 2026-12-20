@@ -6,6 +6,7 @@ import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -83,6 +84,44 @@ void main() {
     await player.dispose();
     messenger.setMockMethodCallHandler(channel, null);
   });
+
+  test(
+    'Listening keeps its own session and never builds a video host',
+    () async {
+      final audio = await IosMpvPlayer.audio(
+        owner: Object(),
+        options: {'vo': 'libmpv', 'vid': 'auto', 'cache-secs': '12'},
+      );
+      try {
+        final packet = commands.last;
+        expect(audio.handle, isNot(player.handle));
+        expect(audio.headless, isTrue);
+        expect(player.headless, isFalse);
+        expect(packet['args']['options'], containsPair('vo', 'null'));
+        expect(packet['args']['options'], containsPair('vid', 'no'));
+        expect(packet['args']['options'], containsPair('cache-secs', '12'));
+        final host = IosSdrOutput(audio);
+        expect(host.buildView(), isA<SizedBox>());
+        await audio.open(const Media('audio'), play: false);
+        await emit(
+          'snapshot',
+          session: packet,
+          changes: {
+            'playing': 'yes',
+            'audio-params': '{"samplerate":48000}',
+            'time-pos': '0.8',
+          },
+        );
+        expect(audio.state.audioParams.sampleRate, 48000);
+        expect(audio.state.position.inMilliseconds, 800);
+        expect(player.state.position, Duration.zero);
+        expect(host.id.value, isNull);
+      } finally {
+        await audio.dispose();
+      }
+      expect(player.disposed, isFalse);
+    },
+  );
 
   test(
     'session events map actual track and geometry, use no texture',

@@ -56,6 +56,7 @@ Future<void> main() async {
 
     await exercise(testHUD(record), 30);
     await exercise(testNative(clip.path, record), 80);
+    await exercise(testListening(clip.path, record), 30);
     for (final mode in ['sdr', 'audio', 'live-photo-video', 'sdr']) {
       record('Opening $mode');
       final player = await Player.create(
@@ -489,6 +490,35 @@ Future<void> testHUD(void Function(String) record) async {
     throw StateError('Missing thin bar');
   }
   record('Swift player bars, icon fonts, progress visibility and panel teardown OK');
+}
+
+Future<void> testListening(String clip, void Function(String) record) async {
+  final audio = await IosMpvPlayer.audio(owner: Object(), options: {'ao': 'null'});
+  try {
+    final output = IosSdrOutput(audio);
+    if (output.buildView() is! SizedBox) throw StateError('Unexpected video host');
+    for (var i = 0; i < 2; i++) {
+      await audio.open(Media(clip, start: const Duration(milliseconds: 200)), play: false);
+      await audio.setRate(1.25);
+      await audio.play();
+      if (audio.state.position.inMilliseconds < 650) {
+        await audio.stream.position.firstWhere((p) => p.inMilliseconds >= 650)
+            .timeout(const Duration(seconds: 10));
+      }
+      await audio.pause();
+      await audio.refresh();
+      if (audio.state.width != 0 || audio.state.height != 0 ||
+          audio.getProperty('vid') != 'no' ||
+          audio.getProperty('vo-configured') == 'yes' ||
+          audio.state.audioParams.sampleRate != 48000 ||
+          output.id.value != null) {
+        throw StateError('Unexpected listening output on pass $i');
+      }
+    }
+    record('Swift listening mode: 2 loads, 48kHz, no video host or decoder OK');
+  } finally {
+    await audio.dispose();
+  }
 }
 
 Future<void> testNative(String clip, void Function(String) record) async {
