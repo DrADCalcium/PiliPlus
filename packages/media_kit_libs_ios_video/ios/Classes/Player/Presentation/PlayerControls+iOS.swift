@@ -56,6 +56,19 @@ final class PlayerControls: UIView {
   private(set) var panel: PlayerPanel?
   private var form: PlayerForm?
   private var composer: PlayerComposer?
+  private var coins: PlayerCoins?
+
+  func showCoins(_ data: PlayerMap, result: @escaping FlutterResult) {
+    guard let window else { return result(nil) }
+    closePanels()
+    interrupt()
+    let overlay = PlayerCoins(data, update: emit) { [weak self] value in
+      self?.coins = nil
+      result(value)
+    }
+    coins = overlay
+    overlay.present(in: window)
+  }
 
   func compose(_ data: PlayerMap, result: @escaping FlutterResult) {
     guard let window else { return result(nil) }
@@ -73,6 +86,7 @@ final class PlayerControls: UIView {
     panel?.cancel()
     form?.cancel()
     composer?.cancel()
+    coins?.cancel()
   }
 
   func showForm(_ options: PlayerMap, result: @escaping FlutterResult) {
@@ -358,7 +372,7 @@ final class PlayerControls: UIView {
     case "dmClose": if !dismissMessage() { canvas.resume() }
     case "diagnostics":
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
-      return ["controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,
+      return ["controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil
     }

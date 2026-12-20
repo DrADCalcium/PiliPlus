@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 typedef PlayerFields = Map<String, Object>;
 
@@ -74,6 +74,8 @@ class IosInlineActions {
 
 /// Row actions are deliberately kept on the business side. The native view
 /// only receives an index, never a login, a media URL or a token.
+enum IosMenuPlacement { header, footer }
+
 final class IosMenuItem {
   IosMenuItem(
     String label, {
@@ -88,12 +90,14 @@ final class IosMenuItem {
     this.liveNote,
     this.buttons = const [],
     Color? dot,
+    IosMenuPlacement? placement,
   }) : change = null,
        data = {
          if (buttons.isNotEmpty)
            'buttons': [for (final action in buttons) action.data],
          if (buttons.isNotEmpty) 'tappable': tap != null,
          if (dot != null) 'dot': dot.toARGB32(),
+         if (placement != null) 'placement': placement.name,
          'label': label,
          'note': ?liveNote?.value ?? note,
          'enabled': enabled,
@@ -109,11 +113,21 @@ final class IosMenuItem {
     bool active,
     ValueChanged<bool> changed, {
     bool enabled = true,
+    bool checkbox = false,
     String? note,
     IconData? icon,
   }) : data = {
          'label': label,
          'toggle': true,
+         if (checkbox) ...{
+           'check': iosGlyph(Icons.check_box_outlined, size: 22),
+           'empty': iosGlyph(
+             enabled
+                 ? Icons.check_box_outline_blank
+                 : Icons.indeterminate_check_box_outlined,
+             size: 22,
+           ),
+         },
          'enabled': enabled,
          'value': active,
          'note': ?note,

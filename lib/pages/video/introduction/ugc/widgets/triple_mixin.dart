@@ -34,10 +34,10 @@ mixin TripleMixin on GetxController, TickerProvider {
 
   void onPayCoin(int coin, bool coinWithLike);
 
-  void actionCoinVideo() {
+  ({bool hasCopyright, bool hasCoin})? prepareCoins() {
     if (!isLogin) {
       SmartDialog.showToast('账号未登录');
-      return;
+      return null;
     }
 
     final coinNum = this.coinNum.value;
@@ -45,7 +45,7 @@ mixin TripleMixin on GetxController, TickerProvider {
     final hasCopyright = isHasCopyright(copyright);
     if (reachCoinLimit(hasCopyright, coinNum)) {
       SmartDialog.showToast('达到投币上限啦~');
-      return;
+      return null;
     }
 
     if (GlobalData().coins != null && GlobalData().coins! < 1) {
@@ -53,10 +53,16 @@ mixin TripleMixin on GetxController, TickerProvider {
       // return;
     }
 
+    return (hasCopyright: hasCopyright, hasCoin: coinNum == 1);
+  }
+
+  void actionCoinVideo() {
+    final offer = prepareCoins();
+    if (offer == null) return;
     PayCoinsPage.toPayCoinsPage(
       onPayCoin: onPayCoin,
-      hasCoin: coinNum == 1,
-      hasCopyright: hasCopyright,
+      hasCoin: offer.hasCoin,
+      hasCopyright: offer.hasCopyright,
     );
   }
 

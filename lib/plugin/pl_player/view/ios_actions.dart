@@ -7,6 +7,10 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     switch (action) {
       case 'action':
         _iosButton(args['id'] as String, phase as String);
+      case 'coinLike':
+        if (_coinOpen && args['value'] is bool) {
+          GStorage.setting.put(SettingBoxKey.coinWithLike, args['value']);
+        }
       case 'prompt':
         if (!p.isLive && !p.controlsLock.value) _inlineActions.handle(args);
       case 'loadEmotes':
@@ -412,13 +416,13 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       case 'segments':
         _iosSegments();
       case 'coin':
-        introController.actionCoinVideo();
+        _iosCoins();
       case 'favorite':
-        introController.showFavBottomSheet(context, isLongPress: hold);
+        _iosFavorite(hold);
       case 'cache':
         videoDetailController.onDownload(context);
       case 'share':
-        introController.actionShareVideo(context);
+        _iosShare();
     }
   }
 

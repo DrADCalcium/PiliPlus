@@ -1,3 +1,6 @@
+import 'package:PiliPlus/common/widgets/button/icon_button.dart';
+import 'package:PiliPlus/common/widgets/dialog/simple_dialog_option.dart';
+
 import 'dart:async' show FutureOr, Timer;
 
 import 'package:PiliPlus/http/fav.dart';
@@ -23,6 +26,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// The page owns the share payload. Both presenters execute the same action
+/// after closing their own panel, never a second route underneath it.
+class VideoShareAction {
+  const VideoShareAction(this.title, this.run, {this.precise});
+  final String title;
+  final VoidCallback run;
+  final VoidCallback? precise;
+}
 
 abstract class CommonIntroController extends GetxController
     with GetSingleTickerProviderStateMixin, TripleMixin, FavMixin {
@@ -64,7 +76,44 @@ abstract class CommonIntroController extends GetxController
   bool prevPlay();
   bool nextPlay();
 
-  void actionShareVideo(BuildContext context);
+  List<VideoShareAction> shareActions(BuildContext context) => const [];
+
+  void actionShareVideo(BuildContext context) {
+    final actions = shareActions(context);
+    void invoke(VoidCallback callback) {
+      Get.back();
+      callback();
+    }
+
+    showDialog(
+      context: context,
+      builder: (_) => SimpleDialog(
+        clipBehavior: Clip.hardEdge,
+        contentPadding: const EdgeInsets.symmetric(vertical: 12),
+        children: [
+          for (final action in actions)
+            if (videoDetailCtr.isUgc)
+              ListTile(
+                dense: true,
+                title: Text(action.title, style: const TextStyle(fontSize: 14)),
+                onTap: () => invoke(action.run),
+                trailing: action.precise == null
+                    ? null
+                    : iconButton(
+                        tooltip: '精确分享',
+                        icon: const Icon(Icons.timer_outlined),
+                        onPressed: () => invoke(action.precise!),
+                      ),
+              )
+            else
+              DialogOption(
+                onPressed: () => invoke(action.run),
+                child: Text(action.title, style: const TextStyle(fontSize: 14)),
+              ),
+        ],
+      ),
+    );
+  }
 
   void onChangeEpisode(BaseEpisodeItem episode);
 
@@ -127,15 +176,17 @@ abstract class CommonIntroController extends GetxController
     if (stat == null) {
       return;
     }
+    final source = bvid;
     final res = await VideoHttp.coinVideo(
-      bvid: bvid,
+      bvid: source,
       multiply: coin,
       selectLike: coinWithLike ? 1 : 0,
     );
     if (res.isSuccess) {
       SmartDialog.showToast('投币成功');
-      coinNum.value += coin;
       GlobalData().afterCoin(coin);
+      if (isClosed || source != bvid || !identical(stat, getStat())) return;
+      coinNum.value += coin;
       stat.coin += coin;
       if (coinWithLike && !hasLike.value) {
         stat.like++;
@@ -175,7 +226,8 @@ mixin FavMixin on TripleMixin {
       rid: rid,
       type: type,
     );
-    if (res case Success(:final response)) {
+    if (res case Success(:final response)
+        when !isClosed && (rid, type) == getFavRidType) {
       favFolderData.value = response;
       favIds = response.list
           ?.where((item) => item.favState == 1)
@@ -229,30 +281,38 @@ mixin FavMixin on TripleMixin {
     // 收藏至默认文件夹
     if (isQuick) {
       SmartDialog.showLoading(msg: '请求中');
-      queryVideoInFolder().then((res) async {
-        if (res.isSuccess) {
-          final hasFav = this.hasFav.value;
-          final result = hasFav
-              ? await FavHttp.unfavAll(rid: rid, type: type)
-              : await FavHttp.favVideo(
-                  resources: '$rid:$type',
-                  addIds: favFolderId.toString(),
-                );
-          SmartDialog.dismiss();
-          if (result.isSuccess) {
-            updateFavCount(hasFav ? -1 : 1);
-            this.hasFav.toggle();
-            SmartDialog.showToast('${hasFav ? '取消' : ''}收藏成功');
-          } else {
-            result.toast();
+      try {
+        final res = await queryVideoInFolder();
+        if (!res.isSuccess || isClosed || (rid, type) != getFavRidType) return;
+        final wasSaved = hasFav.value;
+        if (!wasSaved && favFolderData.value.list?.isNotEmpty != true) return;
+        final result = wasSaved
+            ? await FavHttp.unfavAll(rid: rid, type: type)
+            : await FavHttp.favVideo(
+                resources: '$rid:$type',
+                addIds: favFolderId.toString(),
+              );
+        if (isClosed || (rid, type) != getFavRidType) return;
+        if (result.isSuccess) {
+          if (hasFav.value == wasSaved) {
+            updateFavCount(wasSaved ? -1 : 1);
+            hasFav.value = !wasSaved;
           }
+          SmartDialog.showToast('${wasSaved ? '取消' : ''}收藏成功');
         } else {
-          SmartDialog.dismiss();
+          result.toast();
         }
-      });
+      } finally {
+        SmartDialog.dismiss(status: SmartStatus.loading);
+      }
       return;
     }
 
+    await submitFavFolders(closeSheet: true);
+  }
+
+  Future<bool> submitFavFolders({bool closeSheet = false}) async {
+    final (rid, type) = getFavRidType;
     List<int?> addMediaIdsNew = [];
     List<int?> delMediaIdsNew = [];
     try {
@@ -278,8 +338,9 @@ mixin FavMixin on TripleMixin {
       delIds: delMediaIdsNew.join(','),
     );
     SmartDialog.dismiss();
+    if (isClosed || (rid, type) != getFavRidType) return false;
     if (result.isSuccess) {
-      Get.back();
+      if (closeSheet) Get.back();
       final newVal =
           addMediaIdsNew.isNotEmpty || favIds?.length != delMediaIdsNew.length;
       if (hasFav.value != newVal) {
@@ -287,8 +348,10 @@ mixin FavMixin on TripleMixin {
         hasFav.value = newVal;
       }
       SmartDialog.showToast('${newVal ? '' : '取消'}收藏成功');
+      return true;
     } else {
       result.toast();
+      return false;
     }
   }
 }

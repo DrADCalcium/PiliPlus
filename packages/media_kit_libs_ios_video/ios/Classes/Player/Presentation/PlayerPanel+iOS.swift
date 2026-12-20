@@ -7,6 +7,8 @@ import UIKit
 final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private let box = UIView()
   private let title = UILabel()
+  private var headerActions = [UIButton]()
+  private var footerActions = [UIButton]()
   private let close = UIButton(type: .system)
   private var library: PlayerLibrary?
   private let table = UITableView(frame: .zero, style: .plain)
@@ -59,6 +61,33 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       let slide = UIPanGestureRecognizer(target: self, action: #selector(slide(_:)))
       title.isUserInteractionEnabled = true
       title.addGestureRecognizer(slide)
+      for (index,row) in rows.enumerated() where !row.string("placement").isEmpty {
+        let button = UIButton(type: .system)
+        button.tag = index
+        let header = row.string("placement") == "header"
+        button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.setTitle(row.string("label"), for: .normal)
+        button.isEnabled = row["enabled"] as? Bool != false
+        button.tintColor = header ? tint : title.textColor
+        if header {
+          if row["icon"] != nil {
+            let icon = UILabel(frame: CGRect(x: 0,y: 0,width: 22,height: 22))
+            if PlayerIcons.apply(row,to: icon) {
+              let image = UIGraphicsImageRenderer(size: icon.bounds.size).image { _ in icon.drawText(in: icon.bounds) }
+              button.setImage(image.withRenderingMode(.alwaysTemplate),for: .normal)
+            }
+          }
+          headerActions.append(button)
+        } else {
+          button.backgroundColor = row.flag("selected") ? tint : title.textColor.withAlphaComponent(0.07)
+          if row.flag("selected") { button.tintColor = .white }
+          button.layer.cornerRadius = 17
+          footerActions.append(button)
+        }
+        button.addTarget(self, action: #selector(fixedAction(_:)), for: .touchUpInside)
+        box.addSubview(button)
+      }
       if options.flag("library") {
         let browser = PlayerLibrary(options: options, table: table, box: box, update: update)
         browser.finish = { [weak self] reply in self?.finishOnce(reply) }
@@ -80,7 +109,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       library.start()
     } else if let offset = options["offset"] as? NSNumber {
       table.contentOffset.y = max(0, min(CGFloat(offset.doubleValue), table.contentSize.height - table.bounds.height))
-    } else if let selected = rows.firstIndex(where: { $0.flag("selected") }) {
+    } else if let selected = rows.firstIndex(where: { $0.flag("selected") && $0.string("placement").isEmpty }) {
       table.scrollToRow(at: IndexPath(row: selected, section: 0), at: .middle, animated: false)
     }
     if !compact {
@@ -119,7 +148,21 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       title.frame = CGRect(x: 14, y: 0, width: max(1, w - 60), height: 45)
       close.frame = CGRect(x: w - 45, y: 0, width: 45, height: 45)
       if let library { library.layout(in: box.bounds, title: title) }
-      else { table.frame = CGRect(x: 0, y: 45, width: w, height: max(1, h - 45)) }
+      else {
+        var right = w - 45
+        for button in headerActions.reversed() {
+          let width = min(max(44,button.intrinsicContentSize.width + 10),w * 0.45)
+          right -= width
+          button.frame = CGRect(x: right,y: 0,width: width,height: 45)
+        }
+        title.frame.size.width = max(0,right - 20)
+        let footer: CGFloat = footerActions.isEmpty ? 0 : 58
+        let width = max(1,(w - 16) / CGFloat(max(1,footerActions.count)))
+        for (index,button) in footerActions.enumerated() {
+          button.frame = CGRect(x: 14 + CGFloat(index) * width, y: h - 47, width: max(1,width - 12), height: 36)
+        }
+        table.frame = CGRect(x: 0, y: 45, width: w, height: max(1, h - 45 - footer))
+      }
     }
   }
 
@@ -135,6 +178,8 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       cell.setNeedsLayout()
     }
   }
+
+  @objc private func fixedAction(_ button: UIButton) { complete(index: button.tag) }
 
   @objc func cancel() { complete(index: -1) }
   override func accessibilityPerformEscape() -> Bool { cancel(); return true }
@@ -159,6 +204,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, heightForRowAt path: IndexPath) -> CGFloat {
     let item = rows[path.row]
+    if !item.string("placement").isEmpty { return 0 }
     if compact { return 35 }
     if item.flag("slider") { return 76 }
     if item.flag("multiline") { return UITableView.automaticDimension }
@@ -232,7 +278,15 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     } else if row.flag("slider") || row.flag("toggle") {
       cell.selectionStyle = .none
       if row.flag("toggle") {
-        if cell.accessoryView == nil {
+        if row["check"] != nil {
+          let button = UIButton(type: .custom)
+          button.frame = CGRect(x: 0,y: 0,width: 36,height: 36)
+          button.tag = path.row
+          button.accessibilityLabel = row.string("label")
+          button.addTarget(self, action: #selector(check(_:)), for: .touchUpInside)
+          configureCheck(button, row)
+          cell.accessoryView = button
+        } else if cell.accessoryView == nil {
           let control = UISwitch()
           control.tag = path.row
           control.onTintColor = tint
@@ -262,6 +316,26 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     return cell
   }
 
+  private func configureCheck(_ button: UIButton, _ row: PlayerMap) {
+    let active = row.flag("value")
+    let icon = row[active ? "check":"empty"] as? PlayerMap ?? [:]
+    let text = UILabel()
+    let ok = PlayerIcons.apply(icon, to: text)
+    button.titleLabel?.font = text.font
+    button.setTitle(ok ? text.text : (active ? "☑" : "☐"), for: .normal)
+    button.setTitleColor(active ? tint : options.color("foreground", .label).withAlphaComponent(0.6), for: .normal)
+    button.accessibilityTraits = active ? [.button,.selected] : .button
+  }
+
+  @objc private func check(_ button: UIButton) {
+    let i = button.tag
+    guard rows.indices.contains(i), rows[i]["enabled"] as? Bool != false else { return }
+    let value = !rows[i].flag("value")
+    rows[i]["value"] = value
+    configureCheck(button, rows[i])
+    update(["index":i, "value":value, "ended":true])
+  }
+
   @objc private func toggled(_ control: UISwitch) {
     update(["index":control.tag, "value":control.isOn, "ended":true])
   }
@@ -273,7 +347,9 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
     tableView.deselectRow(at: path, animated: true)
-    if let toggle = tableView.cellForRow(at: path)?.accessoryView as? UISwitch {
+    if let box = tableView.cellForRow(at: path)?.accessoryView as? UIButton {
+      check(box)
+    } else if let toggle = tableView.cellForRow(at: path)?.accessoryView as? UISwitch {
       toggle.setOn(!toggle.isOn, animated: true)
       toggled(toggle)
     } else if !rows[path.row].flag("slider"), rows[path.row]["tappable"] as? Bool != false {

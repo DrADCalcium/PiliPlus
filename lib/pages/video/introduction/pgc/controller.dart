@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:PiliPlus/common/widgets/dialog/simple_dialog_option.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
@@ -87,7 +86,8 @@ class PgcIntroController extends CommonIntroController {
 
     super.onInit();
 
-    seasonIndex = pgcItem.seasons?.indexWhere((e) => e.seasonId == seasonId) ?? 0;
+    seasonIndex =
+        pgcItem.seasons?.indexWhere((e) => e.seasonId == seasonId) ?? 0;
     _updateEpisodeIndex(cid.value);
 
     _onGetPgcInfo();
@@ -147,114 +147,85 @@ class PgcIntroController extends CommonIntroController {
 
   // 分享视频
   @override
-  void actionShareVideo(BuildContext context) {
+  List<VideoShareAction> shareActions(BuildContext context) {
     String videoUrl =
         '${HttpString.baseUrl}/bangumi/play/ep$epId${videoDetailCtr.playedTimePos(false)}';
-    showDialog(
-      context: context,
-      builder: (_) => SimpleDialog(
-        clipBehavior: Clip.hardEdge,
-        contentPadding: const EdgeInsets.symmetric(vertical: 12),
-        children: [
-          DialogOption(
-            child: const Text('复制链接', style: TextStyle(fontSize: 14)),
-            onPressed: () {
-              Get.back();
-              Utils.copyText(videoUrl);
-            },
-          ),
-          DialogOption(
-            child: const Text('其它app打开', style: TextStyle(fontSize: 14)),
-            onPressed: () {
-              Get.back();
-              PiliAndroidHelper.openUrl(videoUrl);
-            },
-          ),
-          if (PlatformUtils.isMobile)
-            DialogOption(
-              child: const Text('分享视频', style: TextStyle(fontSize: 14)),
-              onPressed: () {
-                final item = findEpisode(cid.value);
-                Get.back();
-                ShareUtils.shareText(
-                  '${pgcItem.title} ${item.showTitle}'
-                  ' - $videoUrl',
-                );
+    return [
+      VideoShareAction('复制链接', () {
+        Utils.copyText(videoUrl);
+      }),
+      VideoShareAction('其它app打开', () {
+        PiliAndroidHelper.openUrl(videoUrl);
+      }),
+      if (PlatformUtils.isMobile)
+        VideoShareAction('分享视频', () {
+          final item = findEpisode(cid.value);
+
+          ShareUtils.shareText(
+            '${pgcItem.title} ${item.showTitle}'
+            ' - $videoUrl',
+          );
+        }),
+      if (isLogin)
+        VideoShareAction('分享至动态', () {
+          final item = findEpisode(cid.value);
+          showModalBottomSheet(
+            context: context,
+            isScrollControlled: true,
+            useSafeArea: true,
+            builder: (context) => RepostPanel(
+              rid: epId,
+              /*
+            1：番剧 // 4097
+            2：电影 // 4098
+            3：纪录片 // 4101
+            4：国创 // 4100
+            5：电视剧 // 4099
+            6：漫画
+            7：综艺 // 4099
+          */
+              dynType: switch (pgcItem.type) {
+                1 => 4097,
+                2 => 4098,
+                3 => 4101,
+                4 => 4100,
+                5 || 7 => 4099,
+                _ => -1,
               },
-            ),
-          if (isLogin)
-            DialogOption(
-              child: const Text('分享至动态', style: TextStyle(fontSize: 14)),
-              onPressed: () {
-                Get.back();
-                final item = findEpisode(cid.value);
-                showModalBottomSheet(
-                  context: context,
-                  isScrollControlled: true,
-                  useSafeArea: true,
-                  builder: (context) => RepostPanel(
-                    rid: epId,
-                    /*
-                    1：番剧 // 4097
-                    2：电影 // 4098
-                    3：纪录片 // 4101
-                    4：国创 // 4100
-                    5：电视剧 // 4099
-                    6：漫画
-                    7：综艺 // 4099
-                  */
-                    dynType: switch (pgcItem.type) {
-                      1 => 4097,
-                      2 => 4098,
-                      3 => 4101,
-                      4 => 4100,
-                      5 || 7 => 4099,
-                      _ => -1,
-                    },
-                    pic: pgcItem.cover,
-                    title: '${pgcItem.title}\n${item.showTitle}',
-                    uname: '',
-                    replyInfo: (
-                      oid: videoDetailCtr.aid,
-                      replyType: videoDetailCtr.videoType.replyType,
-                    ),
-                  ),
-                );
-              },
-            ),
-          if (isLogin)
-            DialogOption(
-              child: const Text(
-                '分享至消息',
-                style: TextStyle(fontSize: 14),
+              pic: pgcItem.cover,
+              title: '${pgcItem.title}\n${item.showTitle}',
+              uname: '',
+              replyInfo: (
+                oid: videoDetailCtr.aid,
+                replyType: videoDetailCtr.videoType.replyType,
               ),
-              onPressed: () {
-                Get.back();
-                try {
-                  final item = findEpisode(cid.value);
-                  final title =
-                      item.shareCopy ??
-                      '${pgcItem.title} ${item.showTitle ?? item.longTitle}';
-                  PageUtils.pmShare(
-                    context,
-                    content: {
-                      "id": epId.toString(),
-                      "title": title,
-                      "url": item.shareUrl,
-                      "headline": title,
-                      "source": 16,
-                      "thumb": item.cover,
-                      "source_desc": BiliUtils.pgcType2Label(pgcItem.type),
-                    },
-                  );
-                } catch (e) {
-                  SmartDialog.showToast(e.toString());
-                }
-              },
             ),
-        ],
-      ),
-    );
+          );
+        }),
+      if (isLogin)
+        VideoShareAction('分享至消息', () {
+          try {
+            final item = findEpisode(cid.value);
+            final title =
+                item.shareCopy ??
+                '${pgcItem.title} ${item.showTitle ?? item.longTitle}';
+            PageUtils.pmShare(
+              context,
+              content: {
+                "id": epId.toString(),
+                "title": title,
+                "url": item.shareUrl,
+                "headline": title,
+                "source": 16,
+                "thumb": item.cover,
+                "source_desc": BiliUtils.pgcType2Label(pgcItem.type),
+              },
+            );
+          } catch (e) {
+            SmartDialog.showToast(e.toString());
+          }
+        }),
+    ];
   }
 
   void _updateEpisodeIndex(int cid) {

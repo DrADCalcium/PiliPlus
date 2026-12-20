@@ -2,7 +2,7 @@ part of 'view.dart';
 
 extension _IosPlayerSettings on _PLVideoPlayerState {
   bool _dismissIosPanel() {
-    if (_composing || _nativeLibrary?.shown == true) {
+    if (_composing || _coinOpen || _nativeLibrary?.shown == true) {
       _hud.send('closePanel');
       return true;
     }

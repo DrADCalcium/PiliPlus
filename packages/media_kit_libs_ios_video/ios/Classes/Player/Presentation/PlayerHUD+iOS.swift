@@ -87,6 +87,9 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       guard let self, Self.registry.object(forKey: self.key) === self else { return result(nil) }
       let data = call.arguments as? [String: Any] ?? [:]
       switch call.method {
+      case "coins":
+        guard let controls = self.root.controls else { return result(nil) }
+        controls.showCoins(data, result: result)
       case "compose":
         guard let controls = self.root.controls else { return result(nil) }
         controls.compose(data, result: result)

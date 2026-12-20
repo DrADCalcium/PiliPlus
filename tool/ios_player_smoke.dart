@@ -327,6 +327,39 @@ Future<void> testHUD(void Function(String) record) async {
     }
   }
   record('Swift VOD and live composer drafts OK');
+  final coins = overlay.invokeMapMethod('coins', {
+    'two': true,
+    'oneEnabled': true,
+    'twoEnabled': false,
+    'text': '已投1枚硬币',
+    'images': {
+      'one': 'assets/images/paycoins/ic_coins_one.png',
+      'two': 'assets/images/paycoins/ic_coins_two.png',
+      'single': 'assets/images/paycoins/ic_22_mario.png',
+      'close': 'assets/images/paycoins/ic_panel_close.png',
+      'box': 'assets/images/paycoins/ic_pay_coins_box.png',
+      'invalid': '../invalid.png',
+    },
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 250));
+  final artwork = (await overlay.invokeMapMethod('diagnostics'))?['coinAssets'];
+  await overlay.invokeMethod('closePanel');
+  if ((await coins) != null || artwork != 5) {
+    throw StateError('Coin panel cancellation or artwork lookup failed ($artwork)');
+  }
+  final fav = overlay.invokeMapMethod('panel', {
+    'request': 8, 'title': '添加到收藏夹',
+    'rows': [
+      {'label':'新建收藏夹', 'placement':'header'},
+      {'label':'默认收藏夹', 'toggle':true,'value':true,'check':play,'empty':play},
+      {'label':'取消', 'placement':'footer'},
+      {'label':'完成', 'selected':true, 'placement':'footer'},
+    ],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 150));
+  await overlay.invokeMethod('closePanel');
+  if ((await fav)?['index'] != -1) throw StateError('Favorite cancellation');
+  record('Swift coin artwork and favorite cancellation OK');
   final library = overlay.invokeMapMethod('panel', {
     'request': 10,
     'library': true,
