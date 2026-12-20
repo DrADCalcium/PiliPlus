@@ -5,7 +5,6 @@ import 'dart:math' show min;
 import 'dart:ui';
 
 import 'package:PiliPlus/common/style.dart';
-import 'package:PiliPlus/common/widgets/pair.dart';
 import 'package:PiliPlus/common/widgets/progress_bar/segment_progress_bar.dart';
 import 'package:PiliPlus/common/widgets/scaffold/mini_scaffold.dart';
 import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pbenum.dart'
@@ -18,10 +17,8 @@ import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/user.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
-import 'package:PiliPlus/models/common/sponsor_block/action_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/post_segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_model.dart';
-import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/source_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
@@ -36,12 +33,14 @@ import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/models_new/video/video_pbp/data.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
+import 'package:PiliPlus/models_new/video/video_stein_edgeinfo/choice.dart';
 import 'package:PiliPlus/models_new/video/video_stein_edgeinfo/data.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/pages/audio/view.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/search/widgets/search_text.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
+import 'package:PiliPlus/pages/video/post_panel/preview.dart';
 import 'package:PiliPlus/pages/video/download_panel/view.dart';
 import 'package:PiliPlus/pages/video/introduction/pgc/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/controller.dart';
@@ -1510,6 +1509,29 @@ class VideoDetailController extends GetxController
   @override
   Future<void> seekTo(Duration duration) => plPlayerController.seekTo(duration);
 
+  String promptTitle(Object item) => item is SegmentModel
+      ? '跳过: ${item.segmentType.shortTitle}'
+      : '上次看到第${(item as int) + 1}P，点击跳转';
+
+  void activatePrompt(Object item, {bool dismiss = false}) {
+    final index = listData.indexOf(item);
+    if (index < 0) return;
+    onRemoveItem(index, item);
+    if (dismiss) return;
+    if (item is int) {
+      try {
+        final part = ugcIntroCtr.videoDetail.value.pages![item];
+        ugcIntroCtr.onChangeEpisode(part);
+        SmartDialog.showToast('已跳至第${item + 1}P');
+      } catch (e) {
+        if (kDebugMode) debugPrint('切换分集失败');
+        SmartDialog.showToast('跳转失败');
+      }
+    } else if (item is SegmentModel) {
+      onSkip(item);
+    }
+  }
+
   @override
   Widget buildItem(Object item, Animation<double> animation) {
     final theme = ThemeUtils.theme;
@@ -1527,7 +1549,7 @@ class VideoDetailController extends GetxController
           child: GestureDetector(
             onHorizontalDragUpdate: (DragUpdateDetails details) {
               if (details.delta.dx < 0) {
-                onRemoveItem(listData.indexOf(item), item);
+                activatePrompt(item, dismiss: true);
               }
             },
             child: SearchText(
@@ -1537,25 +1559,8 @@ class VideoDetailController extends GetxController
               textColor: theme.colorScheme.onSecondaryContainer,
               padding: const .symmetric(horizontal: 8, vertical: 4),
               fontSize: 14,
-              text: item is SegmentModel
-                  ? '跳过: ${item.segmentType.shortTitle}'
-                  : '上次看到第${(item as int) + 1}P，点击跳转',
-              onTap: (_) {
-                if (item is int) {
-                  try {
-                    final part = ugcIntroCtr.videoDetail.value.pages![item];
-                    ugcIntroCtr.onChangeEpisode(part);
-                    SmartDialog.showToast('已跳至第${item + 1}P');
-                  } catch (e) {
-                    if (kDebugMode) debugPrint('切换分集失败');
-                    SmartDialog.showToast('跳转失败');
-                  }
-                  onRemoveItem(listData.indexOf(item), item);
-                } else if (item is SegmentModel) {
-                  onSkip(item);
-                  onRemoveItem(listData.indexOf(item), item);
-                }
-              },
+              text: promptTitle(item),
+              onTap: (_) => activatePrompt(item),
             ),
           ),
         ),
@@ -5819,18 +5824,30 @@ class VideoDetailController extends GetxController
   }
 
   late final List<PostSegmentModel> postList = <PostSegmentModel>[];
+  SegmentPreview? _preview;
+
+  Future<void> previewSegment(PostSegmentModel item) async {
+    final p = plPlayerController;
+    final original = cid.value;
+    final epoch = p.outputEpoch.value;
+    final intent = p.intentRevision;
+    _preview?.cancel();
+    final preview = _preview = SegmentPreview(
+      listen: p.addPositionListener,
+      unlisten: p.removePositionListener,
+      seek: p.seekTo,
+      valid: () => !isClosed && original == cid.value &&
+          epoch == p.outputEpoch.value && !_isControlledVerification,
+      resume: () async {
+        if (!p.enginePlaying && p.intentRevision == intent) await p.play();
+      },
+    );
+    await preview.start(item.segment.first, item.segment.second);
+  }
+
   void onBlock(BuildContext context) {
     if (postList.isEmpty) {
-      postList.add(
-        PostSegmentModel(
-          segment: Pair(
-            first: 0,
-            second: plPlayerController.positionInMilliseconds / 1000,
-          ),
-          category: SegmentType.sponsor,
-          actionType: ActionType.skip,
-        ),
-      );
+      postList.add(PostSegmentModel.at(plPlayerController.positionInMilliseconds / 1000));
     }
     if (plPlayerController.isFullScreen.value || showVideoSheet) {
       final child = PostPanel(
@@ -6028,8 +6045,38 @@ class VideoDetailController extends GetxController
   int? graphVersion;
   EdgeInfoData? steinEdgeInfo;
   late final RxBool showSteinEdgeInfo = false.obs;
+  int _edgeRevision = 0;
+
+  bool get hasIosControls {
+    plPlayerController.outputEpoch.value;
+    return IosPlayerOptions.current.useControls &&
+        plPlayerController.iosPresentationEngine != null &&
+        plPlayerController.iosViewport != null && !isLocalVerificationActive;
+  }
+
+  List<Choice> get interactiveChoices => showSteinEdgeInfo.value
+      ? steinEdgeInfo?.edges?.questions?.firstOrNull?.choices ?? const []
+      : const [];
+
+  Future<void> selectInteractiveChoice(Choice choice) async {
+    if (!interactiveChoices.contains(choice)) return;
+    final revision = _edgeRevision;
+    showSteinEdgeInfo.value = false;
+    final changed = await ugcIntroCtr.onChangeEpisode(choice, isStein: true);
+    if (isClosed) return;
+    if (!changed) {
+      if (_edgeRevision == revision) showSteinEdgeInfo.value = true;
+      return;
+    }
+    if ((choice.cid == null || cid.value == choice.cid) &&
+        _edgeRevision == revision + 1) {
+      await getSteinEdgeInfo(choice.id);
+    }
+  }
 
   Future<void> getSteinEdgeInfo([int? edgeId]) async {
+    final revision = ++_edgeRevision;
+    final source = cid.value;
     steinEdgeInfo = null;
     try {
       final res = await Request().get(
@@ -6040,6 +6087,7 @@ class VideoDetailController extends GetxController
           'edge_id': ?edgeId,
         },
       );
+      if (isClosed || source != cid.value || revision != _edgeRevision) return;
       if (res.data['code'] == 0) {
         steinEdgeInfo = EdgeInfoData.fromJson(res.data['data']);
       } else {
@@ -6205,6 +6253,7 @@ class VideoDetailController extends GetxController
 
   @override
   void onClose() {
+    _preview?.cancel();
     final wasVerification = _isControlledVerification;
     _pageShown = false;
     _iosPipSwitching = false;
@@ -6269,6 +6318,8 @@ class VideoDetailController extends GetxController
   }
 
   void onReset({bool isStein = false}) {
+    _preview?.cancel();
+    postList.clear();
     final wasVerification = _isControlledVerification;
     _cancelPendingPlayback();
     _resetTrackState();
@@ -6280,6 +6331,11 @@ class VideoDetailController extends GetxController
     defaultST = null;
     videoUrl = null;
     audioUrl = null;
+
+    // Clear buttons that refer to the previous CID before opening a new one.
+    while (listData.isNotEmpty) {
+      onRemoveItem(listData.length - 1, listData.last);
+    }
 
     // danmaku
     savedDanmaku = null;
@@ -6319,6 +6375,7 @@ class VideoDetailController extends GetxController
       if (!isStein) {
         graphVersion = null;
       }
+      ++_edgeRevision;
       steinEdgeInfo = null;
       showSteinEdgeInfo.value = false;
     }

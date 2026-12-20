@@ -131,6 +131,37 @@ extension _IosControlBinding on _PLVideoPlayerState {
             });
             return const SizedBox.shrink();
           }),
+          if (!p.isLive)
+            Obx(() {
+              final detail = videoDetailController;
+              detail.promptRevision.value;
+              final choices = detail.interactiveChoices;
+              final revision = _inlineActions.begin();
+              _hud.set('prompts', {
+                'revision': revision,
+                'background': colorScheme.secondaryContainer
+                    .withValues(alpha: 0.8)
+                    .toARGB32(),
+                'foreground': colorScheme.onSecondaryContainer.toARGB32(),
+                'font': MediaQuery.textScalerOf(context).scale(14),
+                'choices': [
+                  for (final choice in choices)
+                    _inlineActions.add(
+                      choice.option ?? '',
+                      () => detail.selectInteractiveChoice(choice),
+                    ),
+                ],
+                'skips': [
+                  for (final item in detail.listData)
+                    _inlineActions.add(
+                      detail.promptTitle(item),
+                      () => detail.activatePrompt(item),
+                      dismiss: () => detail.activatePrompt(item, dismiss: true),
+                    ),
+                ],
+              });
+              return const SizedBox.shrink();
+            }),
           Obx(() {
             final busy = p.isBuffering.value;
             final level = p.volume.value;

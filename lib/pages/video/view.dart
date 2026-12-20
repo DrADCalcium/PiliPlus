@@ -1622,24 +1622,29 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
         if (videoDetailController.plPlayerController.enableBlock ||
             videoDetailController.continuePlayingPart)
-          Positioned(
-            left: 16,
-            bottom: isFullScreen ? max(75, maxHeight * 0.25) : 75,
-            width: MediaQuery.textScalerOf(context).scale(120),
-            child: AnimatedList(
-              padding: EdgeInsets.zero,
-              key: videoDetailController.listKey,
-              reverse: true,
-              shrinkWrap: true,
-              initialItemCount: videoDetailController.listData.length,
-              itemBuilder: (context, index, animation) {
-                return videoDetailController.buildItem(
-                  videoDetailController.listData[index],
-                  animation,
-                );
-              },
-            ),
-          ),
+          Obx(() {
+            if (videoDetailController.hasIosControls) {
+              return const SizedBox.shrink();
+            }
+            return Positioned(
+              left: 16,
+              bottom: isFullScreen ? max(75, maxHeight * 0.25) : 75,
+              width: MediaQuery.textScalerOf(context).scale(120),
+              child: AnimatedList(
+                padding: EdgeInsets.zero,
+                key: videoDetailController.listKey,
+                reverse: true,
+                shrinkWrap: true,
+                initialItemCount: videoDetailController.listData.length,
+                itemBuilder: (context, index, animation) {
+                  return videoDetailController.buildItem(
+                    videoDetailController.listData[index],
+                    animation,
+                  );
+                },
+              ),
+            );
+          }),
 
         // for debug
         // Positioned(
@@ -1674,7 +1679,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         // ),
         Obx(
           () {
-            if (videoDetailController.showSteinEdgeInfo.value) {
+            if (!videoDetailController.hasIosControls &&
+                videoDetailController.showSteinEdgeInfo.value) {
               try {
                 return Align(
                   alignment: Alignment.bottomCenter,
@@ -1713,11 +1719,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
                               onPressed: () {
-                                ugcIntroController.onChangeEpisode(
-                                  item,
-                                  isStein: true,
-                                );
-                                videoDetailController.getSteinEdgeInfo(item.id);
+                                videoDetailController.selectInteractiveChoice(item);
                               },
                               child: Text(item.option!),
                             );

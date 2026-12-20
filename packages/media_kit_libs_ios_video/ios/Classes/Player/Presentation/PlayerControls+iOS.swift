@@ -34,6 +34,7 @@ final class PlayerControls: UIView {
   private let skipLabel = UILabel()
   private let skipFade = CAGradientLayer()
   private let restore = UIButton(type: .system)
+  private lazy var prompts = PlayerPrompts(emit: emit)
   private let preview = UIImageView()
   private let retry = UIButton(type: .system)
   private var message: UIView?
@@ -171,6 +172,7 @@ final class PlayerControls: UIView {
     retry.addTarget(self, action: #selector(reload), for: .touchUpInside)
     retry.isHidden = true
     addSubview(retry)
+    addSubview(prompts)
     gestures = PlayerGestures(self)
     for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
       listeners.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -212,6 +214,8 @@ final class PlayerControls: UIView {
     let inset = area
     let w = max(0, bounds.width - inset.left - inset.right)
     let h = bounds.height
+    prompts.frame = bounds
+    prompts.setControls(visible: presented, locked: config.flag("lock"), full: config.flag("full"), insets: inset)
     let pad: CGFloat = live ? 14 : 10
     let topHeight: CGFloat = 58 + inset.top + (extraRow ? 34 : 0)
     let bottomHeight: CGFloat = (live ? 60 : 79) + inset.bottom
@@ -316,6 +320,7 @@ final class PlayerControls: UIView {
   func update(_ method: String, _ values: PlayerMap) -> Any? {
     switch method {
     case "controls": configure(values)
+    case "prompts": prompts.show(values)
     case "markers":
       progressConfig = values
       progress.configure(values)
@@ -353,7 +358,7 @@ final class PlayerControls: UIView {
     case "dmClose": if !dismissMessage() { canvas.resume() }
     case "diagnostics":
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
-      return ["controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,
+      return ["controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil
     }

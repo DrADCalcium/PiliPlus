@@ -1,9 +1,5 @@
-import 'dart:async';
-import 'dart:math';
-
 import 'package:PiliPlus/common/widgets/button/icon_button.dart';
 import 'package:PiliPlus/common/widgets/loading_widget/loading_widget.dart';
-import 'package:PiliPlus/common/widgets/pair.dart';
 import 'package:PiliPlus/common/widgets/scaffold/simple_scaffold.dart';
 import 'package:PiliPlus/common/widgets/view_insets_safe_area.dart';
 import 'package:PiliPlus/http/loading_state.dart';
@@ -17,7 +13,6 @@ import 'package:PiliPlus/pages/video/post_panel/popup_menu_text.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -42,15 +37,42 @@ class PostPanel extends CommonSlidePage {
     required PostSegmentModel item,
     required double value,
   }) {
-    if (isFirst) {
-      item.segment.first = value;
-    } else {
-      item.segment.second = value;
+    item.setTime(isFirst, value);
+  }
+
+  static Future<bool> submit(
+    VideoDetailController detail,
+    double duration,
+  ) async {
+    final selected = List<PostSegmentModel>.of(detail.postList);
+    if (selected.isEmpty || selected.any((item) => !item.accepts(duration))) {
+      SmartDialog.showToast('请检查片段的起止时间和分类');
+      return false;
     }
-    if (item.category == SegmentType.poi_highlight ||
-        item.actionType == ActionType.full) {
-      item.segment.second = value;
+    final source = detail.cid.value;
+    final bvid = detail.bvid;
+    try {
+      final res = await SponsorBlock.postSkipSegments(
+        bvid: bvid,
+        cid: source,
+        videoDuration: duration,
+        segments: selected,
+      );
+      if (detail.isClosed || source != detail.cid.value || bvid != detail.bvid) {
+        return false;
+      }
+      if (res case Success(:final response)) {
+        SmartDialog.showToast('提交成功');
+        detail.postList.removeWhere(selected.contains);
+        detail.handleSBData(response);
+        if (detail.blockListener == null) detail.initSkip();
+        return true;
+      }
+      SmartDialog.showToast('提交失败: $res');
+    } catch (_) {
+      SmartDialog.showToast('提交失败，请重试');
     }
+    return false;
   }
 
   static Widget segmentWidget(
@@ -197,26 +219,13 @@ class PostPanel extends CommonSlidePage {
                   );
                 }
                 if (res != null) {
-                  try {
-                    List<num> split = res
-                        .split(':')
-                        .reversed
-                        .map(num.parse)
-                        .toList();
-                    double duration = 0;
-                    for (int i = 0; i < split.length; i++) {
-                      duration += split[i] * pow(60, i);
-                    }
-                    if (duration <= videoDuration) {
-                      updateSegment(
-                        isFirst: isFirst,
-                        item: item,
-                        value: duration,
-                      );
-                      (context as Element).markNeedsBuild();
-                    }
-                  } catch (e) {
-                    if (kDebugMode) debugPrint(e.toString());
+                  final seconds = PostSegmentModel.parseTime(
+                    res,
+                    videoDuration,
+                  );
+                  if (seconds != null && context.mounted) {
+                    updateSegment(isFirst: isFirst, item: item, value: seconds);
+                    (context as Element).markNeedsBuild();
                   }
                 }
               },
@@ -265,17 +274,7 @@ class _PostPanelState extends State<PostPanel>
               tooltip: '添加片段',
               onPressed: () {
                 setState(() {
-                  list.insert(
-                    0,
-                    PostSegmentModel(
-                      segment: Pair(
-                        first: 0,
-                        second: currentPos(),
-                      ),
-                      category: SegmentType.sponsor,
-                      actionType: ActionType.skip,
-                    ),
-                  );
+                  list.insert(0, PostSegmentModel.at(currentPos()));
                 });
               },
               icon: const Icon(Icons.add),
@@ -355,23 +354,9 @@ class _PostPanelState extends State<PostPanel>
 
   Future<void> _onPost() async {
     Get.back();
-    final res = await SponsorBlock.postSkipSegments(
-      bvid: videoDetailController.bvid,
-      cid: videoDetailController.cid.value,
-      videoDuration: videoDuration,
-      segments: list,
-    );
-
-    if (res case Success(:final response)) {
+    if (await PostPanel.submit(videoDetailController, videoDuration) &&
+        mounted) {
       Get.back();
-      SmartDialog.showToast('提交成功');
-      list.clear();
-      videoDetailController.handleSBData(response);
-      if (videoDetailController.blockListener == null) {
-        videoDetailController.initSkip();
-      }
-    } else {
-      SmartDialog.showToast('提交失败: $res');
     }
   }
 
@@ -411,38 +396,9 @@ class _PostPanelState extends State<PostPanel>
                       title: '分类',
                       value: () => item.category,
                       onSelected: (e) {
-                        bool flag = false;
-                        if (item.category == SegmentType.exclusive_access ||
-                            item.category == SegmentType.poi_highlight) {
-                          flag = true;
-                        }
-                        item.category = e;
-                        List<ActionType> constraintList = e.toActionType;
-                        if (!constraintList.contains(item.actionType)) {
-                          item.actionType = constraintList.first;
-                          flag = true;
-                        }
-                        switch (e) {
-                          case SegmentType.poi_highlight:
-                            PostPanel.updateSegment(
-                              isFirst: false,
-                              item: item,
-                              value: item.segment.first,
-                            );
-                            break;
-                          case SegmentType.exclusive_access:
-                            PostPanel.updateSegment(
-                              isFirst: true,
-                              item: item,
-                              value: 0,
-                            );
-                            break;
-                          default:
-                        }
-                        if (flag) {
-                          (context as Element).markNeedsBuild();
-                        }
-                        return flag;
+                        item.setCategory(e);
+                        (context as Element).markNeedsBuild();
+                        return true;
                       },
                       itemBuilder: (context) => SegmentType.values
                           .map(
@@ -456,23 +412,9 @@ class _PostPanelState extends State<PostPanel>
                       title: '行为类别',
                       value: () => item.actionType,
                       onSelected: (e) {
-                        bool flag = false;
-                        if (item.actionType == ActionType.full) {
-                          flag = true;
-                        }
-                        item.actionType = e;
-                        if (e == ActionType.full) {
-                          flag = true;
-                          PostPanel.updateSegment(
-                            isFirst: true,
-                            item: item,
-                            value: 0,
-                          );
-                        }
-                        if (flag) {
-                          (context as Element).markNeedsBuild();
-                        }
-                        return flag;
+                        item.setAction(e);
+                        (context as Element).markNeedsBuild();
+                        return true;
                       },
                       itemBuilder: (context) => ActionType.values
                           .map(
@@ -514,47 +456,7 @@ class _PostPanelState extends State<PostPanel>
             size: 26,
             tooltip: '预览',
             icon: const Icon(Icons.preview_outlined),
-            onPressed: () async {
-              final player = plPlayerController.videoPlayerController;
-              if (player != null) {
-                final start = (item.segment.first * 1000).round();
-                Future<void> seekTo() => plPlayerController.seekTo(
-                  Duration(milliseconds: (item.segment.second * 1000).round()),
-                );
-                if (start <= 0) {
-                  seekTo();
-                  if (!player.state.playing) {
-                    await plPlayerController.play();
-                  }
-                  return;
-                }
-                final seek = max(0, start - 2000);
-                await plPlayerController.seekTo(Duration(milliseconds: seek));
-                if (!player.state.playing) {
-                  await plPlayerController.play();
-                }
-                if (start > seek) {
-                  final posSub = player.stream.position.listen(
-                    null,
-                    cancelOnError: true,
-                  );
-                  final timer = Timer(
-                    const Duration(seconds: 10),
-                    posSub.cancel,
-                  );
-                  final duration = Duration(milliseconds: start);
-                  posSub.onData((pos) {
-                    if (pos >= duration) {
-                      seekTo();
-                      timer.cancel();
-                      posSub.cancel();
-                    }
-                  });
-                } else {
-                  seekTo();
-                }
-              }
-            },
+            onPressed: () => videoDetailController.previewSegment(item),
           ),
         ),
       ],

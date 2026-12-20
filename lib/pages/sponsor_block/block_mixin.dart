@@ -11,7 +11,6 @@ import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart' show ValueChanged, kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -46,6 +45,8 @@ mixin BlockMixin on GetxController {
   Timer? _skipTimer;
   late final listKey = GlobalKey<AnimatedListState>();
   late final List<Object> listData = [];
+  late final promptRevision = 0.obs;
+  List<SegmentModel> get playbackSegments => List.unmodifiable(_segmentList);
 
   RxString? get videoLabel => null;
   Player? get player;
@@ -205,6 +206,7 @@ mixin BlockMixin on GetxController {
   void onAddItem(Object item) {
     if (listData.contains(item)) return;
     listData.insert(0, item);
+    ++promptRevision.value;
     listKey.currentState?.insertItem(0);
     _skipTimer ??= Timer.periodic(const Duration(seconds: 4), (_) {
       if (listData.isNotEmpty) {
@@ -214,21 +216,15 @@ mixin BlockMixin on GetxController {
   }
 
   void onRemoveItem(int index, Object item) {
-    EasyThrottle.throttle(
-      'onRemoveItem',
-      const Duration(milliseconds: 500),
-      () {
-        try {
-          listData.removeAt(index);
-          if (listData.isEmpty) {
-            _stopSkipTimer();
-          }
-          listKey.currentState?.removeItem(
-            index,
-            (context, animation) => buildItem(item, animation),
-          );
-        } catch (_) {}
-      },
+    // A timer, swipe and tap can arrive in the same frame. Only remove
+    // the original entry and never suppress removal of a different prompt.
+    if (index < 0 || index >= listData.length || listData[index] != item) return;
+    listData.removeAt(index);
+    ++promptRevision.value;
+    if (listData.isEmpty) _stopSkipTimer();
+    listKey.currentState?.removeItem(
+      index,
+      (context, animation) => buildItem(item, animation),
     );
   }
 

@@ -7,6 +7,8 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     switch (action) {
       case 'action':
         _iosButton(args['id'] as String, phase as String);
+      case 'prompt':
+        if (!p.isLive && !p.controlsLock.value) _inlineActions.handle(args);
       case 'loadEmotes':
         if (_composing && args['serial'] == _draftSerial && p.isLive) {
           _iosLoadEmotes(_draftSerial);
@@ -406,9 +408,9 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       case 'cast':
         videoDetailController.onCast();
       case 'postSegment':
-        videoDetailController.onBlock(context);
+        _iosEditSegments();
       case 'segments':
-        videoDetailController.showSBDetail();
+        _iosSegments();
       case 'coin':
         introController.actionCoinVideo();
       case 'favorite':

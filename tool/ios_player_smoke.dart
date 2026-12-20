@@ -252,10 +252,34 @@ Future<void> testHUD(void Function(String) record) async {
       (result?['controls'] as List?)?.length != 4) {
     throw StateError('Native controls unavailable $result');
   }
+  await overlay.invokeMethod('prompts', {
+    'revision': 1,
+    'choices': [
+      {'index': 0, 'label': '分支一'},
+      {'index': 1, 'label': '分支二'},
+    ],
+    'skips': [
+      {'index': 2, 'label': '跳过片头', 'dismiss': true},
+    ],
+  });
+  if ((await overlay.invokeMapMethod('diagnostics'))?['prompts'] != 3) {
+    throw StateError('Missing interactive or skip prompt');
+  }
+  await overlay.invokeMethod('prompts', {'revision': 2});
+  if ((await overlay.invokeMapMethod('diagnostics'))?['prompts'] != 0) {
+    throw StateError('Stale interactive controls');
+  }
+  record('Swift interactive prompts and skip reset OK');
   final sheet = overlay.invokeMapMethod('panel', {
     'title': '测试',
     'rows': [
-      {'label': '字幕设置'},
+      {
+        'label': '片段信息',
+        'dot': 0xffff1122,
+        'buttons': [
+          {'label': '跳转', 'icon': Icons.my_location.codePoint},
+        ],
+      },
       {'label': '字号', 'slider': true, 'value': 0.4},
     ],
   });

@@ -40,6 +40,38 @@ PlayerFields iosButton(
   if (selected) 'selected': true,
 };
 
+/// A visible chip can be handled only once. Replacing any set of chips
+/// invalidates all touches that began against the earlier set.
+class IosInlineActions {
+  int _revision = 0;
+  final _entries = <int, ({VoidCallback tap, VoidCallback? dismiss})>{};
+  int begin() {
+    _entries.clear();
+    return ++_revision;
+  }
+
+  PlayerFields add(String text, VoidCallback tap, {VoidCallback? dismiss}) {
+    final id = _entries.length;
+    _entries[id] = (tap: tap, dismiss: dismiss);
+    return {'label': text, 'index': id, 'dismiss': dismiss != null};
+  }
+
+  void handle(Map data) {
+    final id = data['index'];
+    if (data['revision'] != _revision || id is! int) return;
+    final action = _entries[id];
+    if (action == null) return;
+    if (data['dismiss'] == true) {
+      if (action.dismiss == null) return;
+      _entries.remove(id);
+      action.dismiss!();
+    } else {
+      _entries.remove(id);
+      action.tap();
+    }
+  }
+}
+
 /// Row actions are deliberately kept on the business side. The native view
 /// only receives an index, never a login, a media URL or a token.
 final class IosMenuItem {
@@ -54,8 +86,14 @@ final class IosMenuItem {
     this.tap,
     this.hold,
     this.liveNote,
+    this.buttons = const [],
+    Color? dot,
   }) : change = null,
        data = {
+         if (buttons.isNotEmpty)
+           'buttons': [for (final action in buttons) action.data],
+         if (buttons.isNotEmpty) 'tappable': tap != null,
+         if (dot != null) 'dot': dot.toARGB32(),
          'label': label,
          'note': ?liveNote?.value ?? note,
          'enabled': enabled,
@@ -81,6 +119,7 @@ final class IosMenuItem {
          'note': ?note,
          if (icon != null) ...iosGlyph(icon),
        },
+       buttons = const [],
        liveNote = null,
        tap = null,
        hold = null,
@@ -112,6 +151,7 @@ final class IosMenuItem {
          'unit': unit,
          'factor': factor,
        },
+       buttons = const [],
        liveNote = null,
        tap = null,
        hold = null,
@@ -119,6 +159,7 @@ final class IosMenuItem {
          if (value is num && (end || continuous)) changed(value.toDouble());
        });
 
+  final List<IosMenuItem> buttons;
   final ValueNotifier<String?>? liveNote;
   final PlayerFields data;
   final VoidCallback? tap;
@@ -210,7 +251,13 @@ final class IosMenu {
     if (index is! int || index < 0 || index >= items.length) return false;
     final row = items[index];
     if (row.data['enabled'] == false) return false;
-    if (result['phase'] == 'hold') {
+    if (result['phase'] == 'button') {
+      final id = result['button'];
+      if (id is! int || id < 0 || id >= row.buttons.length) return false;
+      final button = row.buttons[id];
+      if (button.data['enabled'] == false) return false;
+      button.tap?.call();
+    } else if (result['phase'] == 'hold') {
       row.hold?.call();
     } else {
       row.tap?.call();

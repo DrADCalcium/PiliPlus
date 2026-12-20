@@ -188,7 +188,13 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     cell.detailTextLabel?.numberOfLines = row.flag("multiline") ? 0 : 2
     cell.detailTextLabel?.font = .systemFont(ofSize: 12)
     cell.imageView?.image = nil
-    if row["icon"] != nil {
+    if row["dot"] != nil {
+      let dot = row.color("dot")
+      cell.imageView?.image = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).image { context in
+        context.cgContext.setFillColor(dot.cgColor)
+        context.cgContext.fillEllipse(in: CGRect(x: 1,y: 1,width: 10,height: 10))
+      }
+    } else if row["icon"] != nil {
       let label = UILabel(frame: CGRect(x: 0, y: 0, width: 25, height: 25))
       label.textAlignment = .center
       label.textColor = foreground
@@ -199,7 +205,31 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       }
     }
     cell.accessoryType = selected ? .checkmark : (row.flag("detail") ? .disclosureIndicator : .none)
-    if row.flag("slider") || row.flag("toggle") {
+    if !fixed { cell.accessoryView = nil }
+    if let actions = row["buttons"] as? [PlayerMap], !actions.isEmpty {
+      let bar = UIView(frame: CGRect(x: 0, y: 0, width: CGFloat(actions.count) * 36, height: 36))
+      for (i, item) in actions.enumerated() {
+        let button = UIButton(type: .custom)
+        button.frame = CGRect(x: CGFloat(i) * 36, y: 0, width: 36, height: 36)
+        let text = UILabel()
+        let icon = PlayerIcons.apply(item, to: text)
+        button.titleLabel?.font = text.font
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.setTitle(icon ? text.text : item.string("label"), for: .normal)
+        button.setTitleColor(foreground, for: .normal)
+        button.setTitleColor(tint, for: .highlighted)
+        button.setTitleColor(foreground.withAlphaComponent(0.35), for: .disabled)
+        button.isEnabled = item["enabled"] as? Bool != false
+        button.accessibilityLabel = item.string("label")
+        button.addAction(UIAction { [weak self] _ in
+          guard let self else { return }
+          self.finishOnce(["index":path.row,"button":i,"phase":"button","offset":self.table.contentOffset.y])
+        }, for: .touchUpInside)
+        bar.addSubview(button)
+      }
+      cell.accessoryView = bar
+      if !row.flag("tappable") { cell.selectionStyle = .none }
+    } else if row.flag("slider") || row.flag("toggle") {
       cell.selectionStyle = .none
       if row.flag("toggle") {
         if cell.accessoryView == nil {
@@ -246,7 +276,9 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     if let toggle = tableView.cellForRow(at: path)?.accessoryView as? UISwitch {
       toggle.setOn(!toggle.isOn, animated: true)
       toggled(toggle)
-    } else if !rows[path.row].flag("slider") { complete(index: path.row) }
+    } else if !rows[path.row].flag("slider"), rows[path.row]["tappable"] as? Bool != false {
+      complete(index: path.row)
+    }
   }
 }
 

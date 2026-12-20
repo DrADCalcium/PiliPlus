@@ -159,6 +159,29 @@ void main() {
     },
   );
 
+  test('Inline action is exclusive and validates the button index', () async {
+    final events = <String>[];
+    for (final i in [1, 2, -1, 0]) {
+      final sheet = open([
+        IosMenuItem(
+          '投票',
+          tap: () => events.add('vote'),
+          buttons: [
+            IosMenuItem('跳转', tap: () => events.add('seek')),
+            IosMenuItem(
+              '禁用',
+              enabled: false,
+              tap: () => events.add('disabled'),
+            ),
+          ],
+        ),
+      ]);
+      replies.last.complete({'phase': 'button', 'button': i, 'index': 0});
+      expect(await sheet, i == 0);
+    }
+    expect(events, ['seek']);
+  });
+
   test('bottom bar order uses all 14 actions at the 500 point breakpoint', () {
     for (final width in [499.0, 500.0, 501.0]) {
       for (final full in [false, true]) {
