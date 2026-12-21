@@ -16,7 +16,25 @@ struct PlayerTests {
     testGeometry()
     testOverlay()
     testControls()
+    testTiming()
     print("Native player tests passed")
+  }
+
+  static func testTiming() {
+    var timing = PlayerTiming()
+    timing.begin(1, now: 0)
+    timing.begin(2, now: 3_000_000)
+    timing.finish(1, success: true, now: 9_000_000)
+    timing.finish(2, success: true, now: 10_000_000)
+    timing.finish(2, success: true)
+    timing.begin(3)
+    timing.finish(3, success: false)
+    precondition(timing.samples == [7] && timing.completed == 1)
+    for n in 4...80 {
+      timing.begin(n, now: 0)
+      timing.finish(n, success: true, now: UInt64(n) * 1_000_000)
+    }
+    precondition(timing.samples == Array(21...80) && timing.completed == 78)
   }
 
   static func testControls() {

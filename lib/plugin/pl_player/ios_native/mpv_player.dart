@@ -353,6 +353,12 @@ final class IosMpvPlayer extends PlatformPlayer implements NativePlayer {
     });
   }
 
+  Future<Map?> performance() async {
+    final source = _source;
+    final data = await _send<Map>('performance');
+    return disposed || source != _source ? null : data;
+  }
+
   Future<void> refresh({bool evidence = false}) async {
     final source = _source;
     final properties = await _send<Map>('snapshot', {'evidence': evidence});

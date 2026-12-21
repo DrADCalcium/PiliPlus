@@ -167,6 +167,7 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
             let play = input["play"] as? Bool, let source = input["source"] as? Int
       else { throw MpvFailure.command }
       try engine.load(items, index: index, play: play, source: source)
+    case "performance": return engine.performance()
     case "snapshot":
       return engine.snapshot(evidence: input["evidence"] as? Bool == true)
     case "set":

@@ -33,6 +33,8 @@ final class AVPlaybackSession {
   private var startSeekInFlight = false
   private var seekSerial = 0
   private var seeking = false
+  private var timing = PlayerTiming()
+  private var stalled = 0
   private var videoOutput: AVPlayerItemVideoOutput?
   private var frameTolerance = 0.0
   private var pausedFrame: (time: CMTime, pixel: CVPixelBuffer)?
@@ -138,6 +140,10 @@ final class AVPlaybackSession {
         forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
       ) { [weak self] _ in
         self?.onMain { $0.send("error", ["code": "playback", "message": "系统播放器播放中断"]) }
+      })
+    tokens.append(
+      center.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) {
+        [weak self] _ in self?.onMain { $0.stalled += 1 }
       })
     let interval = CMTime(value: 1, timescale: 4)
     timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
@@ -367,10 +373,12 @@ final class AVPlaybackSession {
     seeking = true
     seekSerial &+= 1
     let currentSeek = seekSerial
+    timing.begin(currentSeek)
     let time = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
     player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
       DispatchQueue.main.async {
         guard let self, !self.released else { return done(false) }
+        self.timing.finish(currentSeek, success: finished)
         if self.seekSerial == currentSeek { self.seeking = false }
         done(finished && self.seekSerial == currentSeek)
       }
@@ -405,6 +413,19 @@ final class AVPlaybackSession {
     item.select(group.options[index], in: group)
     send("tracks", ["tracks": audioTracks()])
     return true
+  }
+
+  // The AVFoundation access log may be unavailable for local files. Only
+  // read counters from the latest event, never the event URL or user agent.
+  func performance() -> [String: Any] {
+    var data = timing.values
+    data["stallNotifications"] = stalled
+    if let events = item?.accessLog()?.events, let last = events.last {
+      data["logEvents"] = events.count
+      if last.numberOfDroppedVideoFrames >= 0 { data["logDrops"] = last.numberOfDroppedVideoFrames }
+      if last.numberOfStalls >= 0 { data["logStalls"] = last.numberOfStalls }
+    }
+    return data
   }
 
   // MARK: Evidence

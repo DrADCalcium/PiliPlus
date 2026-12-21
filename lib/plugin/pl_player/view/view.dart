@@ -211,6 +211,13 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   late final videoDetailController = widget.videoDetailController!;
 
   IosPresentation? _presentation;
+  Future<Map?> _iosOverlayStats() async {
+    if (!_activeHud) return null;
+    final hud = _hud;
+    final data = await hud.request<Map>('stats');
+    return _activeHud && hud == _presentation ? data : null;
+  }
+
   IosDanmaku? _nativeDanmaku;
   final _nativePlaying = false.obs;
   IosMenu? _nativeMenu;
@@ -251,6 +258,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       engine: engine, viewport: viewport.id, live: player.isLive,
       interactive: IosPlayerOptions.current.useControls, onAction: _iosAction,
     );
+    player.iosOverlayStats = _iosOverlayStats;
     if (view.interactive) {
       _nativePlaying.value = player.enginePlaying;
       player.addEngineStatusListener(_nativeStatus);
@@ -611,6 +619,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   void dispose() {
     removeObserverMobile(this);
     _danmakuListener?.cancel();
+    if (_presentation != null && plPlayerController.iosOverlayStats == _iosOverlayStats) {
+      plPlayerController.iosOverlayStats = null;
+    }
     if (_presentation?.interactive == true) {
       _cancelIosGesture();
       plPlayerController.removeEngineStatusListener(_nativeStatus);

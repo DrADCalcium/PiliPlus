@@ -866,15 +866,19 @@ class HeaderControlState extends State<HeaderControl>
     );
   }
 
-  static void showPlayerInfo(
+  static Future<void> showPlayerInfo(
     BuildContext context, {
     Object? player,
     PlPlayerController? controller,
     String? dynamicRange,
     IosDisplayMonitor? iosDisplay,
-  }) {
+  }) async {
+    final performance = controller?.hasIosMetrics == true
+        ? await controller!.iosPerformance() : null;
+    if (!context.mounted) return;
     final snapshot = PlaybackInfoSnapshot.capture(
       controller: controller,
+      performance: performance,
       player: player,
       dynamicRange: dynamicRange,
       iosDisplay: iosDisplay,
@@ -2435,6 +2439,7 @@ class PlaybackInfoSnapshot {
     Object? player,
     String? dynamicRange,
     IosDisplayMonitor? iosDisplay,
+    String? performance,
   }) {
     String? clean(Object? value) {
       if (value == null) return null;
@@ -2465,6 +2470,10 @@ class PlaybackInfoSnapshot {
       }
     }
 
+    if (clean(performance) case final data?) {
+      structured = [data, ?structured].join('\n');
+      structuredExport = [data, ?structuredExport].join('\n');
+    }
     String? range = clean(dynamicRange);
     if (range == null && controller != null) {
       try {

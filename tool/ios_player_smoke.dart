@@ -643,6 +643,11 @@ Future<void> testSystem(String docs, void Function(String) record) async {
       if (!await session.seek(const Duration(milliseconds: 800))) {
         throw StateError('Could not seek on $name');
       }
+      final stats = await session.performance();
+      if (stats?['seekCount'] != 1 || (stats?['seekMs'] as List?)?.length != 1 ||
+          stats?['stallNotifications'] is! int) {
+        throw StateError('Missing AVPlayer seek timing');
+      }
       if (!file) {
         await checkFrame(red: true);
         record('AVPlayer SDR repeated paused capture and post-seek pixel check OK');
@@ -794,6 +799,10 @@ Future<void> testNative(String clip, void Function(String) record) async {
         .firstWhere((v) => v.inMilliseconds > 1600)
         .timeout(const Duration(seconds: 10));
     await player.pause();
+    final stats = await player.performance();
+    if (stats?['seekCount'] != 1 || (stats?['seekMs'] as List?)?.length != 1) {
+      throw StateError('Missing Swift mpv restart timing');
+    }
     final overlay = MethodChannel('piliplus/player-hud/${await hud.future}');
     final preview = overlay.invokeMethod<Uint8List>('screenshot', {'border': 0xff000000});
     for (var i = 0; i < 50; i++) {

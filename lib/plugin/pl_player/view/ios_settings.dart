@@ -525,7 +525,12 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
 
   Future<void> _iosDiagnostics() async {
     final p = plPlayerController;
-    final snapshot = PlaybackInfoSnapshot.capture(controller: p);
+    final performance = await p.iosPerformance();
+    if (!_activeHud) return;
+    final snapshot = PlaybackInfoSnapshot.capture(
+      controller: p,
+      performance: performance,
+    );
     final report = snapshot.structuredReport;
     final range = snapshot.dynamicRange;
     IosMenuItem info(String title, String value) => IosMenuItem(

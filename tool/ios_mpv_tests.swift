@@ -52,6 +52,7 @@ struct PlayerIntegration {
       catch MpvFailure.command {}
     }
     wait("final seek") { abs((Double(player.read("time-pos")) ?? 0) - 2) < 0.09 && player.read("seeking") == "no" }
+    wait("seek restart sample") { player.performance()["seekCount"] as? Int == 1 }
     try queue.sync {
       let png = try player.screenshot()
       precondition(png.prefix(8) == Data([137,80,78,71,13,10,26,10]))
@@ -65,6 +66,7 @@ struct PlayerIntegration {
       let edl = "edl://!no_chapters;%\(video.utf8.count)%\(video);!new_stream;!no_chapters;%\(audio.utf8.count)%\(audio)"
       try player.load([["uri":edl]], index: 0, play: true, source: 2)
     }
+    precondition(queue.sync { player.performance()["seekCount"] as? Int == 0 })
     wait("separate tracks") {
       player.read("audio-params/samplerate") == "48000" && player.read("dheight") == "90"
     }

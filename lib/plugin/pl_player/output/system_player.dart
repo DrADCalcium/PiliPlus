@@ -521,6 +521,8 @@ final class SystemPlayerSession {
     return accepted;
   }
 
+  Future<Map?> performance() => _call<Map>('performance');
+
   Future<Map<Object?, Object?>> evidence() async {
     _check();
     final result = await _call<Map<Object?, Object?>>('evidence');

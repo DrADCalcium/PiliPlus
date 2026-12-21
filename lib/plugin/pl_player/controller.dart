@@ -36,6 +36,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/performance.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/viewport.dart';
 import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
@@ -169,6 +170,41 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   final iosRotation = 0.obs;
   VoidCallback? iosOpenSettings;
+  Future<Map?> Function()? iosOverlayStats;
+  IosPlaybackMetrics? _iosMetrics;
+  bool get hasIosMetrics => _iosMetrics != null;
+
+  Future<String?> iosPerformance() async {
+    final metrics = _iosMetrics;
+    if (metrics == null || isVerificationSession) return null;
+    final session = _session;
+    final backend = playbackBackend;
+    final system = _system;
+    final player = _videoPlayerController;
+    Future<Map?> tryRead(Future<Map?> Function()? request) async {
+      if (request == null) return null;
+      try {
+        return await request().timeout(const Duration(milliseconds: 750));
+      } on Object {
+        return null;
+      }
+    }
+
+    final result = await Future.wait([
+      tryRead(system?.performance ?? (player is IosMpvPlayer ? player.performance : null)),
+      tryRead(iosOverlayStats),
+    ]);
+    if (_session != session || !identical(_iosMetrics, metrics) ||
+        !identical(_system, system) || !identical(player, _videoPlayerController)) {
+      return null;
+    }
+    return metrics.report(
+      backend: backend,
+      fallbacks: _reportContext?.fallbackReasons.length ?? 0,
+      engine: result[0], overlay: result[1],
+    );
+  }
+
   bool Function()? iosDismissPanel;
   int? get iosPresentationEngine {
     if (!IosPlayerOptions.current.useOverlays || isVerificationSession) return null;
@@ -1697,6 +1733,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     PlaybackAttemptStage fallbackStage = PlaybackAttemptStage.startup,
   }) {
     _reportContext = context;
+    final options = IosPlayerOptions.current;
+    _iosMetrics = options.enabled ? IosPlaybackMetrics(stage: options.stage) : null;
     _reportContextExternal = external;
     _reportAttemptInitialized = false;
     _reportDataSource = null;
@@ -1750,6 +1788,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _markReportAttemptInitialized() {
     _reportAttemptInitialized = true;
     _reportContext?.freezeOpenDuration();
+    _iosMetrics?.bound(
+      playbackBackend,
+      nativeMpv: _videoPlayerController is IosMpvPlayer,
+      listening: onlyPlayAudio.value,
+    );
   }
 
   void _recordPlaybackFallback(
@@ -3410,6 +3453,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     outputEpoch.value++;
     await system.open(start: start);
     if (!active()) throw StateError('打开已取消');
+    _iosMetrics?.frame(IosFramePoint.avLayer);
     if (Platform.isIOS &&
         !verification &&
         !system.input.isLocalVerification) {
@@ -4441,6 +4485,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 rethrow;
               }
               if (!current()) return;
+              _iosMetrics?.frame(IosFramePoint.edr);
               outputEpoch.value++;
               break;
             }
@@ -4528,6 +4573,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             await _releaseOutput();
             if (!current()) return;
             _outputFailure = null;
+            _iosMetrics?.retryOutput();
             _reportInputLabel = '离线双轨';
             currentCandidate = candidates[1];
             continue;
@@ -4872,6 +4918,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (!current()) throw StateError('Open superseded');
       _videoController = await host.bind(player, hwdec);
       if (host.candidate.output == VideoOutputKind.texture) {
+        final output = _videoController;
+        final metrics = _iosMetrics;
+        if (output != null && metrics != null && !onlyPlayAudio.value) {
+          unawaited(output.waitUntilFirstFrameRendered.then<void>((_) {
+            if (current() && identical(output, _videoController)) {
+              metrics.frame(output is IosSdrOutput ? IosFramePoint.sdr : IosFramePoint.texture);
+            }
+          }, onError: (Object _) {}));
+        }
         final actual = _videoController is IosSdrOutput
             ? PlaybackBackend.iosMpvSdr : PlaybackBackend.texture;
         _reportAttemptedBackend = actual;

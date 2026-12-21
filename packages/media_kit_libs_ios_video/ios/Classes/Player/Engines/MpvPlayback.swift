@@ -21,6 +21,8 @@ final class MpvPlayback {
   private var last = [String: String]()
   private var generation = 0
   private var lastSeek = 0
+  private var observedSeek: Int?
+  private var timing = PlayerTiming()
   private var failure: String?
   private var finished = false
   private let edr: Bool
@@ -144,6 +146,8 @@ final class MpvPlayback {
     }
     generation = source
     lastSeek = 0
+    observedSeek = nil
+    timing = PlayerTiming()
     loaded = false
     finished = false
     failure = nil
@@ -165,9 +169,23 @@ final class MpvPlayback {
 
   func seek(milliseconds: Int, request: Int) throws {
     guard request > lastSeek, milliseconds >= 0 else { throw MpvFailure.command }
+    let start = DispatchTime.now().uptimeNanoseconds
     try command(["seek", String(Double(milliseconds) / 1000), "absolute+exact"])
+    timing.begin(request, now: start)
+    observedSeek = nil
     lastSeek = request
     finished = false
+  }
+
+  func performance() -> [String: Any] {
+    var data = timing.values
+    for key in ["frame-drop-count", "decoder-frame-drop-count", "mistimed-frame-count",
+                "vo-delayed-frame-count", "avsync", "estimated-vf-fps", "container-fps"] {
+      if let value = Double(read(key)), value.isFinite, value >= 0 || key == "avsync" {
+        data[key] = value
+      }
+    }
+    return data
   }
 
   func screenshot() throws -> Data {
@@ -277,10 +295,19 @@ final class MpvPlayback {
         details = true
         subtitles = true
         send("ready")
-      case 17, 18, 21, 24: // reconfiguration, playback restart, queue overflow
+      case 21: // MPV_EVENT_PLAYBACK_RESTART, not the command acknowledgement
+        if let observedSeek, observedSeek == lastSeek, read("seeking") == "no" {
+          timing.finish(observedSeek, success: true)
+          self.observedSeek = nil
+        }
         changed = true
         details = true
-      case 20: changed = true
+      case 17, 18, 24: // reconfiguration, queue overflow
+        changed = true
+        details = true
+      case 20:
+        observedSeek = lastSeek
+        changed = true
       case 22: // property change
         changed = true
         let index = Int(truncatingIfNeeded: event.observer) - 1
