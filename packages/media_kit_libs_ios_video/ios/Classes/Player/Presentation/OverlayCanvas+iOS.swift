@@ -43,6 +43,7 @@ final class OverlayCanvas: UIView {
   var summary: [String: Any] {
     ["queued": accepted, "placed": placed, "blocked": rejected, "expired": expired,
      "visible": active.count, "lanes": style.lanes(height: Double(bounds.height)),
+     "mainRasters": glyphs.mainRasters,
      "ids": active.map { $0.message.id }, "caption": captions.hasText,
      "media": mediaTime, "rate": clock.rate, "attached": window != nil,
      "width": bounds.width, "height": bounds.height]
@@ -61,6 +62,7 @@ final class OverlayCanvas: UIView {
       refreshListeners.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
         guard let self else { return }
         self.background = note.name == UIApplication.didEnterBackgroundNotification
+        if self.background { self.glyphs.cancelPreload() }
         self.applyClock(self.mediaTime, force: true)
       })
     }
@@ -142,9 +144,14 @@ final class OverlayCanvas: UIView {
       // Never replay a live chat backlog after returning to the foreground.
       if live && (paused || background) { return false }
       let messages = batch.compactMap { OverlayMessage($0, liveTime: immediate ? now : nil) }
-      accepted += queue.enqueue(messages, epoch: epoch, now: now)
-      if !immediate { glyphs.prepare(messages, style: style, scale: traitCollection.displayScale) }
+      let inserted = queue.enqueue(messages, epoch: epoch, now: now)
+      guard inserted > 0 else { return true }
+      accepted += inserted
       update()
+      if !immediate && !background && window != nil {
+        glyphs.prepare(messages, after: now, tracks: tracks, size: bounds.size,
+                       style: style, scale: traitCollection.displayScale)
+      }
     case "subtitle", "cues":
       captions.configure(method, args)
       update()
@@ -167,6 +174,7 @@ final class OverlayCanvas: UIView {
   }
 
   private func clear() {
+    glyphs.cancelPreload()
     resume()
     for item in active { recycle(item) }
     tracks = DanmakuTracks()
@@ -212,11 +220,14 @@ final class OverlayCanvas: UIView {
   }
 
   private func place(_ msg: OverlayMessage, start: Double, recount: Bool) {
-    guard !style.hidden.contains(msg.type),
-          let glyph = glyphs.image(msg, style: style, scale: traitCollection.displayScale),
-          let frame = tracks.place(msg, at: start, width: Double(glyph.size.width),
-                                   size: bounds.size, style: style)
-    else { if recount { rejected += 1 }; return }
+    var prepared: UIImage?
+    func glyphWidth() -> Double {
+      prepared = glyphs.image(msg, style: style, scale: traitCollection.displayScale)
+      return Double(prepared?.size.width ?? 0)
+    }
+    guard let frame = tracks.place(msg, at: start, width: glyphWidth(),
+                                   size: bounds.size, style: style),
+          let glyph = prepared else { if recount { rejected += 1 }; return }
     if recount { placed += 1 }
     let sub = free.popLast() ?? CALayer()
     sub.anchorPoint = .zero

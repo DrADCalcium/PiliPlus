@@ -96,6 +96,12 @@ struct PlayerTests {
     queue.reset(2)
     precondition(queue.enqueue([dm(1)], epoch: 1, now: 0) == 0)
     precondition(queue.enqueue([dm(1)], epoch: 2, now: 0) == 1)
+    queue.reset(3)
+    precondition(queue.enqueue([dm(1), dm(4), dm(5)], epoch: 3, now: 0) == 3)
+    precondition(queue.pop(until: 0.2)?.id == 1)
+    precondition(queue.enqueue([dm(3), dm(1), dm(2), dm(6)], epoch: 3, now: 0.15) == 3)
+    for id in 2...6 { precondition(queue.pop(until: 1)?.id == id) }
+    precondition(queue.next == nil)
     var slots = DanmakuTracks()
     let size = CGSize(width: 320, height: 52)
     let style = DanmakuStyle()
@@ -113,6 +119,22 @@ struct PlayerTests {
     precondition(slots.place(dm(7), at: 15, width: 16, size: size, style: style) == nil)
     slots.resume(dense)
     precondition(slots.place(dm(7), at: 15, width: 16, size: size, style: style) != nil)
+    // Eight combinations of fixed speed, dense mode and fallback. Expected
+    // admissions are from the original eager-measurement implementation.
+    var measures = 0, admitted = 0
+    for variant in 0..<8 {
+      var tracks = DanmakuTracks()
+      let mode = DanmakuStyle(["fixed":variant & 1 != 0, "massive":variant & 2 != 0,
+                               "fallback":variant & 4 != 0])
+      for id in 1...3000 {
+        let type = ["scroll","scroll","scroll","top","bottom","scroll","scroll"][id % 7]
+        func measure() -> Double { measures += 1; return Double(15 + id * 73 % 500) }
+        if tracks.place(dm(id, type), at: Double(id / 12) / 10, width: measure(),
+                        size: CGSize(width: 667, height: 320), style: mode) != nil { admitted += 1 }
+      }
+    }
+    precondition(admitted == 11677 && measures <= 15889)
+    print("Danmaku: 24000 inputs, \(admitted) admitted, \(measures) width lookups")
     let hidden = DanmakuStyle(["hide":["scroll", "top"]])
     precondition(slots.place(dm(8, "top"), at: 16, width: 80, size: size, style: hidden) == nil)
   }

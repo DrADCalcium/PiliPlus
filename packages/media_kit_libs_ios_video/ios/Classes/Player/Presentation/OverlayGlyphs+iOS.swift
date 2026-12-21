@@ -22,7 +22,9 @@ extension UIFont {
 final class OverlayGlyphs {
   private let cache = NSCache<NSString, UIImage>()
   private let worker = DispatchQueue(label: "piliplus.overlay.font", qos: .userInitiated)
-  private var preload: DispatchWorkItem?
+  private var preload = DispatchWorkItem {}
+  private var pending = 0
+  private(set) var mainRasters = 0
   private var observer: NSObjectProtocol?
   private let cost = 24 * 1024 * 1024
 
@@ -35,26 +37,42 @@ final class OverlayGlyphs {
 
   deinit {
     if let observer { NotificationCenter.default.removeObserver(observer) }
-    preload?.cancel()
+    preload.cancel()
+  }
+
+  func cancelPreload() {
+    preload.cancel()
+    preload = DispatchWorkItem {}
+    pending = 0
   }
 
   func purge() {
-    preload?.cancel()
-    preload = nil
+    cancelPreload()
     cache.removeAllObjects()
   }
 
-  func prepare(_ messages: [OverlayMessage], style: DanmakuStyle, scale: CGFloat) {
-    guard !messages.isEmpty else { return }
-    // A single lookahead is enough. An out-of-date request never queues a
-    // whole movie's worth of text behind the new one.
-    preload?.cancel()
-    let flag = DispatchWorkItem {}
-    preload = flag
+  /// This preview has its own lane occupancy. It may skip speculative cache
+  /// work, but it can never drop a message or reserve a presentation lane.
+  func prepare(_ messages: [OverlayMessage], after time: Double, tracks: DanmakuTracks,
+               size: CGSize, style: DanmakuStyle, scale: CGFloat) {
+    guard size.width > 0, size.height > 0, pending < 512 else { return }
+    let batch = Array(messages.lazy.filter { $0.time > time + 0.001 }.prefix(512 - pending))
+    guard !batch.isEmpty else { return }
+    let flag = preload
+    pending += batch.count
     worker.async { [weak self] in
-      for msg in messages {
+      var preview = tracks
+      for msg in batch {
         guard !flag.isCancelled, let self else { return }
-        autoreleasepool { _ = self.image(msg, style: style, scale: scale) }
+        autoreleasepool {
+          _ = preview.place(msg, at: msg.time,
+                            width: Double(self.image(msg, style: style, scale: scale)?.size.width ?? 0),
+                            size: size, style: style)
+        }
+      }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.preload === flag else { return }
+        self.pending -= batch.count
       }
     }
   }
@@ -66,6 +84,7 @@ final class OverlayGlyphs {
     let prefix = message.count.map { "(\($0))" } ?? ""
     let key = "\(fontSize)/\(style.weight)/\(stroke)/\(message.color)/\(message.vip)/\(message.own)/\(scale)/\(prefix)/\(message.text)" as NSString
     if let image = cache.object(forKey: key) { return image }
+    if Thread.isMainThread { mainRasters += 1 }
     let color = UIColor(piliARGB: message.color)
     let text = NSMutableAttributedString(string: prefix + message.text, attributes: [
       .font: UIFont.playerFont(fontSize, weight: style.weight), .foregroundColor: color

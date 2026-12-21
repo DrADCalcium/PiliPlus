@@ -136,6 +136,7 @@ struct OverlayQueue {
   private var items: [OverlayMessage] = []
   private var index = 0
   private var times: [Int: Double] = [:]
+  private var nextPurge = 0.0
   var next: Double? { index < items.count ? items[index].time : nil }
 
   mutating func reset(_ value: Int) {
@@ -143,22 +144,37 @@ struct OverlayQueue {
     epoch = value
     items.removeAll(keepingCapacity: true)
     times.removeAll(keepingCapacity: true)
+    nextPurge = 0
     index = 0
   }
 
   @discardableResult
   mutating func enqueue(_ batch: [OverlayMessage], epoch: Int, now: Double) -> Int {
     guard self.epoch == epoch else { return 0 }
-    if index > 0 { items.removeFirst(index); index = 0 }
-    if times.count > 1024 { times = times.filter { $0.value >= now - 30 } }
+    if index > 0 && (index >= 256 || index == items.count) {
+      items.removeFirst(index)
+      index = 0
+    }
+    if times.count > 1024 && now >= nextPurge {
+      times = times.filter { $0.value >= now - 30 }
+      nextPurge = now + 5
+    }
+    func earlier(_ left: OverlayMessage, _ right: OverlayMessage) -> Bool {
+      left.time == right.time ? left.id < right.id : left.time < right.time
+    }
     var inserted = 0
+    var outOfOrder = false
     for item in batch where item.time >= now - 2 && times[item.id] == nil {
+      if let tail = items.last, earlier(item, tail) { outOfOrder = true }
       items.append(item)
       times[item.id] = item.time
       inserted += 1
     }
-    if inserted > 0 {
-      items.sort { $0.time == $1.time ? $0.id < $1.id : $0.time < $1.time }
+    // The normal five-second window arrives in time order. A late segment
+    // may overlap that window, but must never resurrect an already popped row.
+    if outOfOrder {
+      if index > 0 { items.removeFirst(index); index = 0 }
+      items.sort(by: earlier)
     }
     return inserted
   }
@@ -200,14 +216,25 @@ struct DanmakuTracks {
     } else if fixed[frame.lane]?.id == frame.id { fixed[frame.lane] = frame }
   }
 
-  mutating func place(_ message: OverlayMessage, at time: Double, width: Double,
+  // Defer measuring/rasterizing until a lane could actually admit the text.
+  // The same width is reused if several scrolling tails must be compared.
+  mutating func place(_ message: OverlayMessage, at time: Double, width measure: @autoclosure () -> Double,
                       size: CGSize, style: DanmakuStyle) -> Frame? {
     let type = message.type
     let view = Double(size.width), lanes = style.lanes(height: Double(size.height))
-    guard !style.hidden.contains(type), view > 0, width.isFinite, width > 0 else { return nil }
+    guard !style.hidden.contains(type), view > 0 else { return nil }
+    var measured: Double?
+    func widthOnce() -> Double {
+      if let measured { return measured }
+      let value = measure()
+      measured = value
+      return value
+    }
     if type == "special" {
       let ms = (message.motion?["duration"] as? NSNumber)?.doubleValue ?? 0
       guard ms.isFinite, ms > 0 else { return nil }
+      let width = widthOnce()
+      guard width.isFinite, width > 0 else { return nil }
       return Frame(id: message.id, lane: -1, scrolling: false, width: width,
                    start: time, duration: ms / 1000, speed: 0)
     }
@@ -216,6 +243,8 @@ struct DanmakuTracks {
       for index in 0..<lanes {
         let lane = type == "bottom" ? lanes - 1 - index : index
         if let last = fixed[lane], last.end > time || last.id == suspended { continue }
+        let width = widthOnce()
+        guard width.isFinite, width > 0 else { return nil }
         let frame = Frame(id: message.id, lane: lane, scrolling: false, width: width,
                           start: time, duration: style.still, speed: 0)
         fixed[lane] = frame
@@ -223,19 +252,22 @@ struct DanmakuTracks {
       }
       if !style.fallback || style.hidden.contains("scroll") { return nil }
     }
-    let speed = (view + (style.fixed ? 0 : width)) / style.duration
+    func velocity() -> Double { (view + (style.fixed ? 0 : widthOnce())) / style.duration }
     func canEnter(_ lane: Int) -> Bool {
       guard let old = scroll[lane] else { return true }
       if old.id == suspended { return false }
       let right = old.x(at: time, width: view) + old.width
       // The previous tail must enter the viewport before this head,
       // and leave it before this head reaches the opposite edge.
-      return right <= view && (style.fixed || old.end <= time + view / speed)
+      return right <= view && (style.fixed || old.end <= time + view / velocity())
     }
-    let lane: Int
-    if let free = (0..<lanes).first(where: canEnter) { lane = free }
-    else if style.massive { lane = denseLane % lanes; denseLane = (lane + 1) % lanes }
-    else { return nil }
+    let free = (0..<lanes).first(where: canEnter)
+    guard free != nil || style.massive else { return nil }
+    let width = widthOnce()
+    guard width.isFinite, width > 0 else { return nil }
+    let speed = velocity()
+    let lane = free ?? (denseLane % lanes)
+    if free == nil { denseLane = (lane + 1) % lanes }
     let frame = Frame(id: message.id, lane: lane, scrolling: true, width: width,
                       start: time, duration: (view + width) / speed, speed: speed)
     scroll[lane] = frame

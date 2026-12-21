@@ -209,6 +209,26 @@ Future<void> testHUD(void Function(String) record) async {
     throw StateError('Overlay still visible');
   }
   record('Swift captions, deduplication, hit and seek OK');
+  // Many unique strings in a single occupied lane must not cause one
+  // main-thread image draw per rejected message.
+  await overlay.invokeMethod('style', {'font': 60.0, 'safe': false});
+  await overlay.invokeMethod('messages', {
+    'epoch': 2,
+    'batch': [
+      for (var id = 0; id < 200; id++)
+        {'id': 100 + id, 'text': '弹幕$id', 'at': 2000, 'type': 'top'},
+    ],
+  });
+  final stress = (await overlay.invokeMapMethod('stats'))!;
+  final lanes = stress['lanes'] as int;
+  final drawn = (stress['mainRasters'] as int) - (end!['mainRasters'] as int);
+  if (lanes < 1 || stress['visible'] != lanes || drawn != lanes ||
+      stress['blocked'] != 200 - lanes) {
+    throw StateError('Unexpected dense overlay cost $stress');
+  }
+  await overlay.invokeMethod('clear', {'epoch': 3});
+  await overlay.invokeMethod('style', {'font': 15.0, 'weight': 4, 'stroke': 1.0});
+  record('Swift dense overlay: 200 fixed messages, $drawn on-main rasters');
   final play = {
     'id': 'playOrPause',
     'family': Icons.play_arrow.fontFamily,
