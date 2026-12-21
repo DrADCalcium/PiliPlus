@@ -4,37 +4,7 @@ set -euo pipefail
 root=$PWD
 host=$(mktemp -d "$RUNNER_TEMP/player.XXXXXX")
 flutter create --no-pub --empty --platforms=ios --project-name player_smoke "$host"
-sed 's|package:PiliPlus/plugin/pl_player/|package:player_smoke/|g' tool/ios_player_smoke.dart > "$host/lib/main.dart"
-cp ios/Podfile "$host/ios/Podfile"
-cp pubspec.lock "$host/"
-mkdir -p "$host/assets/images"
-cp -R assets/images/paycoins "$host/assets/images/"
-python3 - "$host" <<'PY'
-import json, pathlib, sys, urllib.parse
-config = pathlib.Path(".dart_tool/package_config.json").resolve()
-packages = {p["name"]: p["rootUri"] for p in json.loads(config.read_text())["packages"]}
-out = pathlib.Path(sys.argv[1]) / "lib"
-source = pathlib.Path("lib/plugin/pl_player")
-modules = [
-    "ios_native/mpv_player.dart", "ios_native/player_wire.dart", "ios_native/options.dart",
-    "ios_native/sdr_output.dart", "ios_native/viewport.dart", "ios_native/native_dash.dart",
-    "hdr/diagnostics_sanitizer.dart", "hdr/hevc_color.dart",
-    "output/system_input.dart", "output/system_player.dart",
-]
-modules.extend(p.relative_to(source) for p in (source / "output/dash").glob("*.dart"))
-for name in modules:
-    target = out / name
-    target.parent.mkdir(exist_ok=True, parents=True)
-    original = (source / name).read_text()
-    target.write_text(original.replace("package:PiliPlus/plugin/pl_player/", "package:player_smoke/"))
-deps = {"flutter": {"sdk": "flutter"}}
-for name in ["media_kit", "media_kit_video", "media_kit_native_event_loop", "media_kit_libs_ios_video"]:
-    uri = urllib.parse.urljoin(config.as_uri(), packages[name])
-    deps[name] = {"path": urllib.parse.unquote(urllib.parse.urlparse(uri).path)}
-spec = {"name": "player_smoke", "publish_to": "none", "environment": {"sdk": "^3.10.0"},
-        "flutter": {"uses-material-design": True, "assets": ["assets/images/paycoins/"]}, "dependencies": deps, "dependency_overrides": {"media_kit": deps["media_kit"]}}
-(pathlib.Path(sys.argv[1]) / "pubspec.yaml").write_text(json.dumps(spec))
-PY
+python3 tool/prepare_ios_player_smoke.py "$host"
 cd "$host"
 flutter pub get --offline
 flutter build ios --debug --simulator --no-pub --dart-define=PILI_IOS_PLAYER=native
