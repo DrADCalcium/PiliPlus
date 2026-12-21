@@ -173,6 +173,8 @@ extension _IosControlBinding on _PLVideoPlayerState {
                   p.isLive && _liveHeader.liveController.isReconnecting.value,
               'buffering':
                   p.dataStatus.loading || (busy && _nativePlaying.value),
+              if (busy) 'buffered': p.buffered.value,
+              'font': MediaQuery.textScalerOf(context).scale(12),
               'retry': p.dataStatus.error,
               'speed': p.longPressStatus.value
                   ? '${p.enableAutoLongPressSpeed ? p.lastPlaybackSpeed * 2 : p.longPressSpeed}倍速中'

@@ -25,6 +25,7 @@ final class PlayerControls: UIView {
   private var superChat: PlayerSuperChat?
   private let reconnect = UIView()
   private let spinner = UIActivityIndicatorView(style: .medium)
+  private let loading = PlayerLoading()
   private var clock: Timer?
   private let clockFormat: DateFormatter = {
     let format = DateFormatter()
@@ -201,6 +202,8 @@ final class PlayerControls: UIView {
     reconnect.backgroundColor = .black.withAlphaComponent(0.26)
     addSubview(reconnect)
     addSubview(spinner)
+    loading.addTarget(self, action: #selector(reload), for: .touchUpInside)
+    addSubview(loading)
     retry.setTitle("点击重试", for: .normal)
     retry.titleLabel?.font = .systemFont(ofSize: 14)
     retry.setTitleColor(.white, for: .normal)
@@ -277,6 +280,7 @@ final class PlayerControls: UIView {
     screenshot.frame = CGRect(x: bounds.width - inset.right - 68, y: h / 2 - 30.6, width: 34, height: 34)
     restore.frame = CGRect(x: bounds.midX - 45, y: max(0, h - inset.bottom - 118), width: 90, height: 30)
     spinner.center = CGPoint(x: bounds.midX, y: h / 2)
+    loading.center = spinner.center
     retry.frame = CGRect(x: bounds.midX - 60, y: h / 2 - 20, width: 120, height: 40)
     centerToast(meter, y: h / 2)
     centerToast(topToast, y: config.flag("full") ? 55 : 42)
@@ -375,7 +379,9 @@ final class PlayerControls: UIView {
     case "status":
       lastStatus = values
       reconnect.isHidden = !values.flag("reconnecting")
-      if values.flag("buffering") || !reconnect.isHidden { spinner.startAnimating() } else { spinner.stopAnimating() }
+      if !reconnect.isHidden { spinner.startAnimating() } else { spinner.stopAnimating() }
+      loading.show(values.flag("buffering") && reconnect.isHidden,
+                   seconds: values["buffered"] as? Int, font: CGFloat(values.value("font", 12)))
       retry.isHidden = !values.flag("retry")
       if !retry.isHidden && !values.string("error").isEmpty {
         retry.setTitle(values.string("error"), for: .normal)
@@ -407,7 +413,8 @@ final class PlayerControls: UIView {
     case "dmClose": if !dismissMessage() { canvas.resume() }
     case "diagnostics":
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
-      return ["screenshot":capture?.ready == true,"superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
+      return ["loading": !loading.isHidden, "loadingFrames": loading.frameCount,
+              "loadingText": loading.caption, "screenshot":capture?.ready == true,"superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil
     }

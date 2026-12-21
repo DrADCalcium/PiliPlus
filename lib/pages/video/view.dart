@@ -1322,6 +1322,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
           // and the layer reports a displayable frame.
           final presented =
               system.state.itemReady && system.state.layerReady;
+          final native = videoDetailController.hasIosControls;
+          system.viewport?.startup(visible: native && !presented);
           return SizedBox(
             key: ObjectKey(system),
             width: width,
@@ -1332,12 +1334,12 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                 Obx(
                   () => controller.iosSurface(system.buildView()),
                 ),
-                if (!presented)
+                if (!presented && !native)
                   const ColoredBox(
                     color: Colors.black,
                     child: PlayerBuffering(),
                   )
-                else if (showControls)
+                else if (presented && showControls)
                   controls(),
               ],
             ),
@@ -1346,6 +1348,16 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         if (mount != null) {
           // The same platform view must survive the transition to controls.
           // Do not wait for onInit, autoplay, or a Flutter texture to mount it.
+          final native = videoDetailController.hasIosControls;
+          mount.viewport?.startup(
+            visible: native && !mount.presented,
+            edr: true,
+            probe: mount.probingComposition,
+            seconds: native && !mount.presented && controller.isBuffering.value
+                ? controller.buffered.value
+                : null,
+            font: MediaQuery.textScalerOf(context).scale(12),
+          );
           return SizedBox(
             key: ObjectKey(mount),
             width: width,
@@ -1356,14 +1368,14 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                 Obx(
                   () => controller.iosSurface(mount.buildView()),
                 ),
-                if (!mount.presented)
+                if (!mount.presented && !native)
                   IosVideoMask(
                     probe: mount.probingComposition,
                     buffered: controller.isBuffering.value
                         ? controller.buffered.value
                         : null,
                   )
-                else if (showControls)
+                else if (mount.presented && showControls)
                   controls(),
               ],
             ),

@@ -37,6 +37,7 @@ def prepare(host: Path) -> None:
     shutil.copyfile(root / "ios/Podfile", host / "ios/Podfile")
     shutil.copyfile(root / "pubspec.lock", host / "pubspec.lock")
     shutil.copytree(root / "assets/images/paycoins", host / "assets/images/paycoins", dirs_exist_ok=True)
+    shutil.copyfile(root / "assets/images/loading.webp", host / "assets/images/loading.webp")
     deps = {"flutter": {"sdk": "flutter"}}
     for name in ("media_kit", "media_kit_video", "media_kit_native_event_loop", "media_kit_libs_ios_video"):
         uri = urljoin(config.as_uri(), packages[name]["rootUri"])
@@ -44,7 +45,7 @@ def prepare(host: Path) -> None:
     spec = {
         "name": "player_smoke", "publish_to": "none",
         "environment": {"sdk": f"^{language}.0"},
-        "flutter": {"uses-material-design": True, "assets": ["assets/images/paycoins/"]},
+        "flutter": {"uses-material-design": True, "assets": ["assets/images/paycoins/", "assets/images/loading.webp"]},
         "dependencies": deps,
         "dependency_overrides": {"media_kit": deps["media_kit"]},
     }

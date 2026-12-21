@@ -229,6 +229,22 @@ Future<void> testHUD(void Function(String) record) async {
   await overlay.invokeMethod('clear', {'epoch': 3});
   await overlay.invokeMethod('style', {'font': 15.0, 'weight': 4, 'stroke': 1.0});
   record('Swift dense overlay: 200 fixed messages, $drawn on-main rasters');
+  await overlay.invokeMethod('status', {'buffering': true, 'buffered': 75});
+  for (var i = 0; i < 60; i++) {
+    final loading = await overlay.invokeMapMethod('diagnostics');
+    if (loading?['loadingFrames'] == 88 &&
+        loading?['loadingText'] == '01:15' &&
+        loading?['loading'] == true) {
+      break;
+    }
+    if (i == 59) throw StateError('Original loading animation missing $loading');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+  await overlay.invokeMethod('status', {'buffering': false});
+  if ((await overlay.invokeMapMethod('diagnostics'))?['loading'] != false) {
+    throw StateError('Loading animation was not removed');
+  }
+  record('Swift 88-frame buffering animation and timer OK');
   final play = {
     'id': 'playOrPause',
     'family': Icons.play_arrow.fontFamily,
@@ -618,9 +634,17 @@ Future<void> testSystem(String docs, void Function(String) record) async {
     }
     try {
       record('Opening AVPlayer $name');
+      final viewport = session.viewport!;
+      const geometry = MethodChannel('piliplus/viewport');
+      Future<bool?> masked() =>
+          geometry.invokeMethod<bool>('isMasked', {'viewport': viewport.id});
+      viewport.startup(visible: true);
       mount(1);
       await session.open(start: const Duration(milliseconds: 160));
       final revision = await ready(0);
+      if (await masked() != true) throw StateError('Missing initial native mask');
+      viewport.startup(visible: false);
+      if (await masked() != false) throw StateError('Initial mask still visible');
       if (!state.itemReady || !state.layerReady || state.duration.inMilliseconds < 1500) {
         throw StateError('Missing item, frame or duration for $name');
       }
@@ -654,6 +678,7 @@ Future<void> testSystem(String docs, void Function(String) record) async {
       }
       mount(2);
       await ready(revision);
+      if (await masked() != false) throw StateError('Old mask reappeared on remount');
       if (state.error != null || state.playing ||
           (state.position.inMilliseconds - 800).abs() > 220) {
         throw StateError('AVPlayer $name state lost on remount');
@@ -797,7 +822,9 @@ Future<void> testNative(String clip, void Function(String) record) async {
     for (var i = 0; i < 100; i++) {
       if ((await player.performance())?['seekCount'] == 1 &&
           !player.state.playing &&
-          (player.state.position.inMilliseconds - 1300).abs() <= 100) break;
+          (player.state.position.inMilliseconds - 1300).abs() <= 100) {
+        break;
+      }
       if (i == 99) throw StateError('Paused seek did not settle');
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }

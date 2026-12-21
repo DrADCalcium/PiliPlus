@@ -10,7 +10,11 @@ final class IosViewport {
   static const _channel = MethodChannel('piliplus/viewport');
   static int _next = 0;
   final int id = ++_next;
-  Map<String, Object> get arguments => {'viewport': id};
+  Map<String, Object> get arguments => {
+    'viewport': id,
+    'startup': ?_startup,
+  };
+  Map<String, Object>? _startup;
   Map<String, Object>? _options;
   bool _ready = false;
   bool adjusted = false;
@@ -18,6 +22,31 @@ final class IosViewport {
   void attach() {
     _ready = true;
     if (_options case final options?) unawaited(_send('configure', options));
+    if (_startup case final startup?) unawaited(_send('startup', startup));
+  }
+
+  /// Applied before the underlying video view is first visible. A new view
+  /// inherits the current state even when Dart hides the mask during creation.
+  void startup({
+    required bool visible,
+    bool edr = false,
+    bool probe = false,
+    int? seconds,
+    double font = 12,
+  }) {
+    if (!visible && _startup == null) return;
+    final next = <String, Object>{
+      'visible': visible,
+      if (visible) ...{
+        'edr': edr,
+        'probe': probe,
+        'seconds': ?seconds,
+        'font': font,
+      },
+    };
+    if (mapEquals(_startup, next)) return;
+    _startup = next;
+    if (_ready) unawaited(_send('startup', next));
   }
 
   void configure({
@@ -45,7 +74,7 @@ final class IosViewport {
   Future<bool> _send(String method, Map<String, Object> args) async {
     try {
       return await _channel.invokeMethod<bool>(method, {
-            ...arguments,
+            'viewport': id,
             ...args,
           }) ??
           false;
