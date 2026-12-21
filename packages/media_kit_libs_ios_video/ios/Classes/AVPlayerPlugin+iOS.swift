@@ -35,7 +35,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   private var viewport: FlutterMethodChannel?
   private var hud: PlayerHUDFactory?
 
-  static func register(with registrar: FlutterPluginRegistrar) -> AVPlayerPlugin {
+  static func register(with registrar: FlutterPluginRegistrar, surface: MpvSurfacePlugin) -> AVPlayerPlugin {
     let plugin = AVPlayerPlugin()
     registrar.register(plugin, withId: viewType)
     let messenger = registrar.messenger()
@@ -52,6 +52,10 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     plugin.viewport = VideoViewport.register(messenger)
     plugin.hud = PlayerHUDFactory(registrar) { [weak plugin] id in
       plugin?.sessions[id]?.sdrFrame()
+    }
+    plugin.hud?.restore = { [weak plugin, weak surface] id, hud in
+      if id < 0 { surface?.restoreOverlay(hud, key: id) }
+      else if let player = plugin?.sessions[id]?.player { hud.observe(player) }
     }
     plugin.observePiPBackend()
     return plugin

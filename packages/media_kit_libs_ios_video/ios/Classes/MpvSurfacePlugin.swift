@@ -167,6 +167,10 @@ final class MpvSurfacePlugin: NSObject, FlutterPlatformViewFactory, FlutterStrea
   #if os(iOS)
   private var nativePlayer: NativeMpvPlugin?
 
+  func restoreOverlay(_ hud: PlayerHUD, key: Int) {
+    nativePlayer?.restoreOverlay(hud, key: key)
+  }
+
   func connectNativePlayer(_ registrar: FlutterPluginRegistrar) {
     nativePlayer = NativeMpvPlugin(registrar: registrar, queue: queue) { [weak self] handle in
       self?.forgetAttachment(handle) ?? []

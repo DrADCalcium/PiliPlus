@@ -792,8 +792,25 @@ Future<void> testNative(String clip, void Function(String) record) async {
         .timeout(const Duration(seconds: 10));
     await player.pause();
     await player.seek(const Duration(milliseconds: 1300));
+    // Mount only after the final paused snapshot. No subsequent playing or
+    // subtitle delta should be needed to reconstruct a paused overlay clock.
+    for (var i = 0; i < 100; i++) {
+      if ((await player.performance())?['seekCount'] == 1 &&
+          !player.state.playing &&
+          (player.state.position.inMilliseconds - 1300).abs() <= 100) break;
+      if (i == 99) throw StateError('Paused seek did not settle');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
     mount(2);
     await WidgetsBinding.instance.endOfFrame;
+    final overlay = MethodChannel('piliplus/player-hud/${await hud.future}');
+    await overlay.invokeMethod('sync', {'media': 0.0, 'rate': 1.0});
+    final restored = await overlay.invokeMapMethod('stats');
+    if (restored?['rate'] != 0 ||
+        ((restored?['media'] as num? ?? 0) - 1.3).abs() > 0.1) {
+      throw StateError('Paused HUD did not recover the native clock');
+    }
+    record('Reattached overlay retained paused seek despite stale Flutter time');
     await player.play();
     await player.stream.position
         .firstWhere((v) => v.inMilliseconds > 1600)
@@ -803,7 +820,6 @@ Future<void> testNative(String clip, void Function(String) record) async {
     if (stats?['seekCount'] != 1 || (stats?['seekMs'] as List?)?.length != 1) {
       throw StateError('Missing Swift mpv restart timing');
     }
-    final overlay = MethodChannel('piliplus/player-hud/${await hud.future}');
     final preview = overlay.invokeMethod<Uint8List>('screenshot', {'border': 0xff000000});
     for (var i = 0; i < 50; i++) {
       if ((await overlay.invokeMapMethod('diagnostics'))?['screenshot'] == true) break;

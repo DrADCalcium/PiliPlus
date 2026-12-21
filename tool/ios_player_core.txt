@@ -10,3 +10,4 @@ packages/media_kit_libs_ios_video/ios/Classes/Player/Presentation/VideoGeometry.
 packages/media_kit_libs_ios_video/ios/Classes/Player/Presentation/OverlayTimeline.swift
 packages/media_kit_libs_ios_video/ios/Classes/Player/Presentation/PlayerControlsLogic.swift
 packages/media_kit_libs_ios_video/ios/Classes/Player/Engines/PlayerTiming.swift
+packages/media_kit_libs_ios_video/ios/Classes/Player/Presentation/MpvOverlayState.swift

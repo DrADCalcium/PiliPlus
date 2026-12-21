@@ -10,6 +10,7 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
     let wire: PlayerWire
     var engine: MpvPlayback?
     var display: SdrDisplay?
+    var overlay = MpvOverlayState()
     init(_ wire: PlayerWire) { self.wire = wire }
   }
 
@@ -36,6 +37,11 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
       session.display?.close()
       if let engine = session.engine { queue.async { engine.close() } }
     }
+  }
+
+  func restoreOverlay(_ hud: PlayerHUD, key: Int) {
+    guard key < 0, key != .min, let session = sessions[-key] else { return }
+    hud.observeMpv(session.overlay)
   }
 
   func resolve(_ key: Int) -> Int? {
@@ -72,7 +78,9 @@ final class NativeMpvPlugin: NSObject, FlutterPlatformViewFactory {
       let publish: ([String: Any]) -> Void = { [weak self, weak session] update in
         DispatchQueue.main.async {
           guard let self, let session, self.sessions[id] === session else { return }
-          PlayerHUD.active(-id)?.observeMpv(update)
+          if session.overlay.merge(update) {
+            PlayerHUD.active(-id)?.observeMpv(session.overlay)
+          }
           var raw = update
           raw["session"] = id
           if let event = session.wire.event(raw) {

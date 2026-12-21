@@ -28,13 +28,13 @@ public final class MediaKitHdrPlugin: NSObject, FlutterPlugin {
   }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
+    let surface = MpvSurfacePlugin.register(with: registrar)
     #if os(iOS)
-      let system: AnyObject? = AVPlayerPlugin.register(with: registrar)
+      let system: AnyObject? = AVPlayerPlugin.register(with: registrar, surface: surface)
     #else
       let system: AnyObject? = nil
     #endif
-    let plugin = MediaKitHdrPlugin(
-      surface: MpvSurfacePlugin.register(with: registrar), system: system)
+    let plugin = MediaKitHdrPlugin(surface: surface, system: system)
     #if os(iOS)
     plugin.surface.connectNativePlayer(registrar)
     #endif

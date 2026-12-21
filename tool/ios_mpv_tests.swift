@@ -8,12 +8,19 @@ struct PlayerIntegration {
   static func main() throws {
     let queue = DispatchQueue(label: "piliplus.mpv.test")
     var events: [[String: Any]] = []
+    var overlay = MpvOverlayState()
+    let subtitles = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".srt")
+    try "1\n00:00:00,000 --> 00:00:03,000\nOverlay sample\n".write(to: subtitles, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: subtitles) }
     let root = FileManager.default.currentDirectoryPath + "/test/fixtures/ios/"
     let player = try queue.sync {
       try MpvPlayback(queue: queue, options: [
         "vo":"null","vid":"auto","ao":"null",
         "demuxer-lavf-o":"seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
-      ]) { events.append($0) }
+      ]) {
+        events.append($0)
+        _ = overlay.merge($0)
+      }
     }
     defer { queue.sync { player.close() } }
 
@@ -40,10 +47,12 @@ struct PlayerIntegration {
       precondition(Double(player.read("volume")) == 300)
       try player.set("af", "volume=2dB,alimiter")
       try player.set("volume","55")
+      try player.command(["sub-add", subtitles.path, "select"])
       try player.set("speed","1.5")
       try player.set("pause","no")
     }
     wait("play") { (Double(player.read("time-pos")) ?? 0) > 0.45 }
+    wait("overlay clock and subtitle") { overlay.rate == 1.5 && overlay.embedded == "Overlay sample" }
     try queue.sync {
       try player.set("pause","yes")
       try player.seek(milliseconds: 800, request: 2)
@@ -53,6 +62,10 @@ struct PlayerIntegration {
     }
     wait("final seek") { abs((Double(player.read("time-pos")) ?? 0) - 2) < 0.09 && player.read("seeking") == "no" }
     wait("seek restart sample") { player.performance()["seekCount"] as? Int == 1 }
+    wait("paused overlay can reattach") {
+      overlay.rate == 0 && overlay.seek == 3 && abs((overlay.media ?? 0) - 2) < 0.09 &&
+        overlay.embedded == "Overlay sample"
+    }
     try queue.sync {
       let png = try player.screenshot()
       precondition(png.prefix(8) == Data([137,80,78,71,13,10,26,10]))
@@ -70,6 +83,7 @@ struct PlayerIntegration {
     wait("separate tracks") {
       player.read("audio-params/samplerate") == "48000" && player.read("dheight") == "90"
     }
+    wait("captions reset on source change") { overlay.source == 2 && overlay.embedded.isEmpty }
     wait("completion") {
       events.contains { $0["event"] as? String == "completed" && $0["source"] as? Int == 2 }
     }

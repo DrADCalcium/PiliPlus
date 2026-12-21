@@ -17,7 +17,32 @@ struct PlayerTests {
     testOverlay()
     testControls()
     testTiming()
+    testOverlayRestore()
     print("Native player tests passed")
+  }
+
+  static func testOverlayRestore() {
+    var state = MpvOverlayState()
+    func event(_ fields: [String: String], _ source: Int = 1, _ seek: Int = 2) -> [String: Any] {
+      ["properties": fields, "source": source, "seek": seek]
+    }
+    precondition(state.merge(event(["time-pos": "7.5", "speed": "1.5", "playing": "yes",
+                                    "paused-for-cache": "yes", "sub-text": "中",
+                                    "secondary-sub-text": "en"])))
+    precondition(state.media == 7.5 && state.rate == 0 && state.embedded == "中\nen")
+    precondition(state.merge(event(["paused-for-cache": "no"])))
+    precondition(state.rate == 1.5 && state.embedded == "中\nen")
+    precondition(!state.merge(event(["time-pos": "4"], 1, 1)))
+    precondition(state.media == 7.5)
+    precondition(state.merge(event(["seeking": "yes", "sub-text": ""], 1, 3)))
+    precondition(state.rate == 0 && state.embedded == "en")
+    precondition(state.merge(event(["seeking": "no", "core-idle": "yes"], 1, 3)))
+    precondition(state.rate == 0)
+    precondition(state.merge(event(["core-idle": "no", "time-pos": "nan"], 1, 3)))
+    precondition(state.rate == 1.5 && state.media == 7.5)
+    precondition(state.merge(event(["playing": "yes", "time-pos": "0"], 2, 0)))
+    precondition(state.embedded.isEmpty && state.rate == 1 && state.media == 0)
+    precondition(!state.merge(event(["sub-text": "old"], 1, 4)))
   }
 
   static func testTiming() {

@@ -28,6 +28,7 @@ final class PlayerHUDRoot: UIView {
 final class PlayerHUDFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
   private let capture: (Int) -> CVPixelBuffer?
+  var restore: ((Int, PlayerHUD) -> Void)?
 
   init(_ registrar: FlutterPluginRegistrar, capture: @escaping (Int) -> CVPixelBuffer?) {
     self.capture = capture
@@ -42,8 +43,10 @@ final class PlayerHUDFactory: NSObject, FlutterPlatformViewFactory {
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?)
     -> FlutterPlatformView {
-    PlayerHUD(frame: frame, id: viewId, args: args as? [String: Any] ?? [:],
-              messenger: messenger, capture: capture)
+    let args = args as? [String: Any] ?? [:]
+    let hud = PlayerHUD(frame: frame, id: viewId, args: args, messenger: messenger, capture: capture)
+    if let key = args["engine"] as? Int { restore?(key, hud) }
+    return hud
   }
 }
 
@@ -57,8 +60,7 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
   var canvas: OverlayCanvas { root.overlay }
   let channel: FlutterMethodChannel
   let viewport: Int
-  private var mpv = [String: String]()
-  private var source = 0
+  private var hasEngineTime = false
 
   static func active(_ engine: Int) -> PlayerHUD? {
     registry.object(forKey: NSNumber(value: engine))
@@ -116,12 +118,8 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
         self.root.controls?.closePanels()
         result(true)
       case "sync":
-        if let media = data["media"] as? Double, let speed = data["rate"] as? Double {
-          if self.key.intValue < 0 {
-            self.mpv["playing"] = speed > 0 ? "yes" : "no"
-            self.mpv["speed"] = String(speed > 0 ? speed : 1)
-            self.mpv["time-pos"] = String(media)
-          }
+        // The initial Dart sample can arrive after a newer native tick.
+        if !self.hasEngineTime, let media = data["media"] as? Double, let speed = data["rate"] as? Double {
           self.canvas.engine(media: media, speed: speed)
         }
         result(true)
@@ -156,29 +154,18 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
   func observe(_ player: AVPlayer) {
     let time = player.currentTime().seconds
     guard time.isFinite && time >= 0 else { return }
+    hasEngineTime = true
     canvas.engine(media: time, speed: player.timeControlStatus == .playing ? Double(player.rate) : 0)
   }
 
-  func observeMpv(_ event: [String: Any]) {
-    guard let delta = event["properties"] as? [String: String],
-          let next = event["source"] as? Int, next >= source else { return }
-    if next > source {
-      if source != 0 { mpv.removeAll() }
-      source = next
-      canvas.captions.embedded = ""
+  func observeMpv(_ state: MpvOverlayState) {
+    if canvas.captions.embedded != state.embedded {
+      canvas.captions.embedded = state.embedded
+      _ = canvas.captions.update(at: state.media ?? canvas.mediaTime)
     }
-    for name in ["time-pos", "playing", "speed", "seeking", "paused-for-cache", "sub-text", "secondary-sub-text"] {
-      if let value = delta[name] { mpv[name] = value }
-    }
-    if delta["sub-text"] != nil || delta["secondary-sub-text"] != nil {
-      canvas.captions.embedded = [mpv["sub-text"], mpv["secondary-sub-text"]]
-        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-      _ = canvas.captions.update(at: canvas.mediaTime)
-    }
-    let playing = mpv["playing"] == "yes" && mpv["paused-for-cache"] != "yes" && mpv["seeking"] != "yes"
-    guard let media = Double(mpv["time-pos"] ?? "") else { return }
-    canvas.engine(media: media, speed: playing ? (Double(mpv["speed"] ?? "") ?? 1) : 0,
-                  seek: event["seek"] as? Int)
+    guard let media = state.media else { return }
+    hasEngineTime = true
+    canvas.engine(media: media, speed: state.rate, seek: state.seek)
   }
 }
 #endif
