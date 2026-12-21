@@ -36,15 +36,15 @@ void main() {
   );
   test('higher gain needs a same-track EDR path before releasing AVPlayer', () {
     final track = select(transfer: 16);
-    final choice = PlaybackPolicy.forIosGain(track, screen);
+    final choice = PlaybackPolicy.matchingIosMpv(track, screen);
     expect(choice?.track, same(track));
     expect(choice?.output, VideoOutputKind.iosEdr);
     expect(
-      PlaybackPolicy.forIosGain(track, PlaybackCapabilities.texture),
+      PlaybackPolicy.matchingIosMpv(track, PlaybackCapabilities.texture),
       isNull,
     );
     expect(
-      PlaybackPolicy.forIosGain(
+      PlaybackPolicy.matchingIosMpv(
         track,
         const PlaybackCapabilities(
           iosMajor: 15,
@@ -55,8 +55,8 @@ void main() {
       ),
       isNull,
     );
-    expect(PlaybackPolicy.forIosGain(select(id: 80), screen), isNull);
-    expect(PlaybackPolicy.forIosGain(select(id: 126), screen), isNull);
+    expect(PlaybackPolicy.matchingIosMpv(select(id: 80), screen), isNull);
+    expect(PlaybackPolicy.matchingIosMpv(select(id: 126), screen), isNull);
   });
   test(
     'ordinary HDR eligibility never enables Dolby, HDR Vivid, AV1 or SDR',

@@ -17,8 +17,8 @@ sealed class DataSource {
   /// iOS 正常在线点播的分类失败回调。旧平台与验证模式不设置此回调。
   final void Function(String reason, RecoveryFailure failure)? onRecoveryFailure;
 
-  /// 仅正常在线点播在候选组合为系统 AVPlayer 路线时置为 true。控制器
-  /// 仍需再次检查验证矩阵与输入，不能仅凭此标志放行。
+  /// 页面允许尝试系统播放的点播或双轨缓存。控制器仍须重新检查
+  /// 实际格式、显示能力和验证矩阵。
   final bool allowSystemRoute;
 
   DataSource({
@@ -57,6 +57,7 @@ class FileSource extends DataSource {
 
   FileSource({
     super.selection,
+    super.allowSystemRoute,
     super.onHdrFailure,
     required this.dir,
     required this.isMp4,

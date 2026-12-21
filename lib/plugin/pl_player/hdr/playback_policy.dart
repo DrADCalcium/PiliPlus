@@ -251,7 +251,7 @@ abstract final class PlaybackPolicy {
 
   /// Enabling additional gain must not change quality, HDR transfer or
   /// Dolby mapping. Never silently substitute a base layer for a dynamic track.
-  static PlaybackCandidate? forIosGain(
+  static PlaybackCandidate? matchingIosMpv(
     TrackSelection track,
     PlaybackCapabilities capabilities,
   ) => candidates(track, capabilities).where((candidate) =>

@@ -1232,7 +1232,11 @@ class VideoDetailController extends GetxController
           '离线 HDR 轨道 · transfer $transfer',
         ],
       );
-      if (PlaybackPolicy.candidates(selection, capabilities).isEmpty) {
+      final cachedSystem = hasSeparateAudio &&
+          IosPlayerOptions.current.preferCachedHdr &&
+          plPlayerController.allowIosSystemHdr &&
+          SystemHdr.canProbe(selection, capabilities);
+      if (!cachedSystem && PlaybackPolicy.candidates(selection, capabilities).isEmpty) {
         return (
           video: firstVideo,
           selection: null,
@@ -3114,7 +3118,7 @@ class VideoDetailController extends GetxController
     }
 
     if (preferMpvForGain) {
-      final mpv = PlaybackPolicy.forIosGain(initialSelection, capabilities);
+      final mpv = PlaybackPolicy.matchingIosMpv(initialSelection, capabilities);
       if (mpv != null) addInitial(mpv);
     }
     final mode = initialSelection.dolbyMode;
@@ -4399,14 +4403,14 @@ class VideoDetailController extends GetxController
     }
     final system = p.systemFor(videoPlayerKey);
     if (percent <= 100 || system == null) return p.applyIosGain(percent);
-    final selection = _selection;
-    if (selection == null || isFileSource || p.onlyPlayAudio.value ||
+    final selection = isFileSource ? p.dataSource.selection : _selection;
+    if (selection == null || p.onlyPlayAudio.value ||
         !IosPlayerOptions.current.useNativeMpv || p.isIosPipHolding) {
       return false;
     }
     final caps = selection.capabilities ?? _selectionCapabilities ??
         p.iosCapabilities(container: VerificationContainer.dashFmp4);
-    if (PlaybackPolicy.forIosGain(selection, caps) == null) return false;
+    if (PlaybackPolicy.matchingIosMpv(selection, caps) == null) return false;
     final content = cid.value;
     final id = _selectionId;
     final before = _playbackId;
@@ -4415,7 +4419,7 @@ class VideoDetailController extends GetxController
     var opened = false;
     await playerInit(
       autoplay: playing,
-      gainPosition: position,
+      sameTrackMpvPosition: position,
       onInitSuccess: () => opened = true,
     );
     if (!opened || isClosed || content != cid.value || id != _selectionId ||
@@ -4428,7 +4432,7 @@ class VideoDetailController extends GetxController
 
   Future<void> playerInit({
     bool? autoplay,
-    Duration? gainPosition,
+    Duration? sameTrackMpvPosition,
     bool autoFullScreenFlag = false,
     VoidCallback? onInitSuccess,
     bool retryIosRecovery = false,
@@ -4543,11 +4547,24 @@ class VideoDetailController extends GetxController
       local = offline.selection;
       localCapabilities = offline.capabilities;
     }
+    var cachedSystemActive = false;
     void outputFailed(String reason) {
       if (!playbackCurrent()) return;
       if (isFileSource && Platform.isIOS) {
         if (_offlineFailurePlayback == playback) return;
         _offlineFailurePlayback = playback;
+        if (cachedSystemActive && sameTrackMpvPosition == null &&
+            local != null && localCapabilities != null &&
+            PlaybackPolicy.matchingIosMpv(local, localCapabilities) != null) {
+          // Runtime failure has already detached and released the old lease.
+          // Retry these same two files once, never a cached item from another P.
+          final p = plPlayerController;
+          unawaited(playerInit(
+            autoplay: p.recoveryWasPlaying,
+            sameTrackMpvPosition: p.recoveryPosition,
+          ));
+          return;
+        }
         unawaited(
           _showOfflineUnsupported(
             '$reason，已停止播放该离线视频',
@@ -4604,7 +4621,7 @@ class VideoDetailController extends GetxController
     );
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
-    seek = gainPosition ?? seek ?? getFirstSegment();
+    seek = sameTrackMpvPosition ?? seek ?? getFirstSegment();
     final useIosRecovery =
         Platform.isIOS &&
         !isFileSource &&
@@ -4627,7 +4644,7 @@ class VideoDetailController extends GetxController
         shouldPlay: shouldPlay,
         retryRecovery: retryIosRecovery,
         retrySelection: retryIosSelection,
-        preferMpvForGain: gainPosition != null,
+        preferMpvForGain: sameTrackMpvPosition != null,
         onAttemptInit: () {
           if (!current()) return;
           videoState.value = true;
@@ -4642,6 +4659,8 @@ class VideoDetailController extends GetxController
         isFileSource
             ? FileSource(
                 selection: local,
+                allowSystemRoute: sameTrackMpvPosition == null &&
+                    IosPlayerOptions.current.preferCachedHdr,
                 onHdrFailure: outputFailed,
                 dir: args['dirPath'],
                 typeTag: entry.typeTag!,
@@ -4680,6 +4699,7 @@ class VideoDetailController extends GetxController
         videoType: videoType,
         onInit: () {
           if (!current()) return;
+          cachedSystemActive = isFileSource && plPlayerController.systemFor(videoPlayerKey) != null;
           videoState.value = true;
           setSubtitle(vttSubtitlesIndex.value);
           initialized = true;

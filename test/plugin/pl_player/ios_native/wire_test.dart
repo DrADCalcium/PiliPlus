@@ -82,5 +82,27 @@ void main() {
       sdr: false,
     );
     expect(c.useControls || c.includeLive, isFalse);
+    const full = IosPlayerOptions(IosPlayerStage.native);
+    expect(full.preferCachedHdr, isTrue);
+    for (final variant in const [
+      off,
+      a,
+      b,
+      c,
+      IosPlayerOptions(IosPlayerStage.native, system: false),
+      IosPlayerOptions(IosPlayerStage.native, mpv: false),
+      IosPlayerOptions(IosPlayerStage.native, swiftTransport: false),
+      IosPlayerOptions(IosPlayerStage.native, cache: false),
+    ]) {
+      expect(variant.preferCachedHdr, isFalse);
+    }
+    const cacheRollback = IosPlayerOptions(IosPlayerStage.native, cache: false);
+    expect(
+      cacheRollback.preferSystemHdr &&
+          cacheRollback.includeLive &&
+          cacheRollback.useSwiftDash &&
+          cacheRollback.useControls,
+      isTrue,
+    );
   });
 }

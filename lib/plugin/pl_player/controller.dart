@@ -1,7 +1,7 @@
 import 'dart:async'
     show Completer, StreamSubscription, TimeoutException, Timer, unawaited;
 import 'dart:convert' show ascii, utf8;
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'dart:math' show max, min;
 import 'dart:ui' as ui;
 
@@ -4039,8 +4039,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         forceOutput: forceOutput,
         forceDolbyMode: forceDolbyMode,
       );
+      final cachedSystem = dataSource is FileSource &&
+          dataSource.allowSystemRoute && !dataSource.isMp4 &&
+          dataSource.audioSource?.isNotEmpty == true &&
+          IosPlayerOptions.current.preferCachedHdr &&
+          !isLive && allowIosSystemHdr && selection != null &&
+          SystemHdr.canProbe(selection, outputCapabilities) &&
+          (forceOutput == null || forceOutput == VideoOutputKind.avPlayerLayer);
       final nativePreview =
-          systemWanted ||
+          cachedSystem || systemWanted ||
           candidates.any((e) => e.output != VideoOutputKind.texture);
       native = nativePreview;
       this.isLive = isLive;
@@ -4081,6 +4088,41 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (!current()) return;
       }
       String? systemDiagnostics;
+      if (cachedSystem) {
+        try {
+          final cached = await prepareCachedDashSystemInput(
+            video: File(dataSource.videoSource),
+            audio: File(dataSource.audioSource!),
+            frameRate: double.tryParse(selection.video.frameRate?.trim() ?? ''),
+            isCancelled: () => !current(),
+            isLocalVerification: false,
+          );
+          preparedSystemInput = cached.input;
+          if (!current()) return;
+          final options = PlaybackPolicy.candidates(
+            selection,
+            outputCapabilities,
+            systemInput: cached.input,
+            enableSystemHdr: allowIosSystemHdr,
+          ).toList();
+          if (options.firstOrNull?.output != VideoOutputKind.avPlayerLayer) {
+            throw const FormatException('离线双轨未通过系统播放格式检查');
+          }
+          candidates = _constrainCandidates(options, forceOutput: forceOutput);
+          systemDiagnostics = '离线双轨 HDR · ${cached.videoTrack.videoRange} · '
+              'BT.2020 · 10 bit\n${cached.diagnostics}';
+          _reportInputLabel = cached.input.label;
+        } on Object {
+          final unused = preparedSystemInput;
+          preparedSystemInput = null;
+          if (unused != null) await _disposeSystemInput(unused);
+          if (!current()) return;
+          _recordPlaybackFallback(
+            PlaybackFallbackReason.profileUnsupported,
+            detail: '离线双轨不满足系统播放条件，保留原文件与原画质',
+          );
+        }
+      }
       if (systemWanted) {
         final prep = await _prepareNormalSystemInput(
           dataSource as NetworkSource,
@@ -4455,6 +4497,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           break;
         } catch (err) {
           if (!current()) return;
+          if (cachedSystem && attemptCandidate.output == VideoOutputKind.avPlayerLayer &&
+              candidates.length > 1 && candidates[1].output == VideoOutputKind.iosEdr) {
+            _recordPlaybackFallback(
+              err is TimeoutException
+                  ? PlaybackFallbackReason.outputTimeout
+                  : PlaybackFallbackReason.surfaceRejected,
+              detail: '离线系统播放未就绪，回到相同文件的 mpv EDR 输出',
+            );
+            await _releaseOutput();
+            if (!current()) return;
+            _outputFailure = null;
+            _reportInputLabel = '离线双轨';
+            currentCandidate = candidates[1];
+            continue;
+          }
           rethrow;
         }
       }
