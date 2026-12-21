@@ -509,6 +509,9 @@ Future<void> testSystem(String docs, void Function(String) record) async {
       );
   for (final range in ['pq', 'hlg']) {
     final prepared = await paired(range);
+    if (prepared.input.sdrCaptureRate != null) {
+      throw StateError('HDR must not install an SDR video output');
+    }
     final local = HttpClient()..findProxy = (_) => 'DIRECT';
     try {
       final url = Uri.parse(prepared.input.channelArguments['manifestUrl'] as String);
@@ -563,6 +566,36 @@ Future<void> testSystem(String docs, void Function(String) record) async {
       }
       throw StateError('No sole ready AVPlayerLayer after $name remount');
     }
+    // FFmpeg reference for the moving testsrc2 block, centered at (150,84).
+    // At 25 fps frame 4 is cyan and frame 20 red (also true at +/-2 frames).
+    Future<void> checkFrame({required bool red}) async {
+      final png = await session.screenshot();
+      if (png == null) throw StateError('No AVPlayer screenshot at ${state.position}');
+      final codec = await ui.instantiateImageCodec(png);
+      final image = (await codec.getNextFrame()).image;
+      codec.dispose();
+      try {
+        final data = await image.toByteData();
+        if (data == null || image.width != 160 || image.height != 96) {
+          throw StateError('Invalid AVPlayer screenshot dimensions');
+        }
+        var expected = 0;
+        for (var y = 82; y <= 86; y++) {
+          for (var x = 148; x <= 152; x++) {
+            final pos = (160 * y + x) * 4;
+            final r = data.getUint8(pos);
+            final g = data.getUint8(pos + 1);
+            final b = data.getUint8(pos + 2);
+            if (red ? r > g + 100 && r > b + 100 : g > r + 100 && b > r + 100) {
+              expected++;
+            }
+          }
+        }
+        if (expected < 20) throw StateError('Incorrect AVPlayer frame ($red, $expected)');
+      } finally {
+        image.dispose();
+      }
+    }
     try {
       record('Opening AVPlayer $name');
       mount(1);
@@ -570,6 +603,14 @@ Future<void> testSystem(String docs, void Function(String) record) async {
       final revision = await ready(0);
       if (!state.itemReady || !state.layerReady || state.duration.inMilliseconds < 1500) {
         throw StateError('Missing item, frame or duration for $name');
+      }
+      final capture = (await session.evidence())['sdrCapture'];
+      if (capture != !file || session.supportsSdrCapture != !file) {
+        throw StateError('Unexpected auxiliary output on $name: $capture');
+      }
+      if (!file) {
+        await checkFrame(red: false);
+        await checkFrame(red: false);
       }
       await session.setVolume(0);
       await session.setRate(1.25);
@@ -581,6 +622,10 @@ Future<void> testSystem(String docs, void Function(String) record) async {
       await session.pause();
       if (!await session.seek(const Duration(milliseconds: 800))) {
         throw StateError('Could not seek on $name');
+      }
+      if (!file) {
+        await checkFrame(red: true);
+        record('AVPlayer SDR repeated paused capture and post-seek pixel check OK');
       }
       mount(2);
       await ready(revision);

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:PiliPlus/plugin/pl_player/hdr/nal_reader.dart';
+
 /// Reads the H.273 colour description from an HEVC SPS carried by [hvcc].
 ///
 /// [hvcc] must be a complete `hvcC` payload without the enclosing box header.
@@ -56,7 +58,7 @@ import 'dart:typed_data';
   if (nal.length < 3 || (nal[0] & 0x80) != 0) return null;
   if (((nal[0] >> 1) & 0x3f) != 33 || (nal[1] & 7) == 0) return null;
 
-  final reader = _BitReader(_removeEmulationPrevention(nal))
+  final reader = NalBitReader(nal, headerBytes: 2)
     ..skipBits(4); // sps_video_parameter_set_id
   final maxSubLayersMinus1 = reader.readBits(3);
   if (maxSubLayersMinus1 > 6) return null;
@@ -151,10 +153,12 @@ import 'dart:typed_data';
     ..readBit(); // strong_intra_smoothing_enabled_flag
   if (reader.readBit() == 0) return null; // vui_parameters_present_flag
 
-  return _readVuiColor(reader);
+  final vui = readVuiColor(reader);
+  if (vui == null) return null;
+  return (primaries: vui.primaries, transfer: vui.transfer, matrix: vui.matrix);
 }
 
-void _skipProfileTierLevel(_BitReader reader, int maxSubLayersMinus1) {
+void _skipProfileTierLevel(NalBitReader reader, int maxSubLayersMinus1) {
   // general_profile_space, tier, profile_idc, compatibility flags,
   // constraint flags and level_idc.
   reader.skipBits(96);
@@ -176,7 +180,7 @@ void _skipProfileTierLevel(_BitReader reader, int maxSubLayersMinus1) {
   }
 }
 
-void _skipScalingListData(_BitReader reader) {
+void _skipScalingListData(NalBitReader reader) {
   for (var sizeId = 0; sizeId < 4; sizeId++) {
     final matrixCount = sizeId == 3 ? 2 : 6;
     for (var matrixId = 0; matrixId < matrixCount; matrixId++) {
@@ -194,7 +198,7 @@ void _skipScalingListData(_BitReader reader) {
 }
 
 List<int> _readShortTermRefPicSet(
-  _BitReader reader,
+  NalBitReader reader,
   int index,
   List<List<int>> previousSets,
 ) {
@@ -257,107 +261,4 @@ List<int> _readShortTermRefPicSet(
     reader.readBit(); // used_by_curr_pic_s1_flag
   }
   return result;
-}
-
-({int primaries, int transfer, int matrix})? _readVuiColor(
-  _BitReader reader,
-) {
-  if (reader.readBit() == 1) {
-    // aspect_ratio_info_present_flag
-    final aspectRatioIdc = reader.readBits(8);
-    if (aspectRatioIdc == 255) reader.skipBits(32); // sar_width, sar_height
-  }
-
-  if (reader.readBit() == 1) {
-    reader.readBit(); // overscan_appropriate_flag
-  }
-
-  if (reader.readBit() == 0) return null; // video_signal_type_present_flag
-  reader
-    ..skipBits(3) // video_format
-    ..readBit(); // video_full_range_flag
-  if (reader.readBit() == 0) return null; // colour_description_present_flag
-
-  return (
-    primaries: reader.readBits(8),
-    transfer: reader.readBits(8),
-    matrix: reader.readBits(8),
-  );
-}
-
-Uint8List _removeEmulationPrevention(Uint8List nal) {
-  // Skip the two-byte NAL unit header, which cannot contain an emulation
-  // prevention sequence.
-  final rbsp = Uint8List(nal.length - 2);
-  var outputLength = 0;
-  var zeroCount = 0;
-
-  for (var i = 2; i < nal.length; i++) {
-    final byte = nal[i];
-    if (zeroCount >= 2 && byte == 0x03) {
-      // The next byte is RBSP data even if it is another 0x03.
-      zeroCount = 0;
-      continue;
-    }
-    rbsp[outputLength++] = byte;
-    zeroCount = byte == 0 ? zeroCount + 1 : 0;
-  }
-
-  return outputLength == rbsp.length
-      ? rbsp
-      : Uint8List.sublistView(rbsp, 0, outputLength);
-}
-
-class _BitReader {
-  _BitReader(this._bytes);
-
-  final Uint8List _bytes;
-  var _bitOffset = 0;
-
-  int get _bitLength => _bytes.length * 8;
-
-  int readBit() {
-    if (_bitOffset >= _bitLength) {
-      throw const FormatException('Truncated HEVC RBSP');
-    }
-    final byte = _bytes[_bitOffset >> 3];
-    final bit = (byte >> (7 - (_bitOffset & 7))) & 1;
-    _bitOffset++;
-    return bit;
-  }
-
-  int readBits(int count) {
-    if (count < 0 || count > 32 || _bitOffset + count > _bitLength) {
-      throw const FormatException('Truncated HEVC RBSP');
-    }
-    var value = 0;
-    for (var i = 0; i < count; i++) {
-      value = (value << 1) | readBit();
-    }
-    return value;
-  }
-
-  void skipBits(int count) {
-    if (count < 0 || _bitOffset + count > _bitLength) {
-      throw const FormatException('Truncated HEVC RBSP');
-    }
-    _bitOffset += count;
-  }
-
-  int readUe() {
-    var leadingZeros = 0;
-    while (readBit() == 0) {
-      leadingZeros++;
-      if (leadingZeros > 31) {
-        throw const FormatException('Invalid Exp-Golomb value');
-      }
-    }
-    if (leadingZeros == 0) return 0;
-    return ((1 << leadingZeros) - 1) + readBits(leadingZeros);
-  }
-
-  int readSe() {
-    final codeNum = readUe();
-    return (codeNum & 1) == 0 ? -(codeNum >> 1) : (codeNum + 1) >> 1;
-  }
 }

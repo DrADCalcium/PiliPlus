@@ -69,6 +69,7 @@ final class RegisteredManifestSystemInput extends SystemPlaybackInput {
     this._isLocalVerification = true,
     this.video,
     this.audio,
+    this.frameRate,
   }) {
     final manifestUri = _manifestUri;
     if (manifestUri == null || !_isLoopbackManifestUri(manifestUri)) {
@@ -89,6 +90,55 @@ final class RegisteredManifestSystemInput extends SystemPlaybackInput {
   /// Tracks actually inspected when this exact manifest was registered.
   final Fmp4Track? video;
   final Fmp4Track? audio;
+  final double? frameRate;
+
+  /// Only opt in after inspecting this exact AVC + AAC pair. A missing
+  /// transfer, high-bit-depth profile or verification input never adds a
+  /// pixel buffer output to AVPlayer.
+  double? get sdrCaptureRate =>
+      _manifestUri == null || _transport.isClosed ? null : _provenCaptureRate;
+
+  late final double? _provenCaptureRate = _checkedCaptureRate();
+
+  double? _checkedCaptureRate() {
+    final v = video;
+    final a = audio;
+    final fps = frameRate;
+    if (_isLocalVerification ||
+        v == null ||
+        a == null ||
+        fps == null ||
+        !fps.isFinite ||
+        fps < 1 ||
+        fps > 120 ||
+        !v.isVideo ||
+        a.isVideo ||
+        v.segments.firstOrNull?.confirmed != true ||
+        a.segments.firstOrNull?.confirmed != true ||
+        v.sampleEntry != 'avc1' ||
+        !RegExp(
+          r'^avc1\.(42|4d|64)[0-9a-f]{4}$',
+          caseSensitive: false,
+        ).hasMatch(v.codec) ||
+        v.videoRange != 'SDR' ||
+        v.bitDepth != 8 ||
+        v.transferCharacteristics != 1 ||
+        v.colorPrimaries != 1 ||
+        v.matrixCoefficients != 1 ||
+        v.fullRange == true ||
+        v.dolbyProfile != null ||
+        v.supplementalCodec != null ||
+        (v.width ?? 0) <= 0 ||
+        (v.height ?? 0) <= 0 ||
+        a.sampleEntry != 'mp4a' ||
+        a.audioObjectType != 2 ||
+        (a.sampleRate ?? 0) <= 0 ||
+        (a.channelCount ?? 0) <= 0) {
+      return null;
+    }
+    return fps;
+  }
+
   final ManifestTransport _transport;
   Uri? _manifestUri;
   final bool _isLocalVerification;

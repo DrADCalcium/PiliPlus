@@ -150,8 +150,10 @@ final class _AvcConfig {
     required this.compatibility,
     required this.level,
     required this.lengthSize,
+    required this.vuiColor,
   });
 
+  final _ColorInfo? vuiColor;
   final int profile;
   final int compatibility;
   final int level;
@@ -433,8 +435,7 @@ _InitInfo _parseInit(
   if (trex.trackId != moov.trak.trackId) {
     throw const Fmp4Exception('轨道编号与默认配置不一致');
   }
-  if (trex.defaultDescriptionIndex != 0 &&
-      trex.defaultDescriptionIndex != 1) {
+  if (trex.defaultDescriptionIndex != 0 && trex.defaultDescriptionIndex != 1) {
     throw const Fmp4Exception('默认样本描述索引无效');
   }
   final entry = moov.trak.entry;
@@ -497,8 +498,7 @@ _InitInfo _parseInit(
   if (patches.isNotEmpty) {
     normalizations.add('清零初始化段时长');
   }
-  final hasChanges =
-      ftyp.addIso6 || moov.mvexBeforeTrak || patches.isNotEmpty;
+  final hasChanges = ftyp.addIso6 || moov.mvexBeforeTrak || patches.isNotEmpty;
   Uint8List normalized;
   if (!hasChanges) {
     normalized = Uint8List.fromList(bytes);
@@ -1508,7 +1508,7 @@ _SampleEntryInfo _parseVideoEntry(
   }
   final isProfile5 = dvConfig != null && dvConfig.profile == 5;
   final vuiColor = hevcConfig == null
-      ? null
+      ? avcConfig?.vuiColor
       : _toVuiColor(hevcConfig.vuiColor);
   final mergedColor = isProfile5 ? null : _mergeColor(colr, vuiColor);
   if (!isProfile5) {
@@ -1685,6 +1685,11 @@ _ColorInfo? _mergeColor(_ColorInfo? a, _ColorInfo? b) {
     return left ?? right;
   }
 
+  if (a?.fullRange != null &&
+      b?.fullRange != null &&
+      a!.fullRange != b!.fullRange) {
+    throw const Fmp4Exception('视频范围信息冲突');
+  }
   return _ColorInfo(
     primaries: merge(a?.primaries, b?.primaries),
     transfer: merge(a?.transfer, b?.transfer),
@@ -1872,6 +1877,8 @@ _AvcConfig _parseAvcConfig(Uint8List bytes) {
   if (spsCount > 32) {
     throw const Fmp4Exception('AVC 参数集数量过多');
   }
+  _ColorInfo? vuiColor;
+  var known = true;
   for (var i = 0; i < spsCount; i++) {
     if (cursor + 2 > bytes.length) {
       throw const Fmp4Exception('AVC 解码配置截断');
@@ -1880,6 +1887,23 @@ _AvcConfig _parseAvcConfig(Uint8List bytes) {
     cursor += 2;
     if (length == 0 || cursor + length > bytes.length) {
       throw const Fmp4Exception('AVC 参数集长度无效');
+    }
+    final color = readAvcSpsColor(
+      Uint8List.sublistView(bytes, cursor, cursor + length),
+      profile,
+    );
+    if (color == null) {
+      known = false;
+    } else {
+      vuiColor = _mergeColor(
+        vuiColor,
+        _ColorInfo(
+          primaries: color.primaries,
+          transfer: color.transfer,
+          matrix: color.matrix,
+          fullRange: color.fullRange,
+        ),
+      );
     }
     cursor += length;
   }
@@ -1927,6 +1951,7 @@ _AvcConfig _parseAvcConfig(Uint8List bytes) {
     throw const Fmp4Exception('AVC 解码配置长度无效');
   }
   return _AvcConfig(
+    vuiColor: known ? vuiColor : null,
     profile: profile,
     compatibility: compatibility,
     level: level,
@@ -2341,7 +2366,10 @@ String _hevcCodecString(String entryType, _HevcConfig config) {
     buffer
       ..write('.')
       ..write(
-        config.constraintBytes[i].toRadixString(16).padLeft(2, '0').toUpperCase(),
+        config.constraintBytes[i]
+            .toRadixString(16)
+            .padLeft(2, '0')
+            .toUpperCase(),
       );
   }
   return buffer.toString();

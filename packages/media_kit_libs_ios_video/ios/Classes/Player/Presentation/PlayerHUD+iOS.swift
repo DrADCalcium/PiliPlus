@@ -27,7 +27,10 @@ final class PlayerHUDRoot: UIView {
 
 final class PlayerHUDFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
-  init(_ registrar: FlutterPluginRegistrar) {
+  private let capture: (Int) -> CVPixelBuffer?
+
+  init(_ registrar: FlutterPluginRegistrar, capture: @escaping (Int) -> CVPixelBuffer?) {
+    self.capture = capture
     messenger = registrar.messenger()
     super.init()
     registrar.register(self, withId: "piliplus/player-hud")
@@ -39,7 +42,8 @@ final class PlayerHUDFactory: NSObject, FlutterPlatformViewFactory {
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?)
     -> FlutterPlatformView {
-    PlayerHUD(frame: frame, id: viewId, args: args as? [String: Any] ?? [:], messenger: messenger)
+    PlayerHUD(frame: frame, id: viewId, args: args as? [String: Any] ?? [:],
+              messenger: messenger, capture: capture)
   }
 }
 
@@ -60,7 +64,8 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
     registry.object(forKey: NSNumber(value: engine))
   }
 
-  init(frame: CGRect, id: Int64, args: [String: Any], messenger: FlutterBinaryMessenger) {
+  init(frame: CGRect, id: Int64, args: [String: Any], messenger: FlutterBinaryMessenger,
+       capture: @escaping (Int) -> CVPixelBuffer?) {
     key = NSNumber(value: args["engine"] as? Int ?? 0)
     viewport = args["viewport"] as? Int ?? 0
     channel = FlutterMethodChannel(name: "piliplus/player-hud/\(id)", binaryMessenger: messenger)
@@ -89,9 +94,11 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       switch call.method {
       case "screenshot":
         let id = self.key.int64Value
-        guard let controls = self.root.controls, id < 0,
-              let generation = PiliNativeFrames.generation(for: id),
-              let frame = PiliNativeFrames.buffer(for: id, generation: generation) else { return result(nil) }
+        guard let controls = self.root.controls else { return result(nil) }
+        let pixel = id < 0 ? PiliNativeFrames.generation(for: id).flatMap {
+          PiliNativeFrames.buffer(for: id, generation: $0)
+        } : capture(Int(id))
+        guard let frame = pixel else { return result(nil) }
         controls.showScreenshot(frame, border: data.color("border"), result: result)
       case "coins":
         guard let controls = self.root.controls else { return result(nil) }

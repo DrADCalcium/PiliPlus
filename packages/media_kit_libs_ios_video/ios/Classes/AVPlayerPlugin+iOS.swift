@@ -50,7 +50,9 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     plugin.events = events
     plugin.dash = NativeDashPlugin(messenger: messenger)
     plugin.viewport = VideoViewport.register(messenger)
-    plugin.hud = PlayerHUDFactory(registrar)
+    plugin.hud = PlayerHUDFactory(registrar) { [weak plugin] id in
+      plugin?.sessions[id]?.sdrFrame()
+    }
     plugin.observePiPBackend()
     return plugin
   }
@@ -379,6 +381,15 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
         return result(false)
       }
       session.seek(milliseconds: position) { result($0) }
+    case "screenshot":
+      guard let session, let pixel = session.sdrFrame() else { return result(nil) }
+      DispatchQueue.global(qos: .userInitiated).async { [weak session] in
+        let png = SdrDisplay.encode(pixel)
+        DispatchQueue.main.async {
+          guard let session, !session.released else { return result(nil) }
+          result(png.map { FlutterStandardTypedData(bytes: $0) })
+        }
+      }
     case "audio":
       guard let session, let index = intArg(args["index"]) else { return result(false) }
       result(session.selectAudio(index: index))
@@ -564,7 +575,8 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     sessions[id] = session
     let start = doubleArg(args["start"])
     let timeout = doubleArg(args["timeout"]) ?? 15
-    session.open(url: url, start: start, timeout: timeout)
+    let rate = wires[id] == nil ? nil : doubleArg(args["sdrCaptureRate"])
+    session.open(url: url, start: start, timeout: timeout, sdrCaptureRate: rate)
     return true
   }
 

@@ -74,6 +74,23 @@ final class SystemPlayerSession {
       _wire?.send<T>(_channel, method, args) ??
       _channel.invokeMethod<T>(method, {...args, 'session': id});
 
+  double? get _captureRate {
+    final manifest = input;
+    return IosPlayerOptions.current.useControls &&
+            manifest is RegisteredManifestSystemInput
+        ? manifest.sdrCaptureRate
+        : null;
+  }
+
+  bool get supportsSdrCapture => !_released && _captureRate != null;
+
+  Future<Uint8List?> screenshot() async {
+    if (!supportsSdrCapture || !state.layerReady) return null;
+    final serial = _seekSerial;
+    final bytes = await _call<Uint8List>('screenshot');
+    return !_released && serial == _seekSerial ? bytes : null;
+  }
+
   Future<void> _mount(int view) async {
     if (_released) return;
     _view = view;
@@ -191,6 +208,7 @@ final class SystemPlayerSession {
     final opened = await _guard(
       _invoke<bool>('open', {
             ...input.channelArguments,
+            'sdrCaptureRate': ?_captureRate,
             if (_wire == null) ...{
               'start': ms != null && ms > 0 ? ms / 1000 : null,
               'timeout': timeout.inMilliseconds / 1000,

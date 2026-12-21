@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreMedia
+import CoreVideo
 import Foundation
 
 /// One AVPlayer item lifetime. Media logic only: it never imports UIKit or
@@ -31,6 +32,10 @@ final class AVPlaybackSession {
   private var startRequested = false
   private var startSeekInFlight = false
   private var seekSerial = 0
+  private var seeking = false
+  private var videoOutput: AVPlayerItemVideoOutput?
+  private var frameTolerance = 0.0
+  private var pausedFrame: (time: CMTime, pixel: CVPixelBuffer)?
   private var startFailed = false
   private var readyTimeout: DispatchWorkItem?
   private var lastPlaying: Bool?
@@ -64,11 +69,22 @@ final class AVPlaybackSession {
   // MARK: Open
 
   /// 本地文件和 Dart 登记服务提供的本机 HLS 清单共用同一个打开入口。
-  func open(url: URL, start: Double?, timeout: TimeInterval) {
+  func open(url: URL, start: Double?, timeout: TimeInterval, sdrCaptureRate: Double? = nil) {
     guard !released, item == nil else { return }
     isLocalFile = url.isFileURL
     let asset = AVURLAsset(url: url)
     let item = AVPlayerItem(asset: asset)
+    // An auxiliary output is never attached to HDR, Dolby Vision, or an
+    // unclassified file. AVPlayerLayer remains the only continuous renderer.
+    if let fps = sdrCaptureRate, fps.isFinite, (1...120).contains(fps), !isLocalFile {
+      let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+      ])
+      output.suppressesPlayerRendering = false
+      item.add(output)
+      videoOutput = output
+      frameTolerance = 1 / fps + 0.002
+    }
     item.preferredForwardBufferDuration = 0
     self.item = item
     if let start, start.isFinite, start > 0 {
@@ -323,6 +339,7 @@ final class AVPlaybackSession {
   func play() {
     guard !released, item != nil else { return }
     // iOS 15 has no defaultRate; play() alone would reset the rate to 1.
+    pausedFrame = nil
     player.rate = rate_
   }
 
@@ -346,15 +363,39 @@ final class AVPlaybackSession {
   /// Completes with false when superseded, cancelled or released.
   func seek(milliseconds: Int, done: @escaping (Bool) -> Void) {
     guard !released, item != nil, milliseconds >= 0 else { return done(false) }
+    pausedFrame = nil
+    seeking = true
     seekSerial &+= 1
     let currentSeek = seekSerial
     let time = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
     player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
       DispatchQueue.main.async {
         guard let self, !self.released else { return done(false) }
+        if self.seekSerial == currentSeek { self.seeking = false }
         done(finished && self.seekSerial == currentSeek)
       }
     }
+  }
+
+  /// Synchronous sampling at the tap, followed by off-main PNG encoding.
+  /// Seeking and resuming invalidate the one retained paused-frame sample.
+  func sdrFrame() -> CVPixelBuffer? {
+    guard !released, !seeking, reportedReady, !startSeekInFlight,
+          let output = videoOutput, player.currentItem === item else { return nil }
+    let target = player.currentTime()
+    guard let requested = Self.seconds(target) else { return nil }
+    if let cached = pausedFrame, player.rate == 0, CMTimeCompare(cached.time, target) == 0 {
+      return cached.pixel
+    }
+    pausedFrame = nil
+    var displayed = CMTime.invalid
+    guard let pixel = output.copyPixelBuffer(forItemTime: target, itemTimeForDisplay: &displayed),
+          let actual = Self.seconds(displayed), abs(actual - requested) <= frameTolerance,
+          CVPixelBufferGetWidth(pixel) > 0, CVPixelBufferGetHeight(pixel) > 0 else { return nil }
+    if let transfer = CVBufferCopyAttachment(pixel, kCVImageBufferTransferFunctionKey, nil),
+       !CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_709_2) { return nil }
+    if player.rate == 0 { pausedFrame = (target, pixel) }
+    return pixel
   }
 
   func selectAudio(index: Int) -> Bool {
@@ -376,6 +417,7 @@ final class AVPlaybackSession {
       "eligibleForHDR": AVPlayer.eligibleForHDRPlayback,
       "itemReady": reportedReady,
       "actualDynamicRange": "unknown",
+      "sdrCapture": videoOutput != nil,
     ]
     guard let track = videoEvidence else { return values }
     values["codecs"] = track.codecs
@@ -399,6 +441,9 @@ final class AVPlaybackSession {
     readyTimeout?.cancel()
     readyTimeout = nil
     player.pause()
+    pausedFrame = nil
+    if let videoOutput { item?.remove(videoOutput) }
+    videoOutput = nil
     item?.cancelPendingSeeks()
     item?.asset.cancelLoading()
     observations.forEach { $0.invalidate() }

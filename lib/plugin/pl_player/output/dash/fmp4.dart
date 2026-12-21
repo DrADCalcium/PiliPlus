@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:PiliPlus/plugin/pl_player/hdr/avc_color.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/hevc_color.dart';
 
 part 'fmp4_binary.dart';
