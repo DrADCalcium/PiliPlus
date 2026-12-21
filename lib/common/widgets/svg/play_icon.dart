@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:flutter/semantics.dart';
@@ -62,6 +63,32 @@ class RenderPlay extends RenderBox {
     config
       ..textDirection = .ltr
       ..label = '播放';
+  }
+
+  /// Share the existing vector artwork with UIKit without mounting a Flutter
+  /// control. The 60 pt icon is rasterized once for all iOS poster views.
+  static final Future<Uint8List?> posterArtwork = _renderPosterArtwork();
+
+  static Future<Uint8List?> _renderPosterArtwork() async {
+    final recorder = PictureRecorder();
+    Canvas(recorder)
+      ..scale(3)
+      ..drawPicture(_picture);
+    final picture = recorder.endRecording();
+    try {
+      final image = await picture.toImage(180, 180);
+      try {
+        final bytes = await image.toByteData(format: ImageByteFormat.png);
+        return bytes?.buffer.asUint8List(
+          bytes.offsetInBytes,
+          bytes.lengthInBytes,
+        );
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      picture.dispose();
+    }
   }
 
   /// [SvgPicture] can not parse mask filter

@@ -25,19 +25,24 @@ def prepare(host: Path) -> None:
     def copy_dart(original: Path, target: Path) -> None:
         target.parent.mkdir(exist_ok=True, parents=True)
         dart = original.read_text(encoding="utf-8")
-        target.write_text(dart.replace("package:PiliPlus/plugin/pl_player/", "package:player_smoke/"),
-                          encoding="utf-8")
+        dart = dart.replace("package:PiliPlus/plugin/pl_player/", "package:player_smoke/")
+        dart = dart.replace("package:PiliPlus/common/widgets/svg/play_icon.dart",
+                            "package:player_smoke/play_icon.dart")
+        dart = dart.replace("package:material_ui/material_ui.dart", "package:flutter/material.dart")
+        target.write_text(dart, encoding="utf-8")
 
     if host.resolve() == root:
         raise ValueError("Use a separate simulator target directory")
     copy_dart(root / "tool/ios_player_smoke.dart", host / "lib/main.dart")
+    copy_dart(root / "lib/common/widgets/svg/play_icon.dart", host / "lib/play_icon.dart")
     for name in modules:
         copy_dart(source / name, host / "lib" / name)
     (host / "ios").mkdir(exist_ok=True)
     shutil.copyfile(root / "ios/Podfile", host / "ios/Podfile")
     shutil.copyfile(root / "pubspec.lock", host / "pubspec.lock")
     shutil.copytree(root / "assets/images/paycoins", host / "assets/images/paycoins", dirs_exist_ok=True)
-    shutil.copyfile(root / "assets/images/loading.webp", host / "assets/images/loading.webp")
+    for path in ("assets/images/loading.webp", "assets/images/loading.png"):
+        shutil.copyfile(root / path, host / path)
     deps = {"flutter": {"sdk": "flutter"}}
     for name in ("media_kit", "media_kit_video", "media_kit_native_event_loop", "media_kit_libs_ios_video"):
         uri = urljoin(config.as_uri(), packages[name]["rootUri"])
@@ -45,7 +50,7 @@ def prepare(host: Path) -> None:
     spec = {
         "name": "player_smoke", "publish_to": "none",
         "environment": {"sdk": f"^{language}.0"},
-        "flutter": {"uses-material-design": True, "assets": ["assets/images/paycoins/", "assets/images/loading.webp"]},
+        "flutter": {"uses-material-design": True, "assets": ["assets/images/paycoins/", "assets/images/loading.webp", "assets/images/loading.png"]},
         "dependencies": deps,
         "dependency_overrides": {"media_kit": deps["media_kit"]},
     }

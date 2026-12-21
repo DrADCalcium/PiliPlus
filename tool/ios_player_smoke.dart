@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'package:PiliPlus/common/widgets/svg/play_icon.dart' show RenderPlay;
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
@@ -58,6 +59,7 @@ Future<void> main() async {
       }
     }
 
+    await exercise(testPoster(record), 15);
     await exercise(testHUD(record), 30);
     await exercise(testNative(clip.path, record), 80);
     await exercise(testListening(clip.path, record), 30);
@@ -122,6 +124,54 @@ Future<void> main() async {
   } catch (error, stack) {
     record('FAIL $error\n$stack');
   }
+}
+
+Future<void> testPoster(void Function(String) record) async {
+  final ready = Completer<int>();
+  runApp(Directionality(
+    key: const ValueKey('manual-start'),
+    textDirection: TextDirection.ltr,
+    child: Center(child: SizedBox(
+      width: 320,
+      height: 192,
+      child: UiKitView(
+        viewType: 'piliplus/player-hud',
+        creationParams: const {'engine': 0, 'controls': true},
+        creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: ready.complete,
+      ),
+    )),
+  ));
+  final view = MethodChannel('piliplus/player-hud/${await ready.future}');
+  final icon = await RenderPlay.posterArtwork;
+  if (icon == null) throw StateError('Missing poster icon');
+  await view.invokeMethod('poster', {
+    'back': {'id': 'posterBack', 'label': '返回'},
+    'home': {'id': 'posterHome', 'label': '主页'},
+    'menu': {'id': 'posterMore', 'label': '更多'},
+  });
+  await view.invokeMethod('posterIcon', {'data': icon});
+  final cover = await rootBundle.load('assets/images/loading.png');
+  await view.invokeMethod('posterCover', {
+    'data': cover.buffer.asUint8List(cover.offsetInBytes, cover.lengthInBytes),
+  });
+  for (var i = 0; i < 60; i++) {
+    if ((await view.invokeMapMethod('diagnostics'))?['poster'] == true &&
+        (await view.invokeMapMethod('stats'))?['attached'] == true) {
+      break;
+    }
+    if (i == 59) throw StateError('No artwork before manual playback');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+  final menu = view.invokeMapMethod('panel', {
+    'popup': true,
+    'anchor': 'posterMore',
+    'rows': [{'label': '稍后再看', 'enabled': true}],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 90));
+  await view.invokeMethod('closePanel');
+  if ((await menu)?['index'] != -1) throw StateError('Unintended poster action');
+  record('Standalone poster, original artwork and menu cancellation OK');
 }
 
 Future<void> testHUD(void Function(String) record) async {
@@ -526,6 +576,35 @@ Future<void> testHUD(void Function(String) record) async {
   }
   await overlay.invokeMethod('superChat', {});
   record('Swift live card PNG and stale callback rejection OK');
+  await overlay.invokeMethod('controls', {
+    'visible': true, 'live': true, 'removeSafeArea': true, 'thin': 'alwaysShow',
+    'top': {
+      'title': '直播间很长很长很长很长很长很长的标题，用来检查按钮的位置',
+      'live': true,
+      'right': [{...play, 'id': 'liveMore', 'width': 30.0}],
+    },
+    'bottom': {
+      'liveBottom': true,
+      'left': [play],
+      'right': [
+        {...play, 'id': 'block', 'width': 34.0},
+        {...play, 'id': 'dmToggle', 'width': 34.0},
+      ],
+    },
+  });
+  final live = await overlay.invokeMapMethod('diagnostics');
+  final frames = live?['frames'] as Map?;
+  bool frame(String key, double x, double width, double height) {
+    final rect = frames?[key] as List?;
+    return rect != null && (rect[0] - x).abs() < 0.01 &&
+        (rect[2] - width).abs() < 0.01 && (rect[3] - height).abs() < 0.01;
+  }
+  if (live?['progress'] != false || live?['thin'] != false ||
+      !frame('liveMore', 276, 30, 30) || !frame('playOrPause', 14, 42, 34) ||
+      !frame('block', 235, 34, 30) || !frame('dmToggle', 272, 34, 30)) {
+    throw StateError('Live controls misplaced $live');
+  }
+  record('Swift live navigation, bottom inset and danmaku spacing OK');
   await overlay.invokeMethod('controls', {...menu, 'visible': false});
   if ((await overlay.invokeMapMethod('diagnostics'))?['thin'] != true) {
     throw StateError('Missing thin bar');

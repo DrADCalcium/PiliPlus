@@ -44,6 +44,30 @@ void main() {
     )..attach(23);
     menu = IosMenu(view);
   });
+  test(
+    'live more menu keeps route, diagnostics and current volume in order',
+    () async {
+      final actions = <String>[];
+      final items = iosLiveMenu(
+        gain: 135,
+        routes: () => actions.add('route'),
+        diagnostics: () => actions.add('info'),
+        volume: () => actions.add('gain'),
+      );
+      expect(items.map((row) => row.data['label']), [
+        '切换路线',
+        '播放信息',
+        '播放器音量: 135%',
+      ]);
+      for (var i = 0; i < items.length; i++) {
+        final chosen = open(items);
+        replies.last.complete({'index': i});
+        expect(await chosen, isTrue);
+      }
+      expect(actions, ['route', 'info', 'gain']);
+    },
+  );
+
   tearDown(() {
     menu.dispose();
     view.dispose();

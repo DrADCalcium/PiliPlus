@@ -26,6 +26,7 @@ final class PlayerControls: UIView {
   private let reconnect = UIView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let loading = PlayerLoading()
+  private var poster: PlayerPoster?
   private var clock: Timer?
   private let clockFormat: DateFormatter = {
     let format = DateFormatter()
@@ -249,6 +250,10 @@ final class PlayerControls: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    if let poster {
+      poster.frame = bounds
+      return
+    }
     let inset = area
     let w = max(0, bounds.width - inset.left - inset.right)
     let h = bounds.height
@@ -257,7 +262,10 @@ final class PlayerControls: UIView {
     superChat?.place(in: bounds, left: inset.left)
     prompts.setControls(visible: presented, locked: config.flag("lock"), full: config.flag("full"), insets: inset)
     let pad: CGFloat = live ? 14 : 10
-    let topHeight: CGFloat = 58 + inset.top + (extraRow ? 34 : 0)
+    let headerPadding: CGFloat = live ? 14 : 0
+    let headerHeight: CGFloat = live && !config.flag("full") ? 30 : 34
+    let headerY: CGFloat = live ? 13 : 12
+    let topHeight: CGFloat = headerY * 2 + headerHeight + inset.top + (extraRow ? 34 : 0)
     let bottomHeight: CGFloat = (live ? 60 : 79) + inset.bottom
     if lastSize != bounds.size || lastInsets != inset {
       lastSize = bounds.size
@@ -267,15 +275,16 @@ final class PlayerControls: UIView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     top.frame = CGRect(x: 0, y: -1, width: bounds.width, height: topHeight)
-    bottom.frame = CGRect(x: 0, y: h - bottomHeight, width: bounds.width, height: bottomHeight)
+    bottom.frame = CGRect(x: 0, y: h + 1 - bottomHeight, width: bounds.width, height: bottomHeight)
     topFade.frame = top.bounds
     bottomFade.frame = bottom.bounds
-    navigation.frame = CGRect(x: inset.left, y: inset.top + 12, width: w, height: 34)
+    navigation.frame = CGRect(x: inset.left + headerPadding, y: inset.top + headerY,
+                              width: max(0, w - 2 * headerPadding), height: headerHeight)
     social.frame = CGRect(x: inset.left, y: navigation.frame.maxY, width: w, height: 34)
     transport.frame = CGRect(x: inset.left + pad, y: bottomHeight - inset.bottom - (live ? 47 : 46),
                              width: max(0, w - 2 * pad), height: 34)
     progress.frame = progress.thin ? CGRect(x: 0, y: h - 36, width: bounds.width, height: 36) :
-      CGRect(x: inset.left + 20, y: h - inset.bottom - 89, width: max(0, w - 40), height: 36)
+      CGRect(x: inset.left + 20, y: h - inset.bottom - 88, width: max(0, w - 40), height: 36)
     lockBar.frame = CGRect(x: inset.left + 34, y: h / 2 - 30.6, width: 34, height: 34)
     screenshot.frame = CGRect(x: bounds.width - inset.right - 68, y: h / 2 - 30.6, width: 34, height: 34)
     restore.frame = CGRect(x: bounds.midX - 45, y: max(0, h - inset.bottom - 118), width: 90, height: 30)
@@ -302,6 +311,7 @@ final class PlayerControls: UIView {
   private func visible(_ value: Bool) {
     guard shown != value else { return }
     shown = value
+    navigation.setTitleMotion(value)
     layoutIfNeeded()
     for (bar, translation) in [(top,-top.bounds.height),(bottom,bottom.bounds.height * 1.2)] {
       bar.isHidden = false
@@ -360,6 +370,14 @@ final class PlayerControls: UIView {
 
   func update(_ method: String, _ values: PlayerMap) -> Any? {
     switch method {
+    case "poster":
+      guard poster == nil else { return true }
+      let view = PlayerPoster(values) { [weak self] id, phase in self?.action(id, phase) }
+      poster = view
+      addSubview(view)
+      view.frame = bounds
+    case "posterCover": poster?.show(values)
+    case "posterIcon": poster?.icon(values)
     case "controls": configure(values)
     case "superChat":
       superChat?.removeFromSuperview()
@@ -412,8 +430,17 @@ final class PlayerControls: UIView {
     case "dmMenu": showMessage(values)
     case "dmClose": if !dismissMessage() { canvas.resume() }
     case "diagnostics":
+      layoutIfNeeded()
+      var frames = [String:[Double]]()
+      for bar in [navigation, transport] {
+        bar.layoutIfNeeded()
+        for (key, button) in bar.buttons {
+          let frame = button.convert(button.bounds, to: self)
+          frames[key] = [Double(frame.minX), Double(frame.minY), Double(frame.width), Double(frame.height)]
+        }
+      }
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
-      return ["loading": !loading.isHidden, "loadingFrames": loading.frameCount,
+      return ["frames": frames, "poster": poster?.ready == true, "loading": !loading.isHidden, "loadingFrames": loading.frameCount,
               "loadingText": loading.caption, "screenshot":capture?.ready == true,"superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil
@@ -428,7 +455,7 @@ final class PlayerControls: UIView {
     let key = options.string("anchor")
     let button = transport.buttons[key] ?? navigation.buttons[key] ?? social.buttons[key]
     let panelId = options["request"] as? Int ?? -1
-    let anchor: UIView? = key == "superChat" ? superChat : button
+    let anchor: UIView? = key == "posterMore" ? poster?.more : key == "superChat" ? superChat : button
     let sheet = PlayerPanel(options: options, anchor: anchor.map { $0.convert($0.bounds, to: window) },
       update: { [weak self] data in
         var change = data

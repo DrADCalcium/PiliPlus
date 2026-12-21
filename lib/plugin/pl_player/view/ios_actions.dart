@@ -311,19 +311,28 @@ extension _IosPlayerActions on _PLVideoPlayerState {
         _iosDanmakuSettings();
       case 'schedule':
         _iosSchedule();
-      case 'route':
-        _iosRoutes();
-      case 'gain':
-        _iosGain();
-      case 'info':
-        _iosDiagnostics();
+      case 'liveMore' when p.isLive:
+        _sheet(
+          '',
+          iosLiveMenu(
+            gain: p.iosPlayerGain,
+            routes: _iosRoutes,
+            diagnostics: _iosDiagnostics,
+            volume: _iosGain,
+          ),
+          anchor: 'liveMore',
+        );
       case 'chrome':
         p.controls = !p.showControls.value;
       case 'lock':
         _cancelIosGesture();
         p.onLockControl(!p.controlsLock.value);
       case 'back':
-        p.onPopInvokedWithResult(false, null);
+        if (p.isLive && isFullScreen) {
+          p.triggerFullScreen(status: false);
+        } else {
+          p.onPopInvokedWithResult(false, null);
+        }
       case 'home':
         p.onCloseAll();
       case 'playOrPause':
@@ -477,7 +486,8 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     String? key,
   }) async {
     if (!_activeHud) return false;
-    final p = plPlayerController..cancelHideTask();
+    final p = plPlayerController;
+    if (widget.onManualStart == null) p.cancelHideTask();
     final shown = await _nativeMenu!.show(
       title,
       rows,
@@ -489,7 +499,11 @@ extension _IosPlayerActions on _PLVideoPlayerState {
           : const Color(0xCC000000),
       foreground: anchor == null ? colorScheme.onSurface : Colors.white,
     );
-    if (_activeHud && _nativeMenu?.shown == false) p.hideTaskControls();
+    if (widget.onManualStart == null &&
+        _activeHud &&
+        _nativeMenu?.shown == false) {
+      p.hideTaskControls();
+    }
     return shown;
   }
 

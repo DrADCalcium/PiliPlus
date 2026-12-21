@@ -320,15 +320,21 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
         continuous: false,
         changed: (value) async {
           if (!_activeHud) return;
-          final detail = videoDetailController;
-          final content = detail.cid.value;
+          final detail = widget.videoDetailController;
+          if (!p.isLive && detail == null) return;
+          final content = detail?.cid.value;
           if (p.backendBounds.isAvPlayer && value > 100) _nativeMenu?.close();
           try {
-            if (await detail.setIosPlayerGain(value)) return;
+            final applied = p.isLive
+                ? await p.applyIosGain(value)
+                : await detail!.setIosPlayerGain(value);
+            if (applied) return;
           } catch (_) {
             // Keep the old preference on cancellation or a rejected filter.
           }
-          if (!detail.isClosed && content == detail.cid.value) {
+          if (_activeHud &&
+              detail?.isClosed != true &&
+              content == detail?.cid.value) {
             SmartDialog.showToast('当前轨道无法应用增益，已保留原设置');
           }
         },

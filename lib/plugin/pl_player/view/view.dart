@@ -10,6 +10,7 @@ import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/common/widgets/disabled_icon.dart';
 import 'package:PiliPlus/common/widgets/gesture/immediate_tap_gesture_recognizer.dart';
 import 'package:PiliPlus/common/assets.dart';
+import 'package:PiliPlus/common/widgets/svg/play_icon.dart' show RenderPlay;
 import 'package:PiliPlus/models/common/live/live_contribution_rank_type.dart';
 import 'package:PiliPlus/pages/article/view.dart' show ArticlePage;
 import 'package:PiliPlus/pages/webview/view.dart' show WebviewPage;
@@ -146,6 +147,7 @@ part 'ios_composer.dart';
 part 'ios_controls.dart';
 part 'ios_episodes.dart';
 part 'ios_people.dart';
+part 'ios_poster.dart';
 part 'ios_super_chat.dart';
 part 'ios_downloads.dart';
 part 'ios_segments.dart';
@@ -166,6 +168,7 @@ class PLVideoPlayer extends StatefulWidget {
     this.danmuWidget,
     this.showEpisodes,
     this.onReverseEpisodes,
+    this.onManualStart,
     this.showViewPoints,
     this.fill = Colors.black,
     this.alignment = Alignment.center,
@@ -178,6 +181,7 @@ class PLVideoPlayer extends StatefulWidget {
   final VideoDetailController? videoDetailController;
   final CommonIntroController? introController;
   final Widget headerControl;
+  final VoidCallback? onManualStart;
   final Widget? bottomControl;
   final Widget? danmuWidget;
   final ugc.ShowEpisodes? showEpisodes;
@@ -211,6 +215,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   late final videoDetailController = widget.videoDetailController!;
 
   IosPresentation? _presentation;
+  String? _posterSource;
+  int _posterRevision = 0;
   Future<Map?> _iosOverlayStats() async {
     if (!_activeHud) return null;
     final hud = _hud;
@@ -418,22 +424,22 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   void _onControlChanged(bool val) {
     final visible = val && !plPlayerController.controlsLock.value;
 
-    if ((widget.headerControl.key as GlobalKey<TimeBatteryMixin>).currentState
-        case final state?) {
-      if (state.mounted) {
-        state.getBatteryLevelIfNeeded();
-        state.provider
-          ?..startIfNeeded()
-          ..muted = !visible;
-        if (visible) {
-          state.startClock();
-        } else {
-          state.stopClock();
+    if (_presentation?.interactive != true) {
+      if ((widget.headerControl.key as GlobalKey<TimeBatteryMixin>).currentState
+          case final state?) {
+        if (state.mounted) {
+          state.getBatteryLevelIfNeeded();
+          state.provider
+            ?..startIfNeeded()
+            ..muted = !visible;
+          if (visible) {
+            state.startClock();
+          } else {
+            state.stopClock();
+          }
         }
       }
-    }
 
-    if (_presentation?.interactive != true) {
       if (visible) {
         _animationController.forward();
       } else {
@@ -474,6 +480,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   @override
   void initState() {
     super.initState();
+    if (widget.onManualStart != null) {
+      _initIosPoster();
+      return;
+    }
     addObserverMobile(this);
 
     _controlsListener = plPlayerController.showControls.listen(
@@ -617,6 +627,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
   @override
   void dispose() {
+    if (widget.onManualStart != null) {
+      _disposeIosPoster();
+      super.dispose();
+      return;
+    }
     removeObserverMobile(this);
     _danmakuListener?.cancel();
     if (_presentation != null && plPlayerController.iosOverlayStats == _iosOverlayStats) {
@@ -1961,6 +1976,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   Widget build(BuildContext context) {
     maxWidth = widget.maxWidth;
     maxHeight = widget.maxHeight;
+    if (widget.onManualStart != null) return _buildIosPoster();
     if (_presentation?.interactive == true) return _buildIosPlayer();
     final isFullScreen = this.isFullScreen;
     final primary = isFullScreen && colorScheme.isLight

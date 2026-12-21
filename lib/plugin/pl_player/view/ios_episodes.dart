@@ -18,7 +18,8 @@ extension _IosEpisodes on _PLVideoPlayerState {
             tabs.every((tab) => tab.entries.isEmpty)) {
       return;
     }
-    final player = plPlayerController..cancelHideTask();
+    final player = plPlayerController;
+    if (widget.onManualStart == null) player.cancelHideTask();
     await _nativeLibrary!.show(
       title: title,
       tabs: tabs,
@@ -34,7 +35,8 @@ extension _IosEpisodes on _PLVideoPlayerState {
       kind: kind,
       fetch: fetch,
     );
-    if (_activeHud &&
+    if (widget.onManualStart == null &&
+        _activeHud &&
         !_nativeLibrary!.shown &&
         !_formOpen &&
         !_nativeMenu!.shown) {

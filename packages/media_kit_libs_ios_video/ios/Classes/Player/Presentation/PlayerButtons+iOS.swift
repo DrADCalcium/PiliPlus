@@ -194,6 +194,15 @@ final class PlayerBar: UIView {
   private var leadingWidth: CGFloat = 0
   private var trailingWidth: CGFloat = 0
   private var layoutKey = CGSize.zero
+  private var titlePadding: CGFloat = 10
+  private var titleMotion = false
+
+  func setTitleMotion(_ enabled: Bool) {
+    guard titleMotion != enabled else { return }
+    titleMotion = enabled
+    layoutKey = .zero
+    setNeedsLayout()
+  }
   private(set) var buttons = [String: PlayerButton]()
 
   init() {
@@ -220,11 +229,22 @@ final class PlayerBar: UIView {
     last = value as NSDictionary
     buttons.values.forEach { $0.removeFromSuperview() }
     buttons.removeAll()
+    let live = value.flag("live")
+    let liveBottom = value.flag("liveBottom")
+    titlePadding = live || value.flag("portrait") ? 0 : 10
     func place(_ key: String, in side: UIView) -> CGFloat {
       var x: CGFloat = 0
+      var beforeActions = live && key == "right"
       for raw in value[key] as? [PlayerMap] ?? [] {
         let button = PlayerButton(raw, action: action)
-        button.frame = CGRect(x: x, y: 0, width: button.itemWidth, height: 34)
+        if beforeActions && button.id != "clock" {
+          x += 10
+          beforeActions = false
+        }
+        if liveBottom && button.id == "dmToggle" { x += 3 }
+        let small = live || (liveBottom && !["playOrPause", "qa", "fit"].contains(button.id))
+        let h: CGFloat = small ? 30 : 34
+        button.frame = CGRect(x: x, y: (34 - h) / 2, width: button.itemWidth, height: h)
         side.addSubview(button)
         buttons[button.id] = button
         x += button.itemWidth
@@ -233,7 +253,6 @@ final class PlayerBar: UIView {
     }
     leadingWidth = place("left", in: leading)
     trailingWidth = place("right", in: trailing)
-    let live = value.flag("live")
     title.font = .systemFont(ofSize: live ? 15 : 16)
     repeatTitle.font = title.font
     subline.font = .systemFont(ofSize: live ? 12 : 11)
@@ -262,16 +281,16 @@ final class PlayerBar: UIView {
     }
     position(leading, 0, leadingWidth)
     position(trailing, layout.right, trailingWidth)
-    titleBox.frame = CGRect(x: leadingWidth, y: 0, width: max(0, layout.title - 10), height: bounds.height)
+    titleBox.frame = CGRect(x: leadingWidth * scale, y: 0, width: max(0, layout.title - titlePadding), height: bounds.height)
     let extra = subline.text?.isEmpty == false
     title.layer.removeAllAnimations()
     repeatTitle.layer.removeAllAnimations()
     repeatTitle.isHidden = true
     let textWidth = ceil(title.intrinsicContentSize.width)
-    title.frame = CGRect(x: 0, y: extra ? 0 : 6, width: max(0, textWidth), height: 21)
+    title.frame = CGRect(x: 0, y: extra ? 0 : (titleBox.bounds.height - 21) / 2, width: max(0, textWidth), height: 21)
     subline.frame = CGRect(x: 0, y: 21, width: titleBox.bounds.width, height: 13)
     subtitleAction.frame = subline.frame
-    if hasTitle && titleBox.bounds.width > 0 && textWidth > titleBox.bounds.width &&
+    if titleMotion && hasTitle && titleBox.bounds.width > 0 && textWidth > titleBox.bounds.width &&
         !UIAccessibility.isReduceMotionEnabled {
       let motion = CABasicAnimation(keyPath: "transform.translation.x")
       motion.fromValue = 0

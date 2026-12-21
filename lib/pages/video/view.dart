@@ -52,6 +52,7 @@ import 'package:PiliPlus/pages/video/widgets/ios_video_mask.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
@@ -1608,6 +1609,20 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
         Obx(() {
           if (!videoDetailController.autoPlay) {
+            if (IosPlayerOptions.current.useControls) {
+              return Positioned.fill(
+                child: PLVideoPlayer(
+                  key: const ValueKey('iosPoster'),
+                  maxWidth: width,
+                  maxHeight: height,
+                  plPlayerController: videoDetailController.plPlayerController,
+                  videoDetailController: videoDetailController,
+                  introController: introController,
+                  headerControl: const SizedBox.shrink(),
+                  onManualStart: handlePlay,
+                ),
+              );
+            }
             return Positioned.fill(
               child: GestureDetector(
                 onTap: handlePlay,
@@ -1630,7 +1645,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
           }
           return const SizedBox.shrink();
         }),
-        manualPlayerWidget(height),
+        if (!IosPlayerOptions.current.useControls) manualPlayerWidget(height),
 
         if (videoDetailController.plPlayerController.enableBlock ||
             videoDetailController.continuePlayingPart)

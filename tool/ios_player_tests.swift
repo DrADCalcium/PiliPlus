@@ -118,6 +118,14 @@ struct PlayerTests {
     precondition(small.scale == 0.8 && small.right == 152)
     let wide = PlayerBarGeometry(available: 700, leading: 160, trailing: 200, titled: true)
     precondition(wide.title == 340 && wide.right == 500)
+    for w in [CGFloat(0), 240, 320, 375, 499, 500, 501, 768, 1024] {
+      for title in [true, false] {
+        let bar = PlayerBarGeometry(available: w, leading: 84, trailing: 336, titled: title)
+        precondition(bar.right + 0.001 >= 84 * bar.scale)
+        precondition(bar.right + 336 * bar.scale <= w + 0.001)
+        precondition(bar.title == (title ? max(0, w - 420) : 0))
+      }
+    }
     for x in [CGFloat(4), 150, 399] {
       let a = PlayerGesture.bubble(point: CGPoint(x: x, y: 220), item: CGRect(x: 0, y: 210, width: 400, height: 20),
                                    width: 400, height: 240, count: 4)

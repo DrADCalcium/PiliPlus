@@ -13,8 +13,10 @@ struct PlayerBarGeometry {
   init(available: CGFloat, leading: CGFloat, trailing: CGFloat, titled: Bool) {
     let room = max(0, available)
     let combined = max(0, leading + trailing)
-    scale = titled || combined == 0 ? 1 : min(1, room / combined)
-    title = max(0, room - combined)
+    // In split view even the icon groups can exceed the available width.
+    // A nonempty title must not make trailing controls overlap the back key.
+    scale = combined == 0 ? 1 : min(1, room / combined)
+    title = titled ? max(0, room - combined) : 0
     right = room - trailing * scale
   }
 

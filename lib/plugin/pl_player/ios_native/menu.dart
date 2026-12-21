@@ -76,6 +76,21 @@ class IosInlineActions {
 /// only receives an index, never a login, a media URL or a token.
 enum IosMenuPlacement { header, footer }
 
+List<IosMenuItem> iosLiveMenu({
+  required double gain,
+  required VoidCallback routes,
+  required VoidCallback diagnostics,
+  required VoidCallback volume,
+}) => [
+  IosMenuItem('切换路线', icon: Icons.alt_route, tap: routes),
+  IosMenuItem('播放信息', icon: Icons.info_outline, tap: diagnostics),
+  IosMenuItem(
+    '播放器音量: ${gain.toStringAsFixed(0)}%',
+    icon: Icons.volume_up,
+    tap: volume,
+  ),
+];
+
 final class IosMenuItem {
   IosMenuItem(
     String label, {

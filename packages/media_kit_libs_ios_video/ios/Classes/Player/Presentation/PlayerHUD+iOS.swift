@@ -89,9 +89,9 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       }
       canvas.onCloseMenu = { [weak self] in _ = self?.root.controls?.dismissMessage() }
     }
-    Self.registry.setObject(self, forKey: key)
+    if key.intValue != 0 { Self.registry.setObject(self, forKey: key) }
     channel.setMethodCallHandler { [weak self] call, result in
-      guard let self, Self.registry.object(forKey: self.key) === self else { return result(nil) }
+      guard let self, self.key.intValue == 0 || Self.registry.object(forKey: self.key) === self else { return result(nil) }
       let data = call.arguments as? [String: Any] ?? [:]
       switch call.method {
       case "screenshot":
@@ -147,7 +147,7 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
   }
 
   func send(_ name: String, _ args: [String: Any] = [:]) {
-    guard Self.registry.object(forKey: key) === self else { return }
+    guard key.intValue == 0 || Self.registry.object(forKey: key) === self else { return }
     channel.invokeMethod(name, arguments: args)
   }
 

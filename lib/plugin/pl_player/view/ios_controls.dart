@@ -12,7 +12,9 @@ extension _IosControlBinding on _PLVideoPlayerState {
   bool get _activeHud =>
       mounted &&
       _presentation != null &&
-      _presentation!.engine == plPlayerController.iosPresentationEngine;
+      (widget.onManualStart == null
+          ? _presentation!.engine == plPlayerController.iosPresentationEngine
+          : !videoDetailController.autoPlay);
 
   Widget _buildIosPlayer() {
     final p = plPlayerController;
@@ -249,6 +251,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
       'title': title,
       'subtitle': subtitle,
       'live': live,
+      'portrait': portrait,
       if (live && full && _liveHeader.liveController.onlineCount.value != null)
         'subtitleAction': 'audience',
       'left': [
@@ -285,9 +288,14 @@ extension _IosControlBinding on _PLVideoPlayerState {
             18,
           ),
           button('schedule', '定时关闭', Icons.schedule, 18),
-          button('route', '切换路线', Icons.alt_route, 17),
-          button('info', '播放信息', Icons.info_outline, 17),
-          button('gain', '播放器音量', Icons.volume_up, 17),
+          if (p.hasEngine)
+            iosButton(
+              'liveMore',
+              '更多',
+              icon: Icons.more_horiz,
+              width: 30,
+              size: 18,
+            ),
         ] else ...[
           if (!source) ...[
             if (!full) ...[
@@ -315,13 +323,14 @@ extension _IosControlBinding on _PLVideoPlayerState {
     };
   }
 
-  PlayerFields _dmButton(double width) {
+  PlayerFields _dmButton(double width, {double size = 20}) {
     final show = plPlayerController.enableShowDanmakuAdaptive.value;
     return iosButton(
       'dmToggle',
       show ? '关闭弹幕' : '开启弹幕',
       width: width,
       icon: show ? CustomIcons.dm_on : CustomIcons.dm_off,
+      size: size,
     );
   }
 
@@ -393,18 +402,20 @@ extension _IosControlBinding on _PLVideoPlayerState {
     if (p.isLive) {
       final live = _liveBar.liveRoomCtr;
       return {
+        'liveBottom': true,
         'left': [
           play,
-          iosButton('refresh', '刷新', icon: Icons.refresh, width: 34),
+          iosButton('refresh', '刷新', icon: Icons.refresh, width: 34, size: 18),
         ],
         'right': [
           iosButton('block', '屏蔽', icon: Icons.block, width: 34, size: 18),
-          _dmButton(34),
+          _dmButton(34, size: 18),
           iosButton(
             'dmOptions',
             '弹幕设置',
             icon: CustomIcons.dm_settings,
             width: 34,
+            size: 18,
           ),
           iosButton('fit', '画面比例', text: p.videoFit.value.desc, padding: 20),
           if (live.currentQn.value case final quality?)

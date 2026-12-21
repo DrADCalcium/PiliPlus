@@ -170,7 +170,8 @@ final class IosPresentation {
         'controls': interactive,
       },
       gestureRecognizers: {
-        if (interactive)
+        // A pre-play poster handles taps only. Its page keeps vertical scrolling.
+        if (interactive && engine != 0)
           Factory<OneSequenceGestureRecognizer>(
             () => IosPlayerGestureArena(() => _size),
           ),
