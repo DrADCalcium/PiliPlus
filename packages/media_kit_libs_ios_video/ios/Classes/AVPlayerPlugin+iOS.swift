@@ -265,7 +265,8 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   }
 
   private func send(_ event: [String: Any]) {
-    if let id = event["session"] as? Int, let overlay = PlayerHUD.active(id),
+    if event["event"] as? String != "buffer",
+       let id = event["session"] as? Int, let overlay = PlayerHUD.active(id),
        let player = sessions[id]?.player { overlay.observe(player) }
     if let id = event["session"] as? Int, let w = event["width"] as? Int, let h = event["height"] as? Int {
       for host in hosts.values where host.boundSession == id {
@@ -377,14 +378,19 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     case "play": session?.play(); result(session != nil)
     case "pause": session?.pause(); result(session != nil)
     case "rate":
-      session?.setRate(Float(doubleArg(args["rate"]) ?? 1)); result(session != nil)
+      session?.setRate(Float(doubleArg(args["rate"]) ?? 1))
+      if let session { PlayerHUD.active(session.id)?.observe(session.player) }
+      result(session != nil)
     case "volume":
       session?.setVolume(Float(doubleArg(args["volume"]) ?? 1)); result(session != nil)
     case "seek":
       guard let session, let position = intArg(args["position"]), position >= 0 else {
         return result(false)
       }
-      session.seek(milliseconds: position) { result($0) }
+      session.seek(milliseconds: position) { [weak session] finished in
+        if finished, let session { PlayerHUD.active(session.id)?.observe(session.player) }
+        result(finished)
+      }
     case "screenshot":
       guard let session, let pixel = session.sdrFrame() else { return result(nil) }
       DispatchQueue.global(qos: .userInitiated).async { [weak session] in

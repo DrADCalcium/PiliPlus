@@ -42,6 +42,8 @@ final class AVPlaybackSession {
   private var readyTimeout: DispatchWorkItem?
   private var lastPlaying: Bool?
   private var lastBuffering: Bool?
+  private var buffer = PlaybackBuffer()
+  private var bufferUpdate: DispatchWorkItem?
   private var reportedReady = false
   private(set) var released = false
 
@@ -218,13 +220,28 @@ final class AVPlaybackSession {
     values["height"] = Int(size.height)
     if let p = Self.seconds(player.currentTime()) { values["position"] = Int(p * 1000) }
     send("ready", values)
+    sendBuffer()
   }
 
+  // HLS may issue a burst of incremental changes for a single media segment.
+  // Publish at most four per second, with immediate updates at open and seek.
   private func bufferChanged() {
-    guard let item, let range = item.loadedTimeRanges.first?.timeRangeValue,
-      let end = Self.seconds(CMTimeRangeGetEnd(range))
-    else { return }
-    send("buffer", ["buffer": Int(end * 1000)])
+    guard reportedReady, !seeking, bufferUpdate == nil else { return }
+    let work = DispatchWorkItem { [weak self] in
+      self?.bufferUpdate = nil
+      self?.sendBuffer()
+    }
+    bufferUpdate = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
+  }
+
+  private func sendBuffer() {
+    guard !released, !seeking, let item, let at = Self.seconds(player.currentTime()) else { return }
+    let ranges = item.loadedTimeRanges.map { value -> (Double, Double) in
+      let span = value.timeRangeValue
+      return (span.start.seconds, CMTimeRangeGetEnd(span).seconds)
+    }
+    if let ms = buffer.update(at: at, ranges: ranges) { send("buffer", ["buffer": ms]) }
   }
 
   private func bufferingChanged() {
@@ -379,7 +396,10 @@ final class AVPlaybackSession {
       DispatchQueue.main.async {
         guard let self, !self.released else { return done(false) }
         self.timing.finish(currentSeek, success: finished)
-        if self.seekSerial == currentSeek { self.seeking = false }
+        if self.seekSerial == currentSeek {
+          self.seeking = false
+          self.sendBuffer()
+        }
         done(finished && self.seekSerial == currentSeek)
       }
     }
@@ -459,6 +479,8 @@ final class AVPlaybackSession {
   func release() {
     guard !released else { return }
     released = true
+    bufferUpdate?.cancel()
+    bufferUpdate = nil
     readyTimeout?.cancel()
     readyTimeout = nil
     player.pause()

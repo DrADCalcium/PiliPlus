@@ -17,6 +17,7 @@ struct PlayerTests {
     testOverlay()
     testControls()
     testTiming()
+    testBuffer()
     testOverlayRestore()
     print("Native player tests passed")
   }
@@ -43,6 +44,20 @@ struct PlayerTests {
     precondition(state.merge(event(["playing": "yes", "time-pos": "0"], 2, 0)))
     precondition(state.embedded.isEmpty && state.rate == 1 && state.media == 0)
     precondition(!state.merge(event(["sub-text": "old"], 1, 4)))
+  }
+
+  static func testBuffer() {
+    var buffer = PlaybackBuffer()
+    let spans: [(Double, Double)] = [(60, 65), (0, 12), (70, 81), (64, 68), (68.0005, 69)]
+    precondition(buffer.update(at: 1, ranges: spans) == 12000)
+    precondition(buffer.update(at: 2.5, ranges: spans) == nil)
+    precondition(buffer.update(at: 62, ranges: spans) == 69000)
+    precondition(buffer.update(at: 32, ranges: spans) == 32000)
+    precondition(buffer.update(at: 79, ranges: spans) == 81000)
+    precondition(buffer.update(at: 9, ranges: spans) == 12000)
+    precondition(buffer.update(at: 9, ranges: []) == 9000)
+    precondition(buffer.update(at: .nan, ranges: spans) == nil)
+    precondition(buffer.update(at: 12, ranges: [(4, .infinity), (5, 2)]) == 12000)
   }
 
   static func testTiming() {
