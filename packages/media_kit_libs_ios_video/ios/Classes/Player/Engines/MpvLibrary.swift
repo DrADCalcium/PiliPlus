@@ -51,6 +51,14 @@ final class MpvLibrary {
     return unsafeBitCast(symbol, to: T.self)
   }
 
+  /// The pinned iOS avfilter is a smaller build than the desktop library.
+  /// Never install a non-existent filter, even on an audio-only session.
+  static let hasAudioLimiter: Bool = {
+    typealias Lookup = @convention(c) (CString) -> OpaquePointer?
+    guard let image, let lookup = dlsym(image, "avfilter_get_by_name") else { return false }
+    return unsafeBitCast(lookup, to: Lookup.self)("alimiter") != nil
+  }()
+
   let create: Create
   let version: Version
   let initialize: Initialize

@@ -66,7 +66,7 @@ final class MpvPlayback {
         "config": "no", "input-default-bindings": "no",
         "terminal": "no", "idle": "yes", "pause": "yes", "keep-open": "yes",
         "vid": "no", "audio-display": "no", "network-timeout": "5",
-        "prefetch-playlist": "yes", "osd-level": "0", "sub-ass": "no",
+        "volume-max": "300", "prefetch-playlist": "yes", "osd-level": "0", "sub-ass": "no",
         "sub-visibility": "no", "secondary-sub-visibility": "no",
         "subs-fallback": "yes", "subs-with-matching-audio": "yes",
       ]
@@ -193,6 +193,7 @@ final class MpvPlayback {
     for key in Self.status + Self.details + Self.colors + Self.progress {
       values[key] = read(key)
     }
+    values["has-alimiter"] = MpvLibrary.hasAudioLimiter ? "yes" : "no"
     if edr && evidence { values["vo-passes"] = passes() }
     return values
   }

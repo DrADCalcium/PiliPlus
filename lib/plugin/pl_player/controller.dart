@@ -2635,6 +2635,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         : bounds.supportedFits.map((e) => e.desc).join('/');
     return [
       '画面比例 $fits',
+      if (_videoPlayerController case final IosMpvPlayer mpv)
+        mpv.hasAudioLimiter ? '增益限幅 alimiter' : '增益 mpv 软件音量（未内置限幅器）',
       '翻转 ${bounds.supportsFlip ? '可用' : '不可用'}',
       '旋转 ${bounds.supportsRotation ? '可用' : '不可用'}',
       '缩放平移 ${bounds.supportsZoomPan ? '可用' : '不可用'}',
@@ -4842,7 +4844,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     try {
       if (!current()) throw StateError('Open superseded');
-      // >100% 的音量走 af 增益+限幅，避免直接放大 mpv volume 导致削波
+      // 优先使用限幅器。精简 iOS 依赖没有 alimiter 时使用 mpv 软件音量。
       await setVolumeCapped(
         player,
         PlatformUtils.isMobile ? Pref.playerVolume / 100 : volume.value,

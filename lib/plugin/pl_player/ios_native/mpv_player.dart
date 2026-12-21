@@ -61,6 +61,7 @@ final class IosMpvPlayer extends PlatformPlayer implements NativePlayer {
       });
       if (values == null) throw StateError('无法建立原生会话');
       player._properties.addAll(values.cast<String, String>());
+      player.hasAudioLimiter = values['has-alimiter'] == 'yes';
       player.completer.complete();
       configuration.ready?.call();
       return player;
@@ -531,6 +532,7 @@ final class IosMpvPlayer extends PlatformPlayer implements NativePlayer {
     positionController.add(position);
   }
 
+  late final bool hasAudioLimiter;
   String? _limiter;
 
   /// Apply gain on the owning queue. Wait for both acknowledgements before
@@ -538,13 +540,28 @@ final class IosMpvPlayer extends PlatformPlayer implements NativePlayer {
   Future<void> applyGain(double gain, String? limiter) =>
       lock.synchronized(() async {
         throwIfDisposed();
+        if (!gain.isFinite || gain < 0 || gain > 3) {
+          throw RangeError.range(gain, 0, 3, 'gain');
+        }
         final old = _limiter;
-        if (old != limiter) await _put('af', limiter ?? '');
+        // The iOS video framework omits alimiter. Keep mpv's own gain
+        // range instead of failing the entire open on an unknown filter.
+        final filter = hasAudioLimiter ? limiter : null;
+        if (old != filter) await _put('af', filter ?? '');
         try {
-          await setVolume(limiter == null ? gain * 100 : 100);
-          _limiter = limiter;
+          final target = filter == null ? gain * 100 : 100.0;
+          final previous = state.volume;
+          await setVolume(target);
+          final actual = double.tryParse(getProperty('volume'));
+          if (actual == null ||
+              !actual.isFinite ||
+              (actual - target).abs() > 0.01) {
+            await setVolume(previous);
+            throw StateError('播放器未确认所选增益');
+          }
+          _limiter = filter;
         } catch (_) {
-          if (!disposed && old != limiter) await _put('af', old ?? '');
+          if (!disposed && old != filter) await _put('af', old ?? '');
           rethrow;
         }
       });

@@ -35,6 +35,9 @@ struct PlayerIntegration {
       for key in ["video-out-params", "track-list", "audio-params"] {
         precondition((try? JSONSerialization.jsonObject(with: Data(facts[key]!.utf8))) != nil)
       }
+      precondition(facts["has-alimiter"] == "yes")
+      try player.set("volume", "300")
+      precondition(Double(player.read("volume")) == 300)
       try player.set("af", "volume=2dB,alimiter")
       try player.set("volume","55")
       try player.set("speed","1.5")

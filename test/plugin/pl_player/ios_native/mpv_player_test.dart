@@ -55,7 +55,12 @@ void main() {
     commands.clear();
     props
       ..clear()
-      ..addAll({'pause': 'yes', 'mute': 'no', 'time-pos': '0'});
+      ..addAll({
+        'pause': 'yes',
+        'mute': 'no',
+        'time-pos': '0',
+        'has-alimiter': 'yes',
+      });
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'negotiate') {
         return {
@@ -123,6 +128,26 @@ void main() {
         await audio.dispose();
       }
       expect(player.disposed, isFalse);
+    },
+  );
+
+  test(
+    'iOS minimal avfilter preserves 100–300% without unsupported commands',
+    () async {
+      props['has-alimiter'] = 'no';
+      final audio = await create();
+      try {
+        final gain = _Gain();
+        for (final percent in [125, 300, 100]) {
+          await gain.setVolumeCapped(audio, percent / 100);
+          expect(audio.state.volume, percent);
+          expect(audio.getProperty('af'), isEmpty);
+        }
+        expect(commands.any((cmd) => cmd['args']['key'] == 'af'), isFalse);
+        await expectLater(audio.applyGain(3.1, null), throwsRangeError);
+      } finally {
+        await audio.dispose();
+      }
     },
   );
 
