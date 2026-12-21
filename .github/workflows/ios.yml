@@ -56,6 +56,7 @@ jobs:
 
       - name: Test native player contracts
         run: |
+          python3 -B tool/ios_player_compare_test.py
           xcrun swiftc -swift-version 5 $(cat tool/ios_player_core.txt) tool/ios_player_tests.swift -o "$RUNNER_TEMP/player-tests"
           "$RUNNER_TEMP/player-tests"
 
