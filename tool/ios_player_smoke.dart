@@ -654,12 +654,25 @@ Future<void> testNative(String clip, void Function(String) record) async {
   );
   try {
     final output = IosSdrOutput(player);
+    final hud = Completer<int>();
     void mount(int order) => runApp(
       Directionality(
         key: ValueKey(order),
         textDirection: TextDirection.ltr,
         child: Center(
-          child: SizedBox(width: 320, height: 192, child: output.buildView()),
+          child: SizedBox(
+            width: 320, height: 192,
+            child: Stack(fit: StackFit.expand, children: [
+              output.buildView(),
+              if (order == 2)
+                UiKitView(
+                  viewType: 'piliplus/player-hud',
+                  creationParams: {'engine': player.handle, 'controls': true},
+                  creationParamsCodec: const StandardMessageCodec(),
+                  onPlatformViewCreated: hud.complete,
+                ),
+            ]),
+          ),
         ),
       ),
     );
@@ -705,6 +718,16 @@ Future<void> testNative(String clip, void Function(String) record) async {
         .firstWhere((v) => v.inMilliseconds > 1600)
         .timeout(const Duration(seconds: 10));
     await player.pause();
+    final overlay = MethodChannel('piliplus/player-hud/${await hud.future}');
+    final preview = overlay.invokeMethod<Uint8List>('screenshot', {'border': 0xff000000});
+    for (var i = 0; i < 50; i++) {
+      if ((await overlay.invokeMapMethod('diagnostics'))?['screenshot'] == true) break;
+      if (i == 49) throw StateError('Missing native screenshot preview');
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+    await overlay.invokeMethod('closePanel');
+    if ((await preview)?.isEmpty != true) throw StateError('Preview not cancelled');
+    record('Swift screenshot preview and cancellation without saving OK');
     final image = await player.screenshot();
     if (image == null || image.width != 160 || image.height != 96) {
       throw StateError('No native screenshot');

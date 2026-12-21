@@ -260,6 +260,42 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     }
   }
 
+  Future<void> _iosScreenshot() async {
+    if (_screenshotOpen || !_activeHud) return;
+    final p = plPlayerController;
+    final support = p.backendBounds.screenshot;
+    if (!support.supported) {
+      SmartDialog.showToast(support.reason ?? '当前输出不支持截图');
+      return;
+    }
+    final hud = _hud;
+    final cid = p.cid;
+    final time = DurationUtils.formatDuration(
+      p.positionInMilliseconds / 1000,
+    ).replaceAll(':', '-');
+    _screenshotOpen = true;
+    try {
+      SmartDialog.showToast('点击弹窗或按 Enter 保存截图');
+      final bytes = await hud.request<Uint8List>('screenshot', {
+        'border': colorScheme.surface.toARGB32(),
+      });
+      if (!_activeHud || hud != _presentation || cid != p.cid) return;
+      if (bytes == null) {
+        SmartDialog.showToast('未能取得当前画面，已取消保存截图');
+      } else if (bytes.isNotEmpty) {
+        await ImageUtils.saveByteImg(
+          bytes: bytes,
+          fileName: 'screenshot_${cid}_$time',
+        );
+      }
+    } on Object {
+      SmartDialog.dismiss();
+      SmartDialog.showToast('保存失败');
+    } finally {
+      _screenshotOpen = false;
+    }
+  }
+
   void _iosButton(String id, String phase) {
     final p = plPlayerController;
     if (id == 'like' && !p.isLive) {
@@ -300,7 +336,7 @@ extension _IosPlayerActions on _PLVideoPlayerState {
         if (hold && kDebugMode && !p.isLive) {
           _screenshotWebp();
         } else {
-          p.takeScreenshot();
+          _iosScreenshot();
         }
       case 'retry':
         p.refreshPlayer();

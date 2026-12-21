@@ -1,4 +1,5 @@
 #if os(iOS)
+import CoreVideo
 import Flutter
 import UIKit
 
@@ -59,6 +60,19 @@ final class PlayerControls: UIView {
   private var form: PlayerForm?
   private var composer: PlayerComposer?
   private var coins: PlayerCoins?
+  private var capture: PlayerScreenshot?
+
+  func showScreenshot(_ pixel: CVPixelBuffer, border: UIColor, result: @escaping FlutterResult) {
+    guard let window, capture == nil else { return result(nil) }
+    closePanels()
+    interrupt()
+    let preview = PlayerScreenshot(border: border) { [weak self] value in
+      self?.capture = nil
+      result(value)
+    }
+    capture = preview
+    preview.present(pixel, in: window)
+  }
 
   func showCoins(_ data: PlayerMap, result: @escaping FlutterResult) {
     guard let window else { return result(nil) }
@@ -89,6 +103,7 @@ final class PlayerControls: UIView {
     form?.cancel()
     composer?.cancel()
     coins?.cancel()
+    capture?.cancel()
   }
 
   func showForm(_ options: PlayerMap, result: @escaping FlutterResult) {
@@ -392,7 +407,7 @@ final class PlayerControls: UIView {
     case "dmClose": if !dismissMessage() { canvas.resume() }
     case "diagnostics":
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
-      return ["superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
+      return ["screenshot":capture?.ready == true,"superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil
     }

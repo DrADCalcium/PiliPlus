@@ -87,6 +87,12 @@ final class PlayerHUD: NSObject, FlutterPlatformView {
       guard let self, Self.registry.object(forKey: self.key) === self else { return result(nil) }
       let data = call.arguments as? [String: Any] ?? [:]
       switch call.method {
+      case "screenshot":
+        let id = self.key.int64Value
+        guard let controls = self.root.controls, id < 0,
+              let generation = PiliNativeFrames.generation(for: id),
+              let frame = PiliNativeFrames.buffer(for: id, generation: generation) else { return result(nil) }
+        controls.showScreenshot(frame, border: data.color("border"), result: result)
       case "coins":
         guard let controls = self.root.controls else { return result(nil) }
         controls.showCoins(data, result: result)

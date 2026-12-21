@@ -220,6 +220,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   bool _formOpen = false;
   bool _editingSegments = false;
   bool _coinOpen = false;
+  bool _screenshotOpen = false;
   bool _favoriteOpen = false;
   bool _composing = false;
   bool _liveSending = false;
