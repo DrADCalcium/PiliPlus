@@ -1,5 +1,6 @@
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/verification_matrix.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -254,9 +255,14 @@ abstract final class PlaybackPolicy {
   static PlaybackCandidate? matchingIosMpv(
     TrackSelection track,
     PlaybackCapabilities capabilities,
-  ) => candidates(track, capabilities).where((candidate) =>
-      candidate.output == VideoOutputKind.iosEdr &&
-      candidate.dolbyMode == track.dolbyMode).firstOrNull;
+  ) {
+    if (SystemSdr.canProbe(track, capabilities)) {
+      return PlaybackCandidate(track, VideoOutputKind.texture);
+    }
+    return candidates(track, capabilities).where((candidate) =>
+        candidate.output == VideoOutputKind.iosEdr &&
+        candidate.dolbyMode == track.dolbyMode).firstOrNull;
+  }
 
   static Iterable<PlaybackCandidate> candidates(
     TrackSelection? track,
@@ -264,9 +270,20 @@ abstract final class PlaybackPolicy {
     SystemPlaybackInput? systemInput,
     VerificationContainer? systemContainer,
     bool enableSystemHdr = false,
+    bool enableSystemSdr = false,
     bool audioOnly = false,
     bool live = false,
   }) sync* {
+    if (track != null && !track.requiresHdrOutput && !audioOnly && !live &&
+        enableSystemSdr && systemInput != null &&
+        _isFormalSystemInput(systemInput, systemContainer ?? VerificationContainer.hlsFmp4) &&
+        SystemSdr.confirmedInput(track, capabilities, systemInput)) {
+      yield PlaybackCandidate(
+        track, VideoOutputKind.avPlayerLayer,
+        systemInput: systemInput,
+        verificationContainer: VerificationContainer.hlsFmp4,
+      );
+    }
     if (track == null || audioOnly || live || !track.requiresHdrOutput) {
       yield PlaybackCandidate(track, VideoOutputKind.texture);
       return;

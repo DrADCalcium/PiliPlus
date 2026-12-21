@@ -15,6 +15,7 @@ final class IosPlayerOptions {
     this.sdr = true,
     this.live = true,
     this.cache = true,
+    this.systemSdr = true,
     this.strict = false,
   });
 
@@ -40,6 +41,10 @@ final class IosPlayerOptions {
     sdr: const bool.fromEnvironment('PILI_IOS_SDR', defaultValue: true),
     live: const bool.fromEnvironment('PILI_IOS_LIVE', defaultValue: true),
     cache: const bool.fromEnvironment('PILI_IOS_CACHE', defaultValue: true),
+    systemSdr: const bool.fromEnvironment(
+      'PILI_IOS_SYSTEM_SDR',
+      defaultValue: true,
+    ),
     strict: const bool.fromEnvironment('PILI_IOS_STRICT_HDR'),
   );
 
@@ -53,7 +58,10 @@ final class IosPlayerOptions {
   final IosPlayerStage stage;
   final bool system, swiftTransport, mpv, danmaku, controls, sdr, live, strict;
 
-  final bool cache;
+  final bool cache, systemSdr;
+
+  bool get preferSystemSdr =>
+      systemSdr && includeSdr && useSwiftDash && useControls;
   bool get preferCachedHdr =>
       stage == IosPlayerStage.native && useSwiftDash && includeSdr && cache;
 

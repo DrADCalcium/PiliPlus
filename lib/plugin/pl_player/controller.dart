@@ -32,6 +32,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/playback_report.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
@@ -1449,6 +1450,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       audioOnly: onlyPlayAudio.value,
       hdrActive: hdrActive,
       nativeGeometry: iosViewport != null,
+      systemSdrCapture: _system?.supportsSdrCapture == true,
       audioNormalizationEnabled: Platform.isAndroid && enableAudioNormalization,
     );
   }
@@ -1736,7 +1738,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   PlaybackBackend _playbackBackendForOutput(VideoOutputKind output) =>
       switch (output) {
-        VideoOutputKind.texture => PlaybackBackend.texture,
+        VideoOutputKind.texture => (isLive
+                ? IosPlayerOptions.current.includeLive
+                : IosPlayerOptions.current.includeSdr)
+            ? PlaybackBackend.iosMpvSdr : PlaybackBackend.texture,
         VideoOutputKind.windowsD3d11 => PlaybackBackend.windowsNative,
         VideoOutputKind.iosEdr => PlaybackBackend.iosMpvEdr,
         VideoOutputKind.avPlayerLayer => PlaybackBackend.avPlayerFormal,
@@ -1957,6 +1962,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool get allowIosSystemHdr => IosPlayerOptions.current.preferSystemHdr &&
       Pref.playerVolume <= 100 && !onlyPlayAudio.value && !isLive;
 
+  bool get _allowIosSystemSdr =>
+      IosPlayerOptions.current.preferSystemSdr && !kDebugMode && Pref.enableHA &&
+      Pref.playerVolume <= 100 && !onlyPlayAudio.value && !isLive;
+
   bool canPrepareSystemTrack(
     TrackSelection selection,
     PlaybackCapabilities capabilities,
@@ -1967,6 +1976,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     if (IosPlayerOptions.current.useNativeMpv && Pref.playerVolume > 100) {
       return false;
+    }
+    if (!selection.requiresHdrOutput) {
+      return _allowIosSystemSdr && SystemSdr.canProbe(selection, capabilities) &&
+          SystemSdr.acceptsSource(selection, dash);
     }
     final mode = selection.dolbyMode;
     if (mode == null) {
@@ -2157,9 +2170,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           failureStatusCode: null,
         );
       }
-      final matches = mode == null
+      final matches = mode != null
+          ? _preparedMatchesSystemSelection(prepared, selection, mode)
+          : selection.requiresHdrOutput
           ? SystemHdr.confirmedInput(selection, capabilities, prepared.input)
-          : _preparedMatchesSystemSelection(prepared, selection, mode);
+          : SystemSdr.confirmedInput(selection, capabilities, prepared.input);
       if (!matches) {
         await prepared.input.dispose();
         return (
@@ -4161,7 +4176,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         preparedSystemInput = prepared.input;
         final mode = selection.dolbyMode;
         systemDiagnostics = [
-          if (mode == null)
+          if (!selection.requiresHdrOutput)
+            '在线双轨 SDR · AVC · BT.709 · 8 bit'
+          else if (mode == null)
             '普通 HDR 系统对照 · ${prepared.videoTrack.videoRange} · BT.2020 · 10 bit'
           else
             '在线点播系统播放（精确验证矩阵允许，需真实输入）',
@@ -4175,6 +4192,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             outputCapabilities,
             systemInput: prepared.input,
             enableSystemHdr: allowIosSystemHdr,
+            enableSystemSdr: _allowIosSystemSdr,
             audioOnly: onlyPlayAudio.value,
             live: isLive,
           ).toList(),
@@ -4853,6 +4871,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       assert(_videoController == null);
       if (!current()) throw StateError('Open superseded');
       _videoController = await host.bind(player, hwdec);
+      if (host.candidate.output == VideoOutputKind.texture) {
+        final actual = _videoController is IosSdrOutput
+            ? PlaybackBackend.iosMpvSdr : PlaybackBackend.texture;
+        _reportAttemptedBackend = actual;
+        _reportContext?.updateActiveAttempt(
+          backend: actual,
+          outputKind: host.candidate.output,
+          candidateLabel: _reportCandidateLabel,
+        );
+      }
       _reportOutputBound = true;
 
       if (Platform.isAndroid) {

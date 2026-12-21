@@ -3055,6 +3055,7 @@ class VideoDetailController extends GetxController
     bool sdrFallback = false,
   }) {
     if (candidate.output == VideoOutputKind.avPlayerLayer) {
+      if (!selection.requiresHdrOutput) return 'AVPlayer SDR（待核验 AVC 与 AAC）';
       return candidate.dolbyMode == null
           ? 'AVPlayer 普通 HDR（实际显示待验证）'
           : '系统原生候选（未确认原生杜比视界）';
@@ -3068,7 +3069,8 @@ class VideoDetailController extends GetxController
     if (candidate.output == VideoOutputKind.iosEdr) {
       return independentHdr ? '独立 HDR 真彩 125' : 'HDR 输出';
     }
-    return sdrFallback ? 'SDR 备用轨道' : 'SDR 纹理输出';
+    if (sdrFallback) return 'SDR 备用轨道';
+    return IosPlayerOptions.current.includeSdr ? 'Swift mpv SDR' : 'SDR 纹理输出';
   }
 
   List<_IosRecoveryAttempt> _buildIosRecoveryAttempts({
@@ -3304,7 +3306,8 @@ class VideoDetailController extends GetxController
 
   PlaybackBackend _iosRecoveryBackendForOutput(VideoOutputKind output) =>
       switch (output) {
-        VideoOutputKind.texture => PlaybackBackend.texture,
+        VideoOutputKind.texture => IosPlayerOptions.current.includeSdr
+            ? PlaybackBackend.iosMpvSdr : PlaybackBackend.texture,
         VideoOutputKind.windowsD3d11 => PlaybackBackend.windowsNative,
         VideoOutputKind.iosEdr => PlaybackBackend.iosMpvEdr,
         VideoOutputKind.avPlayerLayer => PlaybackBackend.avPlayerFormal,
@@ -4424,7 +4427,9 @@ class VideoDetailController extends GetxController
     );
     if (!opened || isClosed || content != cid.value || id != _selectionId ||
         before + 1 != _playbackId || p.systemSession != null ||
-        p.mountFor(videoPlayerKey) == null) {
+        (selection.requiresHdrOutput
+            ? p.mountFor(videoPlayerKey) == null
+            : p.playbackBackend != PlaybackBackend.iosMpvSdr || p.cid != content)) {
       return false;
     }
     return p.applyIosGain(percent);

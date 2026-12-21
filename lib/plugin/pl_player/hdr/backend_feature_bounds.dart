@@ -55,6 +55,7 @@ final class BackendFeatureBounds {
     required this.audioNormalizationEnabled,
     required this.hdrShadersVerified,
     required this.nativeGeometry,
+    required this.systemSdrCapture,
   });
 
   factory BackendFeatureBounds.resolve({
@@ -64,10 +65,13 @@ final class BackendFeatureBounds {
     bool audioNormalizationEnabled = false,
     bool? hdrShadersVerified,
     bool nativeGeometry = false,
+    bool systemSdrCapture = false,
   }) {
     return BackendFeatureBounds._(
       backend: backend,
       nativeGeometry: nativeGeometry && backend.isIosNative,
+      systemSdrCapture: systemSdrCapture && backend == PlaybackBackend.avPlayerFormal &&
+          !hdrActive && !audioOnly,
       audioOnly: audioOnly,
       hdrActive: hdrActive,
       audioNormalizationEnabled: audioNormalizationEnabled,
@@ -78,6 +82,7 @@ final class BackendFeatureBounds {
 
   final PlaybackBackend backend;
   final bool nativeGeometry;
+  final bool systemSdrCapture;
 
   /// 纯听模式没有可截取、可导出的视频画面。
   final bool audioOnly;
@@ -238,6 +243,7 @@ final class BackendFeatureBounds {
   // 截图
 
   BackendFeatureSupport get screenshot {
+    if (systemSdrCapture) return const BackendFeatureSupport.supported();
     if (audioOnly) {
       return const BackendFeatureSupport.unsupported('纯音频播放没有可截取画面');
     }
