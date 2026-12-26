@@ -393,7 +393,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   // 离开当前页面时
   void didPushNext() {
     super.didPushNext();
-    if (_iosRoute?.cover(Get.routing.route) == false) return;
+    if (_iosRoute?.cover() == false) return;
     isShowing = false;
 
     removeObserverMobile(this);
@@ -437,7 +437,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   void didPopNext() {
     super.didPopNext();
     if (_iosRoute case final route?) {
-      unawaited(route.resume(_restoreVideoPage));
+      unawaited(route.resume(routeObserver.exitingTransition, _restoreVideoPage));
     } else {
       _restoreVideoPage();
     }

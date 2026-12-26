@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:PiliPlus/common/widgets/route_aware_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoRouteTransitionMixin;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
@@ -21,12 +23,17 @@ class _VideoState extends State<_Video> with RouteAware, RouteAwareMixin {
 
   @override
   void didPushNext() {
-    if (route.cover(Get.routing.route)) widget.log.add('save ${widget.label}');
+    if (route.cover()) widget.log.add('save ${widget.label}');
   }
 
   @override
   void didPopNext() {
-    unawaited(route.resume(() => widget.log.add('resume ${widget.label}')));
+    unawaited(
+      route.resume(
+        routeObserver.exitingTransition,
+        () => widget.log.add('resume ${widget.label}'),
+      ),
+    );
   }
 
   @override
@@ -41,6 +48,28 @@ class _VideoState extends State<_Video> with RouteAware, RouteAwareMixin {
 
   @override
   Widget build(BuildContext context) => const SizedBox.expand();
+}
+
+// Force the same interactive transition GetPageRoute selects on iOS on all hosts.
+class _IosDetailRoute extends GetPageRoute<void> {
+  _IosDetailRoute(String label, List<String> log)
+    : super(
+        settings: RouteSettings(name: '/videoV', arguments: label),
+        page: () => _Video(label, log),
+      );
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => CupertinoRouteTransitionMixin.buildPageTransitions<void>(
+    this,
+    context,
+    animation,
+    secondaryAnimation,
+    child,
+  );
 }
 
 void main() {
@@ -86,6 +115,76 @@ void main() {
   }
 
   tearDown(Get.reset);
+
+  testWidgets(
+    'a redirected recommendation must finish exiting before restore',
+    (tester) async {
+      final log = await mount(tester);
+      await push(tester, 'A');
+      await push(tester, 'B');
+      Get.offNamed('/videoV', arguments: 'C', preventDuplicates: false);
+      await tester.pumpAndSettle();
+      expect(log, ['save A', 'dispose B']);
+      Get.back();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(log, ['save A', 'dispose B']);
+      await tester.pumpAndSettle();
+      expect(log, ['save A', 'dispose B', 'dispose C', 'resume A']);
+    },
+  );
+
+  testWidgets('return from non-player detail page', (tester) async {
+    final log = await mount(tester);
+    await push(tester, 'A');
+    Get.toNamed('/', preventDuplicates: false);
+    await tester.pumpAndSettle();
+    expect(log, ['save A']);
+    Get.back();
+    await tester.pumpAndSettle();
+    expect(log, ['save A', 'resume A']);
+  });
+
+  testWidgets(
+    'native interactive swipe cancellation, finish and repeated return',
+    (tester) async {
+      final log = await mount(tester);
+      Future<void> open(String label) async {
+        unawaited(Get.key.currentState!.push(_IosDetailRoute(label, log)));
+        await tester.pumpAndSettle();
+      }
+
+      await open('A');
+      for (final label in ['B', 'C', 'D']) {
+        await open(label);
+        final snapshot = List<String>.of(log);
+        final nav = Get.key.currentState!;
+        final touch = await tester.startGesture(const Offset(3, 215));
+        await tester.pump();
+        await touch.moveBy(const Offset(55, 0));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(nav.userGestureInProgress, isTrue);
+        await touch.moveBy(const Offset(32, 0));
+        await tester.pump(const Duration(milliseconds: 400));
+        await touch.up();
+        await tester.pumpAndSettle();
+        expect(log, snapshot);
+        expect(nav.userGestureInProgress, isFalse);
+        final done = await tester.startGesture(const Offset(2, 211));
+        await tester.pump();
+        await done.moveBy(const Offset(65, 0));
+        await tester.pump(const Duration(milliseconds: 110));
+        await done.moveBy(const Offset(525, 0));
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(nav.userGestureInProgress, isTrue);
+        expect(log, snapshot);
+        await done.up();
+        await tester.pumpAndSettle();
+        expect(log, [...snapshot, 'dispose $label', 'resume A']);
+        expect(nav.userGestureInProgress, isFalse);
+      }
+    },
+  );
 
   testWidgets('return waits for the previous native view to dispose', (
     tester,

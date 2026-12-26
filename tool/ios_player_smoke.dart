@@ -1027,7 +1027,7 @@ Future<void> testRouteReturn(String docs, void Function(String) record) async {
       final next = _RoutePlayer(LocalSystemInput.tryCreate('$docs/sdr.mp4')!, Object());
       final other = PageRouteBuilder<void>(pageBuilder: (_, _, _) => next.view());
       try {
-        route.cover(other);
+        route.cover();
         original.value = null;
         unawaited(nav.currentState!.push(other));
         await video.close();
@@ -1036,7 +1036,7 @@ Future<void> testRouteReturn(String docs, void Function(String) record) async {
         nav.currentState!.pop();
         final release = next.close();
         var restored = false;
-        await route.resume(() => restored = true);
+        await route.resume(other.completed, () => restored = true);
         if (!restored || other.isActive || !page.isCurrent) {
           throw StateError('Did not restore the original route after disposal');
         }
