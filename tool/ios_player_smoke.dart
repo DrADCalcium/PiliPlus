@@ -218,6 +218,7 @@ Future<void> testDanmakuLayout(void Function(String) record) async {
           item['id'] as int: item,
       };
       if (frames.length != 3 || !frames.containsKey(first)) continue;
+      if (state['layers'] != 3) throw StateError('Unexpected layers $state');
       final top = frames[first]!;
       final bottom = frames[first + 1]!;
       final scroll = frames[first + 2]!;
@@ -258,6 +259,13 @@ Future<void> testDanmakuLayout(void Function(String) record) async {
       final a = i.isEven ? short : long;
       final b = i.isEven ? long : short;
       await view.invokeMethod('clear', {'epoch': epoch});
+      final cleared = await view.invokeMapMethod('danmakuFrames');
+      if (cleared == null ||
+          cleared['layers'] != 0 ||
+          (cleared['animations'] as List).isNotEmpty ||
+          (cleared['frames'] as List).isNotEmpty) {
+        throw StateError('Seek kept old layers or transitions $cleared');
+      }
       await sync(start + 1.0);
       if (await view.invokeMethod('messages', {
             'epoch': epoch - 1,

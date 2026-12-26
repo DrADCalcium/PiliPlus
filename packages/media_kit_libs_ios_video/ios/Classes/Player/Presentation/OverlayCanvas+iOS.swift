@@ -11,6 +11,14 @@ final class OverlayCanvas: UIView {
     override func action(forKey event: String) -> CAAction? { nil }
   }
 
+  // Removing a sublayer can install a "transition" on its parent even when
+  // the glyph itself rejects actions. Only the visibility fade is intentional.
+  private final class GlyphPlane: CALayer {
+    override func action(forKey event: String) -> CAAction? {
+      event == "opacity" ? super.action(forKey: event) : nil
+    }
+  }
+
   private final class Item {
     let message: OverlayMessage
     let layer: GlyphLayer
@@ -24,7 +32,7 @@ final class OverlayCanvas: UIView {
   }
 
   let captions = PlayerCaptions()
-  private let plane = CALayer()
+  private let plane = GlyphPlane()
   private var clock = OverlayTime()
   private var style = DanmakuStyle()
   private let glyphs = OverlayGlyphs()
@@ -88,12 +96,7 @@ final class OverlayCanvas: UIView {
     captions.frame = bounds
     guard bounds.size != lastSize else { return }
     lastSize = bounds.size
-    // Keep the media clock rooted at (0,0) across inline/fullscreen swaps.
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    plane.bounds = CGRect(origin: .zero, size: bounds.size)
     reflow()
-    CATransaction.commit()
   }
 
   override func didMoveToWindow() {
@@ -175,6 +178,7 @@ final class OverlayCanvas: UIView {
       return [
         "width": plane.presentation()?.bounds.width ?? 0,
         "animations": plane.animationKeys() ?? [],
+        "layers": plane.sublayers?.count ?? 0,
         "frames": active.compactMap { item -> [String: Any]? in
           guard let shown = item.layer.presentation() else { return nil }
           return [
@@ -197,6 +201,12 @@ final class OverlayCanvas: UIView {
   }
 
   private func reflow() {
+    // Both layout and style changes can remove lanes. Commit the whole tree
+    // together, including the parent bounds and any discarded sublayers.
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    plane.bounds = CGRect(origin: .zero, size: bounds.size)
     guard bounds.width > 0, bounds.height > 0 else { return }
     glyphs.cancelPreload()
     _ = releaseHold()
@@ -215,7 +225,10 @@ final class OverlayCanvas: UIView {
   private func clear() {
     glyphs.cancelPreload()
     _ = releaseHold()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     for item in active { recycle(item) }
+    CATransaction.commit()
     // Reuse within a timeline only. Cached immutable glyphs remain valid.
     free.removeAll(keepingCapacity: true)
     tracks = DanmakuTracks()
