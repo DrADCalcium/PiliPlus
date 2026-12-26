@@ -1,0 +1,165 @@
+#if os(iOS)
+import UIKit
+
+/// Mirrors the independent AnimatedOpacity children in PLVideoPlayer. The
+/// labels stay mounted until the fade completes, including a reversed drag.
+final class PlayerFeedback: UIView {
+  enum Kind { case speed, seek, volume, brightness }
+  private let kind: Kind
+  private let icon = UILabel()
+  private let text = UILabel()
+  private let slash = UILabel()
+  private let total = UILabel()
+  private var visible = false
+  private var generation = 0
+  private var isLevel: Bool { kind == .volume || kind == .brightness }
+  private var size = CGSize.zero
+
+  init(_ kind: Kind) {
+    self.kind = kind
+    super.init(frame: .zero)
+    isHidden = true
+    alpha = 0
+    isUserInteractionEnabled = false
+    backgroundColor = UIColor(piliARGB: 0x88000000)
+    clipsToBounds = true
+    for label in [icon, text, slash, total] {
+      label.textColor = .white
+      label.textAlignment = .center
+      label.isHidden = true
+      addSubview(label)
+    }
+    slash.text = "/"
+  }
+  required init?(coder: NSCoder) { nil }
+
+  func display(_ value: String, font: CGFloat, glyph: PlayerMap? = nil, duration: String? = nil) {
+    if !value.isEmpty {
+      let hasIcon = glyph.map { PlayerIcons.apply($0, to: icon) } ?? false
+      let iconSize = hasIcon ? CGFloat(glyph?.value("size") ?? 20) : 0
+      icon.isHidden = !hasIcon
+      slash.isHidden = duration == nil
+      total.isHidden = duration == nil
+      total.text = duration
+      text.text = value
+      text.isHidden = false
+      let horizontal: CGFloat = isLevel ? 8 : kind == .seek ? 10 : 6
+      let vertical: CGFloat = isLevel ? 5 : kind == .seek ? 8 : 6
+      let line = max(iconSize, (font * 1.43).rounded())
+      let height = line + vertical * 2
+      layer.cornerRadius = min(height / 2, kind == .speed ? 16 : 64)
+      var x = horizontal
+      if hasIcon {
+        icon.frame = CGRect(x: x, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
+        x += iconSize + 2
+      }
+      for label in [text, slash, total] where !label.isHidden {
+        label.font = .systemFont(ofSize: font)
+        let width = ceil(label.intrinsicContentSize.width)
+        label.frame = CGRect(x: x, y: vertical, width: width, height: line)
+        x += width + 2
+      }
+      size = CGSize(width: x - 2 + horizontal, height: height)
+      superview?.setNeedsLayout()
+    }
+    setVisible(!value.isEmpty)
+  }
+
+  func place(in rect: CGRect, full: Bool) {
+    guard !isHidden else { return }
+    let y = isLevel ? rect.midY - size.height / 2 : size.height * (full ? 1.2 : 0.8)
+    frame = CGRect(x: rect.midX - size.width / 2, y: y, width: size.width, height: size.height)
+  }
+
+  private func setVisible(_ next: Bool) {
+    guard next != visible else { return }
+    visible = next
+    generation &+= 1
+    let token = generation
+    let from = layer.presentation()?.opacity ?? Float(alpha)
+    layer.removeAnimation(forKey: "fade")
+    isHidden = false
+    alpha = next ? 1 : 0
+    guard window != nil, !UIAccessibility.isReduceMotionEnabled, !(isLevel && next) else {
+      isHidden = !next
+      return
+    }
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { [weak self] in
+      guard let self, self.generation == token, !self.visible else { return }
+      self.isHidden = true
+    }
+    let animation = CABasicAnimation(keyPath: "opacity")
+    animation.fromValue = from
+    animation.toValue = Float(alpha)
+    animation.timingFunction = .init(controlPoints: 0.42, 0, 0.58, 1)
+    animation.duration = PlayerMotion.hint
+    layer.add(animation, forKey: "fade")
+    CATransaction.commit()
+  }
+}
+
+final class PlayerSkipIndicator: UIView {
+  private let gradient = CAGradientLayer()
+  private let glyph = UILabel()
+  private let label = UILabel()
+  private let ink = PlayerInk()
+  private var forward = true
+
+  init() {
+    super.init(frame: .zero)
+    isHidden = true
+    isUserInteractionEnabled = false
+    gradient.colors = [UIColor(piliARGB: 0x00767676).cgColor, UIColor(piliARGB: 0x88767676).cgColor]
+    layer.addSublayer(gradient)
+    for item in [glyph, label] {
+      item.textAlignment = .center
+      item.textColor = .white
+      addSubview(item)
+    }
+  }
+  required init?(coder: NSCoder) { nil }
+
+  func show(forward: Bool, seconds: Int, fields: PlayerMap, font: CGFloat, touch: CGPoint?) {
+    self.forward = forward
+    label.font = .systemFont(ofSize: font)
+    label.text = (forward ? "快进" : "快退") + "\(seconds)秒"
+    if isHidden {
+      PlayerIcons.apply(fields, to: glyph)
+      gradient.startPoint = CGPoint(x: forward ? 0 : 1, y: 0.5)
+      gradient.endPoint = CGPoint(x: forward ? 1 : 0, y: 0.5)
+      isHidden = false
+      if !UIAccessibility.isReduceMotionEnabled {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = PlayerMotion.skipIn
+        fade.timingFunction = .init(name: .linear)
+        layer.add(fade, forKey: "mount")
+      }
+    } else if let touch {
+      ink.begin(in: self, at: convert(touch, from: superview), radius: 0,
+                color: UIColor(piliARGB: 0x44767676))
+      ink.end()
+    }
+    setNeedsLayout()
+  }
+
+  func place(in rect: CGRect) {
+    let width = rect.width / 3
+    frame = CGRect(x: forward ? rect.maxX - width : 0, y: 0, width: width, height: rect.height)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let height = (label.font.pointSize * 1.43).rounded()
+    let start = bounds.midY - (32 + height) / 2
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    gradient.frame = bounds
+    CATransaction.commit()
+    glyph.frame = CGRect(x: bounds.midX - 12, y: start, width: 24, height: 24)
+    label.frame = CGRect(x: 0, y: start + 32, width: bounds.width, height: height)
+  }
+}
+#endif

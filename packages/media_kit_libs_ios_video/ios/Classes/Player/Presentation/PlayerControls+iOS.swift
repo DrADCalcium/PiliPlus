@@ -9,6 +9,9 @@ final class PlayerControls: UIView {
   let canvas: OverlayCanvas
   let viewport: Int
   let progress = PlayerScrubber()
+  private let thinProgress = PlayerScrubber()
+  private var barMotion: PlayerTransition?
+  private var barGeneration = 0
   let emit: (String, PlayerMap) -> Void
   private(set) var config = PlayerMap()
   private var gestures: PlayerGestures!
@@ -34,10 +37,11 @@ final class PlayerControls: UIView {
     format.dateFormat = "HH:mm"
     return format
   }()
-  private let topToast = UILabel()
-  private let meter = UILabel()
-  private let skipLabel = UILabel()
-  private let skipFade = CAGradientLayer()
+  private let speedHint = PlayerFeedback(.speed)
+  private let seekHint = PlayerFeedback(.seek)
+  private let volumeHint = PlayerFeedback(.volume)
+  private let brightnessHint = PlayerFeedback(.brightness)
+  private let skipIndicator = PlayerSkipIndicator()
   private let restore = UIButton(type: .system)
   private lazy var prompts = PlayerPrompts(emit: emit)
   private let preview = UIImageView()
@@ -101,7 +105,7 @@ final class PlayerControls: UIView {
   }
 
   func closePanels() {
-    panel?.cancel()
+    panel?.tearDown()
     form?.cancel()
     composer?.cancel()
     coins?.cancel()
@@ -155,7 +159,7 @@ final class PlayerControls: UIView {
     clipsToBounds = true
     for (view, gradient) in [(top, topFade), (bottom, bottomFade)] {
       view.layer.addSublayer(gradient)
-      let fade = UIColor.black.withAlphaComponent(0.75).cgColor
+      let fade = UIColor(piliARGB: 0xBF000000).cgColor
       let clear = UIColor.black.withAlphaComponent(0).cgColor
       gradient.colors = view === top ? [fade,clear] : [clear,fade]
       view.isHidden = true
@@ -165,7 +169,13 @@ final class PlayerControls: UIView {
     top.addSubview(social)
     bottom.addSubview(transport)
     progress.onSeek = { [weak self] phase, value in self?.seek(phase, value) }
-    addSubview(progress)
+    bottom.addSubview(progress)
+    thinProgress.thin = true
+    thinProgress.isHidden = true
+    thinProgress.isAccessibilityElement = false
+    thinProgress.accessibilityIdentifier = "player.thinProgress"
+    thinProgress.onSeek = progress.onSeek
+    addSubview(thinProgress)
     for view in [lockBar, screenshot] {
       view.backgroundColor = UIColor(piliARGB: 0x45000000)
       view.layer.cornerRadius = 8
@@ -176,27 +186,15 @@ final class PlayerControls: UIView {
     restore.setTitleColor(.white, for: .normal)
     restore.titleLabel?.font = .systemFont(ofSize: 13)
     restore.backgroundColor = UIColor.black.withAlphaComponent(0.50)
-    restore.layer.cornerRadius = 14
+    restore.layer.cornerRadius = 6
     restore.addTarget(self, action: #selector(resetZoom), for: .touchUpInside)
     addSubview(restore)
     preview.clipsToBounds = true
     preview.layer.cornerRadius = 10
     preview.isHidden = true
     addSubview(preview)
-    skipLabel.layer.addSublayer(skipFade)
-    skipLabel.numberOfLines = 2
-    for label in [meter, topToast, skipLabel] {
-      label.font = .systemFont(ofSize: 12)
-      label.textColor = .white
-      label.textAlignment = .center
-      label.isHidden = true
-      if label !== skipLabel {
-        label.backgroundColor = UIColor(piliARGB: 0x88000000)
-        label.layer.cornerRadius = 16
-        label.clipsToBounds = true
-      }
-      addSubview(label)
-    }
+    for hint in [speedHint, seekHint, volumeHint, brightnessHint] { addSubview(hint) }
+    addSubview(skipIndicator)
     spinner.color = .white
     spinner.hidesWhenStopped = true
     reconnect.isHidden = true
@@ -266,8 +264,11 @@ final class PlayerControls: UIView {
     let headerPadding: CGFloat = live ? 14 : 0
     let headerHeight: CGFloat = live && !config.flag("full") ? 30 : 34
     let headerY: CGFloat = live ? 13 : 12
-    let topHeight: CGFloat = headerY * 2 + headerHeight + inset.top + (extraRow ? 34 : 0)
-    let bottomHeight: CGFloat = (live ? 60 : 79) + inset.bottom
+    // ViewSafeArea in AppBarAni only applies horizontal view padding.
+    let topHeight: CGFloat = headerY * 2 + headerHeight + (extraRow ? 34 : 0)
+    let bottomHeight = PlayerBarGeometry.bottomHeight(live: live, chapters: progress.hasChapters,
+                                                     trend: progress.hasTrend)
+    let heightsChanged = top.bounds.height != topHeight || bottom.bounds.height != bottomHeight
     if lastSize != bounds.size || lastInsets != inset {
       lastSize = bounds.size
       lastInsets = inset
@@ -279,23 +280,31 @@ final class PlayerControls: UIView {
     bottom.frame = CGRect(x: 0, y: h + 1 - bottomHeight, width: bounds.width, height: bottomHeight)
     topFade.frame = top.bounds
     bottomFade.frame = bottom.bounds
-    navigation.frame = CGRect(x: inset.left + headerPadding, y: inset.top + headerY,
+    navigation.frame = CGRect(x: inset.left + headerPadding, y: headerY,
                               width: max(0, w - 2 * headerPadding), height: headerHeight)
     social.frame = CGRect(x: inset.left, y: navigation.frame.maxY, width: w, height: 34)
-    transport.frame = CGRect(x: inset.left + pad, y: bottomHeight - inset.bottom - (live ? 47 : 46),
+    transport.frame = CGRect(x: inset.left + pad, y: bottomHeight - (live ? 47 : 46),
                              width: max(0, w - 2 * pad), height: 34)
-    progress.frame = progress.thin ? CGRect(x: 0, y: h - 36, width: bounds.width, height: 36) :
-      CGRect(x: inset.left + 20, y: h - inset.bottom - 88, width: max(0, w - 40), height: 36)
+    progress.frame = CGRect(x: inset.left + 20, y: bottomHeight - 89, width: max(0, w - 40), height: 36)
+    thinProgress.frame = CGRect(x: 0, y: h + 2.2 - 36, width: bounds.width, height: 36)
+    if heightsChanged, let slide = barMotion {
+      let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+      if now < slide.start + slide.duration { slideBars(from: slide.progress(at: now), now: now) }
+    }
     lockBar.frame = CGRect(x: inset.left + 34, y: h / 2 - 30.6, width: 34, height: 34)
     screenshot.frame = CGRect(x: bounds.width - inset.right - 68, y: h / 2 - 30.6, width: 34, height: 34)
-    restore.frame = CGRect(x: bounds.midX - 45, y: max(0, h - inset.bottom - 118), width: 90, height: 30)
+    let label = restore.titleLabel?.intrinsicContentSize ?? .zero
+    let restoreWidth = min(bounds.width, max(56, ceil(label.width) + 30))
+    let restoreHeight = max(32, ceil(label.height) + 22)
+    restore.frame = CGRect(x: bounds.midX - restoreWidth / 2, y: max(0, h - 95 - restoreHeight),
+                           width: restoreWidth, height: restoreHeight)
     spinner.center = CGPoint(x: bounds.midX, y: h / 2)
     loading.center = spinner.center
     retry.frame = CGRect(x: bounds.midX - 60, y: h / 2 - 20, width: 120, height: 40)
-    centerToast(meter, y: h / 2)
-    centerToast(topToast, y: config.flag("full") ? 55 : 42)
-    skipLabel.frame = CGRect(x: skipForward ? bounds.width * 0.75 : 0, y: 0, width: bounds.width / 4, height: h)
-    skipFade.frame = skipLabel.bounds
+    for hint in [speedHint, seekHint, volumeHint, brightnessHint] {
+      hint.place(in: bounds, full: config.flag("full"))
+    }
+    skipIndicator.place(in: bounds)
     if let image = preview.image {
       let width = previewHeight * image.size.width / max(1, image.size.height)
       preview.frame = CGRect(x: (bounds.width - width) / 2, y: (h - previewHeight) / 2,
@@ -304,33 +313,50 @@ final class PlayerControls: UIView {
     CATransaction.commit()
   }
 
-  private func centerToast(_ label: UILabel, y: CGFloat) {
-    let w = min(bounds.width, max(52, ceil(label.intrinsicContentSize.width) + 20))
-    label.frame = CGRect(x: bounds.midX - w / 2, y: y - 16, width: w, height: 32)
-  }
-
   private func visible(_ value: Bool) {
     guard shown != value else { return }
+    layoutIfNeeded()
+    let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+    let current = barMotion?.progress(at: now) ?? (shown ? 1 : 0)
     shown = value
     navigation.setTitleMotion(value)
-    layoutIfNeeded()
-    for (bar, translation) in [(top,-top.bounds.height),(bottom,bottom.bounds.height * 1.2)] {
-      bar.isHidden = false
-      bar.isUserInteractionEnabled = value
-      let slide = CABasicAnimation(keyPath: "transform.translation.y")
-      slide.fromValue = value ? translation : 0
-      slide.toValue = value ? 0 : translation
-      slide.duration = 0.1
-      slide.timingFunction = .init(name: .linear)
-      bar.layer.add(slide, forKey: "slide")
-    }
-    if !value {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-        guard let self, !self.shown else { return }
+    if value { progress.setNeedsDisplay() }
+    slideBars(from: current, now: now)
+  }
+
+  private func slideBars(from: Double, now: Double) {
+    barGeneration &+= 1
+    let generation = barGeneration
+    let slide = PlayerTransition(from: from, to: shown ? 1 : 0, now: now,
+      fullDuration: UIAccessibility.isReduceMotionEnabled || window == nil ? 0 : PlayerMotion.bars)
+    barMotion = slide
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if !shown && slide.duration > 0 {
+      CATransaction.setCompletionBlock { [weak self] in
+        guard let self, self.barGeneration == generation, !self.shown else { return }
         self.top.isHidden = true
         self.bottom.isHidden = true
+        self.top.layer.removeAnimation(forKey: "slide")
+        self.bottom.layer.removeAnimation(forKey: "slide")
       }
     }
+    for (bar, distance) in [(top, -top.bounds.height), (bottom, bottom.bounds.height * 1.2)] {
+      bar.layer.removeAnimation(forKey: "slide")
+      bar.isUserInteractionEnabled = shown
+      bar.isHidden = !shown && slide.duration == 0
+      guard slide.duration > 0 else { continue }
+      let animation = CABasicAnimation(keyPath: "transform.translation.y")
+      animation.fromValue = Double(distance) * (1 - from)
+      animation.toValue = Double(distance) * (1 - slide.to)
+      animation.beginTime = now
+      animation.duration = slide.duration
+      animation.timingFunction = .init(name: .linear)
+      animation.isRemovedOnCompletion = shown
+      animation.fillMode = .both
+      bar.layer.add(animation, forKey: "slide")
+    }
+    CATransaction.commit()
   }
 
   func configure(_ data: PlayerMap) {
@@ -346,6 +372,9 @@ final class PlayerControls: UIView {
     lockBar.isHidden = !data.flag("visible") || lockBar.buttons.isEmpty
     screenshot.isHidden = !presented || screenshot.buttons.isEmpty
     gestures.configure()
+    restore.backgroundColor = data.color("restoreBackground", UIColor.black.withAlphaComponent(0.5))
+    restore.setTitleColor(data.color("restoreForeground"), for: .normal)
+    restore.titleLabel?.font = .systemFont(ofSize: CGFloat(data.value("restoreFont", 14)), weight: .medium)
     updateRestore()
     updateProgressVisibility()
     setNeedsLayout()
@@ -363,7 +392,7 @@ final class PlayerControls: UIView {
   }
 
   @objc private func reload() { action("retry","tap") }
-  @objc private func resetZoom() { VideoViewport.find(viewport)?.reset(); updateRestore() }
+  @objc private func resetZoom() { VideoViewport.find(viewport)?.reset(animated: true); updateRestore() }
 
   func updateRestore() {
     restore.isHidden = !presented || VideoViewport.find(viewport)?.adjusted != true
@@ -395,6 +424,8 @@ final class PlayerControls: UIView {
     case "markers":
       progressConfig = values
       progress.configure(values)
+      thinProgress.configure(values)
+      setNeedsLayout()
     case "status":
       lastStatus = values
       reconnect.isHidden = !values.flag("reconnecting")
@@ -405,24 +436,17 @@ final class PlayerControls: UIView {
       if !retry.isHidden && !values.string("error").isEmpty {
         retry.setTitle(values.string("error"), for: .normal)
       }
-      if !seeking {
-        topToast.text = values.string("speed")
-        topToast.isHidden = topToast.text?.isEmpty != false
-      }
-      let text = values.string("meter")
-      if !text.isEmpty {
-        meter.layer.removeAllAnimations()
-        meter.text = text
-        meter.alpha = 1
-        meter.isHidden = false
-      } else if !meter.isHidden && meter.alpha > 0 {
-        UIView.animate(withDuration: 0.15, animations: { self.meter.alpha = 0 }) { [weak self] _ in
-          if self?.meter.alpha == 0 { self?.meter.isHidden = true }
-        }
-      }
+      let font = CGFloat(values.value("feedbackFont", 13))
+      speedHint.display(values.string("speed"), font: font)
+      let brightness = values["brightness"] as? PlayerMap
+      let volume = values["volume"] as? PlayerMap
+      brightnessHint.display(brightness?.string("text") ?? "", font: font, glyph: brightness)
+      volumeHint.display(volume?.string("text") ?? "", font: font, glyph: volume)
       setNeedsLayout()
     case "time":
-      progress.progress(values.value("position"), total: values.value("total"), buffered: values.value("buffer"))
+      for bar in [progress, thinProgress] {
+        bar.progress(values.value("position"), total: values.value("total"), buffered: values.value("buffer"))
+      }
       updateTime()
     case "emotes": composer?.receive(values)
     case "libraryUpdate": panel?.refreshLibrary(values)
@@ -430,6 +454,33 @@ final class PlayerControls: UIView {
     case "thumbnail": thumbnail(values)
     case "dmMenu": showMessage(values)
     case "dmClose": if !dismissMessage() { canvas.resume() }
+    #if targetEnvironment(simulator)
+    case "playFrames": return FlutterStandardTypedData(bytes: PlayerPlayGlyph.referenceFrames())
+    case "motionState":
+      layoutIfNeeded()
+      bottom.layoutIfNeeded()
+      let button = transport.buttons["playOrPause"]
+      let glyph = button?.playGlyph
+      let slide = barMotion
+      let center = progress.convert(CGPoint(x: 0, y: progress.trackY), to: self)
+      let thin = thinProgress.convert(CGPoint(x: 0, y: thinProgress.trackY), to: self)
+      let visibleHints = [speedHint, seekHint, volumeHint, brightnessHint].filter { !$0.isHidden }
+      return [
+        "button": button.map { ObjectIdentifier($0).hashValue } ?? 0,
+        "from": glyph?.motion?.from ?? -1, "to": glyph?.motion?.to ?? -1,
+        "duration": glyph?.motion?.duration ?? -1,
+        "slide": slide?.duration ?? -1, "barsHidden": top.isHidden && bottom.isHidden,
+        "track": [Double(center.x), Double(center.y), Double(progress.bounds.width)],
+        "thinY": Double(thin.y), "attached": progress.superview === bottom && thinProgress.superview === self,
+        "hints": visibleHints.count, "speedY": Double(speedHint.frame.minY),
+        "speedHeight": Double(speedHint.bounds.height), "volumeHeight": Double(volumeHint.bounds.height),
+        "brightnessHeight": Double(brightnessHint.bounds.height),
+        "panel": panel != nil
+      ] as PlayerMap
+    case "dismissPanel":
+      panel?.cancel()
+      return true
+    #endif
     case "diagnostics":
       layoutIfNeeded()
       var frames = [String:[Double]]()
@@ -442,7 +493,7 @@ final class PlayerControls: UIView {
       }
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
       return ["frames": frames, "restore": !restore.isHidden, "poster": poster?.ready == true, "loading": !loading.isHidden, "loadingFrames": loading.frameCount,
-              "loadingText": loading.caption, "screenshot":capture?.ready == true,"superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
+              "loadingText": loading.caption, "screenshot":capture?.ready == true,"superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !live && (presented || !thinProgress.isHidden),"thin": !thinProgress.isHidden,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil
     }
@@ -479,10 +530,13 @@ final class PlayerControls: UIView {
   private func updateProgressVisibility() {
     let thin = PlayerBarGeometry.thinBar(config.string("thin"), full: config.flag("full"),
                                         controls: config.flag("visible"), seeking: seeking, live: live)
-    progress.thin = thin
-    progress.isHidden = live || (!presented && !thin)
+    progress.isHidden = live
     progress.isUserInteractionEnabled = presented && !live
-    progress.setNeedsDisplay()
+    thinProgress.isUserInteractionEnabled = thin && !config.flag("lock")
+    if thinProgress.isHidden == thin {
+      thinProgress.isHidden = !thin
+      if thin { thinProgress.setNeedsDisplay() }
+    }
     setNeedsLayout()
   }
 
@@ -495,10 +549,11 @@ final class PlayerControls: UIView {
     corner = phase == "corner"
     seeking = !ending
     progress.show(ending || corner ? nil : value)
+    thinProgress.show(ending || corner ? nil : value)
     if ending || corner { preview.isHidden = true }
-    topToast.text = ending ? lastStatus.string("speed") : corner ? "松开手指，取消进退" :
-      PlayerTime.format(value) + " / " + PlayerTime.format(progress.total)
-    topToast.isHidden = topToast.text?.isEmpty != false
+    let text = ending ? "" : corner ? "松开手指，取消进退" : PlayerTime.format(value)
+    seekHint.display(text, font: CGFloat(lastStatus.value("font", 12)),
+                     duration: ending || corner ? nil : PlayerTime.format(progress.total))
     updateTime()
     updateProgressVisibility()
     let second = Int(value / 1000)
@@ -528,27 +583,25 @@ final class PlayerControls: UIView {
     setNeedsLayout()
   }
 
-  func skip(forward: Bool) {
+  func skip(forward: Bool, touch: CGPoint? = nil) {
     if skipping && skipForward != forward { endSkip(commit: false) }
     skipForward = forward
     skipCount += 1
     skipTask?.cancel()
     let seconds = max(1, config["step"] as? Int ?? 10) * skipCount
-    skipLabel.text = forward ? "▶▶\n快进\(seconds)秒" : "◀◀\n快退\(seconds)秒"
-    skipLabel.isHidden = false
-    skipFade.colors = [UIColor.clear.cgColor, UIColor(piliARGB: 0x88767676).cgColor]
-    skipFade.startPoint = CGPoint(x: forward ? 0 : 1, y: 0.5)
-    skipFade.endPoint = CGPoint(x: forward ? 1 : 0, y: 0.5)
+    let icon = config[forward ? "fastForward" : "fastRewind"] as? PlayerMap ?? [:]
+    skipIndicator.show(forward: forward, seconds: seconds, fields: icon,
+                       font: CGFloat(lastStatus.value("font", 12)), touch: touch)
     setNeedsLayout()
     gestures.configure()
     let finish = DispatchWorkItem { [weak self] in self?.endSkip(commit: true) }
     skipTask = finish
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: finish)
+    DispatchQueue.main.asyncAfter(deadline: .now() + PlayerMotion.skipSubmit, execute: finish)
   }
 
   func extendSkip(_ point: CGPoint) -> Bool {
-    guard skipLabel.frame.contains(point) else { return false }
-    skip(forward: skipForward)
+    guard skipIndicator.frame.contains(point) else { return false }
+    skip(forward: skipForward, touch: point)
     return true
   }
 
@@ -558,7 +611,7 @@ final class PlayerControls: UIView {
     skipTask = nil
     let seconds = max(1, config["step"] as? Int ?? 10) * skipCount
     skipCount = 0
-    skipLabel.isHidden = true
+    skipIndicator.isHidden = true
     gestures.configure()
     if commit { emit("skip", ["seconds":skipForward ? seconds : -seconds]) }
   }

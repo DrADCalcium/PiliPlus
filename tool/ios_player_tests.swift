@@ -78,6 +78,30 @@ struct PlayerTests {
   }
 
   static func testControls() {
+    let show = PlayerTransition(from: 0, to: 1, now: 0, fullDuration: PlayerMotion.bars)
+    let hide = PlayerTransition(from: show.progress(at: 0.036), to: 0, now: 0.036,
+                                fullDuration: PlayerMotion.bars)
+    precondition(abs(hide.duration - 0.036) < 0.00001)
+    precondition(abs(hide.progress(at: 0.054) - 0.18) < 0.00001)
+    precondition(hide.progress(at: 0.073) == 0)
+    let iconReverse = PlayerTransition(from: 0.57, to: 0, now: 0, fullDuration: PlayerMotion.playPause)
+    let frames = iconReverse.iconFrames
+    precondition(frames.count == 10 && frames.first == 0.57 && frames.last == 0)
+    precondition(abs(iconReverse.duration - 0.114) < 0.00001)
+    precondition(PlayerPlayPause.paths.count == 3 && show.iconFrames.count == 16)
+    for track in PlayerPlayPause.paths {
+      precondition(track.indices.count == 13 && track.frames.count == 16)
+      for t in frames {
+        let sample = track.sample(t)
+        precondition(track.indices.allSatisfy { $0 + 1 < sample.points.count })
+        precondition(sample.points.allSatisfy { $0.isFinite && (0...48).contains($0) })
+      }
+    }
+    let upper = PlayerPlayPause.paths[0]
+    precondition(upper.sample(0).points[0] == 16.046875 && upper.sample(1).points[0] == 36)
+    precondition(abs(PlayerPlayPause.paths[2].sample(0.3).opacity - 0.366666667) < 0.00001)
+    precondition(abs(PlayerMotion.easeInOut(0.25) - 0.12916) < 0.0001)
+    precondition(abs(PlayerMotion.easeInOut(0.75) - 0.87084) < 0.0001)
     let size = CGSize(width: 400, height: 240)
     let p = PlayerGesture(size: size, config: ["quick":true, "levels":true, "slideFS":true])
     precondition(p.doubleTap(99.9) == .left && p.doubleTap(100) == .center)
@@ -114,6 +138,19 @@ struct PlayerTests {
         }
       }
     }
+    precondition(PlayerBarGeometry.bottomHeight(live: false, chapters: false, trend: false) == 79)
+    precondition(PlayerBarGeometry.bottomHeight(live: false, chapters: true, trend: false) == 88.75)
+    precondition(PlayerBarGeometry.bottomHeight(live: false, chapters: true, trend: true) == 100.75)
+    precondition(PlayerBarGeometry.bottomHeight(live: true, chapters: true, trend: true) == 60)
+    for position in [0.0, 0.2, 0.4, 0.5, 0.8, 1.0] {
+      let t = PlayerMotion.inverseEaseInOut(position)
+      precondition(abs(PlayerMotion.easeInOut(t) - position) < 0.0001)
+    }
+    let popup = PlayerPopupFrame(progress: 0.2, rows: 6)
+    precondition(popup.width == 1 && abs(popup.height - 0.25) < 0.0001)
+    precondition(abs(popup.opacity - 0.6) < 0.0001 && popup.opacity(row: 2) == 0)
+    precondition(popup.opacity(row: 0) > 0 && popup.opacity(row: 0) < 1)
+    precondition(PlayerPopupFrame(progress: 1, rows: 6).opacity(row: 5) == 1)
     let small = PlayerBarGeometry(available: 400, leading: 190, trailing: 310, titled: false)
     precondition(small.scale == 0.8 && small.right == 152)
     let wide = PlayerBarGeometry(available: 700, leading: 160, trailing: 200, titled: true)

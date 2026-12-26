@@ -20,6 +20,14 @@ struct PlayerBarGeometry {
     right = room - trailing * scale
   }
 
+  /// BottomControl has 12 pt padding, a 34 pt transport row, a 7 pt
+  /// gap, then a bottom-aligned stack of the slider, chapters and trend.
+  static func bottomHeight(live: Bool, chapters: Bool, trend: Bool) -> CGFloat {
+    if live { return 60 }
+    let stack: CGFloat = max(14, (chapters ? 15 : 0) + (trend ? 12 : 0) + 8.75)
+    return 65 + stack
+  }
+
   static func thinBar(_ policy: String, full: Bool, controls: Bool, seeking: Bool, live: Bool) -> Bool {
     guard !live && !controls else { return false }
     if seeking { return true }

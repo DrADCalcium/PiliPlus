@@ -6,6 +6,9 @@ import UIKit
 /// beyond an inline player. It owns no navigation stack or second player.
 final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private let box = UIView()
+  private let motion = PlayerPanelMotion()
+  private var closing = false
+  private var lastBounds = CGRect.zero
   private let title = UILabel()
   private var headerActions = [UIButton]()
   private var footerActions = [UIButton]()
@@ -18,6 +21,13 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private let update: (PlayerMap) -> Void
   private var compact: Bool { options.flag("popup") }
   private let anchor: CGRect?
+  private var menuPadding: UIEdgeInsets {
+    switch options.string("anchor") {
+    case "fit", "speed": return UIEdgeInsets(top: 0, left: 30, bottom: 0, right: 0)
+    case "qa": return UIEdgeInsets(top: 0, left: 15, bottom: 0, right: 10)
+    default: return UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+    }
+  }
   private var tint: UIColor { options.color("accent", .systemBlue) }
 
   init(options: PlayerMap, anchor: CGRect?, update: @escaping (PlayerMap) -> Void, result: @escaping FlutterResult) {
@@ -30,11 +40,12 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     accessibilityViewIsModal = true
     let shade = UIControl()
     shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    shade.backgroundColor = compact ? .clear : UIColor.black.withAlphaComponent(0.36)
+    shade.backgroundColor = compact ? .clear : UIColor(piliARGB: 0x80000000)
     shade.addTarget(self, action: #selector(cancel), for: .touchUpInside)
     addSubview(shade)
     addSubview(box)
-    box.layer.cornerRadius = compact ? 6 : 12
+    box.layer.cornerRadius = compact ? 4 : 12
+    motion.attach(box, shade: shade, table: table, popup: compact)
     box.clipsToBounds = true
     box.backgroundColor = compact ? UIColor.black.withAlphaComponent(0.8) :
       options.color("background", .secondarySystemBackground)
@@ -112,33 +123,31 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     } else if let selected = rows.firstIndex(where: { $0.flag("selected") && $0.string("placement").isEmpty }) {
       table.scrollToRow(at: IndexPath(row: selected, section: 0), at: .middle, animated: false)
     }
-    if !compact {
-      let portrait = bounds.height > bounds.width
-      box.transform = CGAffineTransform(translationX: portrait ? 0 : bounds.width - box.frame.minX,
-                                        y: portrait ? bounds.height - box.frame.minY : 0)
-    }
-    alpha = 0
-    UIView.animate(withDuration: compact ? 0.12 : 0.35, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
-      self.box.transform = .identity
-      self.alpha = 1
-    }
+    motion.transition(open: true)
     UIAccessibility.post(notification: .screenChanged, argument: compact ? table : title)
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    if lastBounds != bounds {
+      lastBounds = bounds
+      motion.resized()
+    }
     let safe = bounds.inset(by: safeAreaInsets)
     let portrait = bounds.height > bounds.width
     if compact {
       let font = UIFont.systemFont(ofSize: 13)
       let width = rows.reduce(CGFloat(112)) { value, row in
-        max(value, ceil((row.string("label") as NSString).size(withAttributes: [.font:font]).width) + 52)
+        let text = (row.string("label") as NSString).size(withAttributes: [.font:font]).width
+        let icon: CGFloat = row["icon"] == nil ? 0 : 40
+        return max(value, text + icon + menuPadding.left + menuPadding.right)
       }
-      let w = max(1, min(safe.width - 16, width))
+      let w = max(1, min(safe.width - 16, 280, ceil(width / 56) * 56))
       let h = max(1, min(safe.height - 16, CGFloat(rows.count) * 35 + 16))
-      let center = anchor ?? CGRect(x: safe.midX, y: safe.midY, width: 0, height: 0)
-      box.frame = CGRect(x: min(safe.maxX - 8 - w, max(safe.minX + 8, center.midX - w / 2)),
-                         y: min(safe.maxY - 8 - h, max(safe.minY + 8, center.midY - h / 2)), width: w, height: h)
+      let rect = anchor ?? CGRect(x: safe.midX - w / 2, y: safe.midY - h / 2, width: w, height: h)
+      let x = rect.midX > bounds.midX ? rect.maxX - w : rect.minX
+      box.frame = CGRect(x: min(safe.maxX - 8 - w, max(safe.minX + 8, x)),
+                         y: min(safe.maxY - 8 - h, max(safe.minY + 8, rect.minY)), width: w, height: h)
       table.frame = box.bounds.insetBy(dx: 0, dy: 8)
     } else {
       let limit: CGFloat = options.string("kind") == "rank" ? 450 : 512
@@ -185,9 +194,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   @objc func cancel() { complete(index: -1) }
   override func accessibilityPerformEscape() -> Bool { cancel(); return true }
   @objc private func slide(_ gesture: UIPanGestureRecognizer) {
-    let move = gesture.translation(in: self)
-    let amount = bounds.height > bounds.width ? move.y : move.x
-    if gesture.state == .ended && amount > 38 { cancel() }
+    if motion.drag(gesture) { cancel() }
   }
 
   private func complete(index: Int, phase: String = "tap") {
@@ -195,10 +202,22 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   }
 
   private func finishOnce(_ result: PlayerMap) {
+    guard finish != nil, !closing else { return }
+    closing = true
+    box.isUserInteractionEnabled = false
+    motion.transition(open: false) { [weak self] in self?.resolve(result) }
+  }
+
+  /// Navigation, disposal and a replacement panel require synchronous
+  /// cancellation. An in-flight dismissal cannot clear its successor.
+  func tearDown() { resolve(["index": -1, "phase": "tap", "offset": table.contentOffset.y]) }
+
+  private func resolve(_ value: PlayerMap) {
     guard let finish else { return }
     self.finish = nil
+    motion.invalidate()
     removeFromSuperview()
-    finish(result)
+    finish(value)
   }
 
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
@@ -222,13 +241,19 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let selected = row.flag("selected")
     let foreground: UIColor = compact ? .white : options.color("foreground", .label)
     cell.accessibilityIdentifier = "player.option.\(path.row)"
-    cell.backgroundColor = selected ? tint.withAlphaComponent(0.12) : .clear
+    cell.backgroundColor = selected ? (compact ? UIColor.white.withAlphaComponent(0.10)
+                                                 : tint.withAlphaComponent(0.12)) : .clear
+    if compact {
+      cell.preservesSuperviewLayoutMargins = false
+      cell.layoutMargins = UIEdgeInsets(top: 0, left: menuPadding.left, bottom: 0, right: menuPadding.right)
+    }
+    cell.accessibilityTraits = selected ? [.button, .selected] : .button
     cell.isUserInteractionEnabled = enabled
     cell.selectionStyle = enabled ? .default : .none
     cell.tintColor = tint
     cell.textLabel?.font = .systemFont(ofSize: compact ? 13 : 14)
     cell.textLabel?.text = row.string("label")
-    cell.textLabel?.textColor = enabled ? (selected ? tint : foreground) : foreground.withAlphaComponent(0.45)
+    cell.textLabel?.textColor = enabled ? (selected && !compact ? tint : foreground) : foreground.withAlphaComponent(0.38)
     cell.textLabel?.numberOfLines = row.flag("multiline") ? 0 : 1
     cell.detailTextLabel?.text = row.string("note")
     cell.detailTextLabel?.textColor = foreground.withAlphaComponent(0.68)
@@ -251,7 +276,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
         }
       }
     }
-    cell.accessoryType = selected ? .checkmark : (row.flag("detail") ? .disclosureIndicator : .none)
+    cell.accessoryType = selected && !compact ? .checkmark : (row.flag("detail") ? .disclosureIndicator : .none)
     if !fixed { cell.accessoryView = nil }
     if let actions = row["buttons"] as? [PlayerMap], !actions.isEmpty {
       let bar = UIView(frame: CGRect(x: 0, y: 0, width: CGFloat(actions.count) * 36, height: 36))

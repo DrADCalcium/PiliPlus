@@ -74,66 +74,112 @@ final class PlayerButton: UIControl {
   private var pressed = false
   private(set) var itemWidth: CGFloat = 0
   private(set) var loadedIcon = false
-  private let item: PlayerMap
+  private var item = PlayerMap()
+  private var tripleMotion: PlayerTransition?
+  private var ink: PlayerInk?
+  private(set) var playGlyph: PlayerPlayGlyph?
 
   init(_ item: PlayerMap, action: @escaping (String, String) -> Void) {
     id = item.string("id")
     self.action = action
-    self.item = item
     super.init(frame: .zero)
     accessibilityIdentifier = "player." + id
     isAccessibilityElement = true
+    caption.textAlignment = .center
+    caption.adjustsFontSizeToFitWidth = true
+    caption.minimumScaleFactor = 0.65
+    addSubview(caption)
+    hint.font = .systemFont(ofSize: 10.5)
+    hint.textColor = .white
+    addSubview(hint)
+    if id == "playOrPause" {
+      let glyph = PlayerPlayGlyph()
+      playGlyph = glyph
+      addSubview(glyph)
+    }
+    if id == "like" && item.flag("long") {
+      addTarget(self, action: #selector(tripleDown), for: .touchDown)
+      addTarget(self, action: #selector(tripleUp), for: .touchUpInside)
+      addTarget(self, action: #selector(tripleCancel), for: [.touchCancel, .touchUpOutside])
+    } else {
+      addTarget(self, action: #selector(tap), for: .touchUpInside)
+      if item.flag("long") {
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(holding(_:)))
+        addGestureRecognizer(hold)
+        self.hold = hold
+      }
+    }
+    configure(item)
+  }
+  required init?(coder: NSCoder) { nil }
+
+  func accepts(_ value: PlayerMap) -> Bool { item.flag("long") == value.flag("long") }
+
+  func configure(_ value: PlayerMap) {
+    guard !(item as NSDictionary).isEqual(to: value) else { return }
+    item = value
+    hold?.minimumPressDuration = item.value("hold", 0.5)
     accessibilityLabel = item.string("label")
     accessibilityTraits = .button
     isEnabled = item["enabled"] as? Bool != false
     if item.flag("selected") { accessibilityTraits.insert(.selected) }
     if !isEnabled { accessibilityTraits.insert(.notEnabled) }
-    caption.textAlignment = .center
     caption.textColor = item.color("color")
-    caption.adjustsFontSizeToFitWidth = true
-    caption.minimumScaleFactor = 0.65
-    if item["icon"] != nil {
-      loadedIcon = PlayerIcons.apply(item, to: caption)
+    loadedIcon = false
+    if let glyph = playGlyph, let playing = item["playing"] as? Bool {
+      caption.isHidden = true
+      glyph.isHidden = false
+      glyph.setPlaying(playing, animated: window != nil)
+      loadedIcon = true
     } else {
-      let size = CGFloat(item.value("size", 13))
-      caption.font = id == "time" ? .monospacedDigitSystemFont(ofSize: size, weight: .regular) :
-        .systemFont(ofSize: size)
-      caption.text = item.string("text")
+      playGlyph?.isHidden = true
+      caption.isHidden = false
+      if item["icon"] != nil {
+        loadedIcon = PlayerIcons.apply(item, to: caption)
+      } else {
+        let size = CGFloat(item.value("size", 13))
+        caption.font = id == "time" ? .monospacedDigitSystemFont(ofSize: size, weight: .regular) :
+          .systemFont(ofSize: size)
+        caption.text = item.string("text")
+      }
     }
     itemWidth = CGFloat(item.value("width"))
-    if itemWidth <= 0 { itemWidth = ceil(caption.intrinsicContentSize.width) + item.value("padding", 16) }
-    addSubview(caption)
-    if !item.string("hint").isEmpty {
-      hint.text = item.string("hint")
-      hint.font = .systemFont(ofSize: 10.5)
-      hint.textColor = .white
-      addSubview(hint)
-    }
-    addTarget(self, action: #selector(tap), for: .touchUpInside)
-    if id == "like" && item.flag("long") {
-      removeTarget(self, action: #selector(tap), for: .touchUpInside)
-      addTarget(self, action: #selector(tripleDown), for: .touchDown)
-      addTarget(self, action: #selector(tripleUp), for: .touchUpInside)
-      addTarget(self, action: #selector(tripleCancel), for: [.touchCancel, .touchUpOutside])
-    } else if item.flag("long") {
-      let hold = UILongPressGestureRecognizer(target: self, action: #selector(holding(_:)))
-      hold.minimumPressDuration = item.value("hold", 0.5)
-      addGestureRecognizer(hold)
-      self.hold = hold
-    }
+    if itemWidth <= 0 { itemWidth = ceil(caption.intrinsicContentSize.width) + CGFloat(item.value("padding", 16)) }
+    hint.text = item.string("hint")
+    hint.isHidden = item.string("hint").isEmpty
     alpha = isEnabled ? 1 : 0.38
+    setNeedsLayout()
   }
-  required init?(coder: NSCoder) { nil }
-  override var isHighlighted: Bool {
-    didSet { if isEnabled { alpha = isHighlighted ? 0.55 : 1 } }
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    guard super.beginTracking(touch, with: event) else { return false }
+    if id != "playOrPause" && id != "clock" {
+      if ink == nil { ink = PlayerInk() }
+      ink?.begin(in: self, at: touch.location(in: self))
+    }
+    return true
   }
+
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    ink?.end()
+    super.endTracking(touch, with: event)
+  }
+
+  override func cancelTracking(with event: UIEvent?) {
+    ink?.end()
+    super.cancelTracking(with: event)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     caption.frame = bounds
+    playGlyph?.center = CGPoint(x: bounds.midX, y: bounds.midY)
     hint.frame = CGRect(x: bounds.width - 10.5, y: 0, width: 44, height: 13)
-    progress.frame = bounds
-    progress.path = UIBezierPath(ovalIn: bounds.insetBy(dx: max(0, (bounds.width - 30) / 2),
-                                                        dy: max(0, (bounds.height - 30) / 2))).cgPath
+    if ["like", "coin", "favorite"].contains(id) {
+      progress.frame = bounds
+      progress.path = UIBezierPath(arcCenter: CGPoint(x: bounds.midX, y: bounds.midY), radius: 14,
+        startAngle: -.pi / 2, endAngle: -2.5 * .pi, clockwise: false).cgPath
+    }
   }
   @objc private func tripleDown() { pressed = true; action(id, "hold") }
   @objc private func tripleUp() {
@@ -163,20 +209,35 @@ final class PlayerButton: UIControl {
   }
 
   func triple(_ start: Bool, tint: UIColor) {
-    progress.removeAllAnimations()
-    progress.removeFromSuperlayer()
-    guard start else { return }
+    let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+    let current = tripleMotion?.progress(at: now) ?? 0
+    progress.removeAnimation(forKey: "triple")
+    tripleMotion = nil
+    if !start && (current <= 0 || current >= 1) {
+      progress.removeFromSuperlayer()
+      return
+    }
+    let transition = PlayerTransition(from: start && current >= 1 ? 0 : current,
+      to: start ? 1 : 0, now: now, fullDuration: start ? PlayerMotion.triple : PlayerMotion.tripleReverse,
+      delay: start ? PlayerMotion.hold : 0)
+    tripleMotion = transition
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     progress.strokeColor = tint.cgColor
     progress.fillColor = UIColor.clear.cgColor
     progress.lineWidth = 2
-    layer.addSublayer(progress)
-    let animation = CABasicAnimation(keyPath: "strokeEnd")
-    animation.fromValue = 0
-    animation.toValue = 1
-    animation.beginTime = CACurrentMediaTime() + 0.2
+    progress.strokeEnd = 0
+    if progress.superlayer == nil { layer.addSublayer(progress) }
+    let animation = CAKeyframeAnimation(keyPath: "strokeEnd")
+    animation.values = (0...60).map { index -> NSNumber in
+      let t = transition.from + (transition.to - transition.from) * Double(index) / 60
+      return NSNumber(value: PlayerMotion.easeInOut(t))
+    }
+    animation.beginTime = transition.start
     animation.fillMode = .backwards
-    animation.duration = 1.2
+    animation.duration = transition.duration
     progress.add(animation, forKey: "triple")
+    CATransaction.commit()
   }
 }
 
@@ -227,8 +288,9 @@ final class PlayerBar: UIView {
   func configure(_ value: PlayerMap, action: @escaping (String, String) -> Void) {
     guard !last.isEqual(to: value) else { return }
     last = value as NSDictionary
-    buttons.values.forEach { $0.removeFromSuperview() }
-    buttons.removeAll()
+    var previous = buttons
+    buttons.removeAll(keepingCapacity: true)
+    let oldWidths = (leadingWidth, trailingWidth, titlePadding)
     let live = value.flag("live")
     let liveBottom = value.flag("liveBottom")
     titlePadding = live || value.flag("portrait") ? 0 : 10
@@ -236,7 +298,14 @@ final class PlayerBar: UIView {
       var x: CGFloat = 0
       var beforeActions = live && key == "right"
       for raw in value[key] as? [PlayerMap] ?? [] {
-        let button = PlayerButton(raw, action: action)
+        let button: PlayerButton
+        if let existing = previous[raw.string("id")], existing.accepts(raw) {
+          previous.removeValue(forKey: existing.id)
+          existing.configure(raw)
+          button = existing
+        } else {
+          button = PlayerButton(raw, action: action)
+        }
         if beforeActions && button.id != "clock" {
           x += 10
           beforeActions = false
@@ -245,7 +314,7 @@ final class PlayerBar: UIView {
         let small = live || (liveBottom && !["playOrPause", "qa", "fit"].contains(button.id))
         let h: CGFloat = small ? 30 : 34
         button.frame = CGRect(x: x, y: (34 - h) / 2, width: button.itemWidth, height: h)
-        side.addSubview(button)
+        if button.superview !== side { side.addSubview(button) }
         buttons[button.id] = button
         x += button.itemWidth
       }
@@ -253,6 +322,10 @@ final class PlayerBar: UIView {
     }
     leadingWidth = place("left", in: leading)
     trailingWidth = place("right", in: trailing)
+    previous.values.forEach { $0.removeFromSuperview() }
+    let needsLayout = oldWidths != (leadingWidth, trailingWidth, titlePadding)
+      || title.text != value.string("title") || title.font.pointSize != (live ? 15 : 16)
+      || (subline.text?.isEmpty ?? true) != value.string("subtitle").isEmpty
     title.font = .systemFont(ofSize: live ? 15 : 16)
     repeatTitle.font = title.font
     subline.font = .systemFont(ofSize: live ? 12 : 11)
@@ -262,8 +335,10 @@ final class PlayerBar: UIView {
     subtitleAction.accessibilityLabel = value.string("subtitle")
     title.text = value.string("title")
     subline.text = value.string("subtitle")
-    layoutKey = .zero
-    setNeedsLayout()
+    if needsLayout {
+      layoutKey = .zero
+      setNeedsLayout()
+    }
   }
 
   override func layoutSubviews() {

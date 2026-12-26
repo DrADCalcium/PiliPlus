@@ -5,7 +5,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart' show Icons;
+import 'package:flutter/material.dart' show AnimatedIcon, AnimatedIcons, Icons;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
@@ -382,7 +383,165 @@ Future<void> testDanmakuLayout(void Function(String) record) async {
   }
 }
 
+// Rasterize all Material frames without loading a real player or waiting for
+// a vsync between samples. The Swift contact sheet uses the same 4x scale.
+Future<ByteData> referencePlayFrames() async {
+  final boundary = GlobalKey();
+  runApp(Directionality(
+    textDirection: TextDirection.ltr,
+    child: Center(
+      child: RepaintBoundary(
+        key: boundary,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          for (var i = 0; i < 16; i++)
+            AnimatedIcon(
+              icon: AnimatedIcons.play_pause,
+              progress: AlwaysStoppedAnimation(i / 15),
+              size: 20,
+              color: const Color(0xffffffff),
+            ),
+        ]),
+      ),
+    ),
+  ));
+  await WidgetsBinding.instance.endOfFrame;
+  final layer = boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
+  final image = await layer.toImage(pixelRatio: 4);
+  try {
+    if (image.width != 1280 || image.height != 80) {
+      throw StateError('Unexpected Flutter keyframe size');
+    }
+    return (await image.toByteData())!;
+  } finally {
+    image.dispose();
+  }
+}
+
+Future<void> testPlayerMotion(
+  MethodChannel channel,
+  ByteData reference,
+  Map<String, Object?> menu,
+  Map<String, Object?> play,
+  void Function(String) record,
+) async {
+  final png = (await channel.invokeMethod<Uint8List>('playFrames'))!;
+  final codec = await ui.instantiateImageCodec(png);
+  final image = (await codec.getNextFrame()).image;
+  try {
+    if (image.width != 1280 || image.height != 80) {
+      throw StateError('Unexpected native keyframe size');
+    }
+    final native = (await image.toByteData())!;
+    var worst = 0.0;
+    for (var i = 0; i < 16; i++) {
+      var diff = 0;
+      var coverage = 0;
+      for (var y = 0; y < 80; y++) {
+        for (var x = 80 * i; x < 80 * (i + 1); x++) {
+          final offset = (y * 1280 + x) * 4 + 3;
+          final alpha = reference.getUint8(offset);
+          diff += (alpha - native.getUint8(offset)).abs();
+          coverage += alpha;
+        }
+      }
+      if (coverage < 100000 || diff > coverage * 0.065) {
+        throw StateError('Icon frame $i alpha delta $diff, reference $coverage');
+      }
+      if (diff / coverage > worst) worst = diff / coverage;
+    }
+    record('Material play_pause 16 frames OK, max relative alpha delta $worst');
+  } finally {
+    image.dispose();
+    codec.dispose();
+  }
+
+  Future<Map> state() async => (await channel.invokeMapMethod('motionState'))!;
+  final initial = await state();
+  final track = initial['track'] as List;
+  if (initial['attached'] != true || track[0] != 20 || track[1] != 133 ||
+      track[2] != 280 || (initial['thinY'] - 191.7).abs() > 0.01 ||
+      initial['from'] != 0 || initial['to'] != 0) {
+    throw StateError('Progress geometry or initial icon $initial');
+  }
+  final transport = menu['bottom'] as Map;
+  await channel.invokeMethod('controls', {
+    ...menu,
+    'bottom': {
+      ...transport,
+      'left': [
+        {...play, 'playing': true, 'label': '暂停'},
+        (transport['left'] as List).last,
+      ],
+    },
+  });
+  final forward = await state();
+  if (forward['button'] != initial['button'] || forward['to'] != 1 ||
+      (forward['duration'] - 0.2).abs() > 0.0001) {
+    throw StateError('Play animation restarted $forward');
+  }
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+  await channel.invokeMethod('controls', menu);
+  final reverse = await state();
+  if (reverse['button'] != initial['button'] || reverse['to'] != 0 || reverse['from'] <= 0 ||
+      (reverse['duration'] - reverse['from'] * 0.2).abs() > 0.0001) {
+    throw StateError('Interrupted play animation $reverse');
+  }
+  await channel.invokeMethod('controls', {...menu, 'visible': false});
+  await Future<void>.delayed(const Duration(milliseconds: 25));
+  await channel.invokeMethod('controls', menu);
+  await Future<void>.delayed(const Duration(milliseconds: 180));
+  final shown = await state();
+  if (shown['barsHidden'] != false || shown['slide'] > 0.1 ||
+      shown['button'] != initial['button']) {
+    throw StateError('Stale slide completion $shown');
+  }
+  await channel.invokeMethod('status', {
+    'speed': '2.0倍速中',
+    'volume': {'family': Icons.volume_up.fontFamily, 'icon': Icons.volume_up.codePoint,
+               'size': 20.0, 'text': '80%'},
+  });
+  final hints = await state();
+  if (hints['hints'] != 2 || (hints['speedY'] - hints['speedHeight'] * 1.2).abs() > 0.01 ||
+      hints['volumeHeight'] != 30) {
+    throw StateError('Wrong aligned player hints $hints');
+  }
+  await channel.invokeMethod('status', {});
+  await channel.invokeMethod('status', {
+    'brightness': {'family': Icons.brightness_high.fontFamily,
+                   'icon': Icons.brightness_high.codePoint, 'size': 18.0, 'text': '85%'},
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 240));
+  final level = await state();
+  if (level['hints'] != 1 || level['brightnessHeight'] != 29) {
+    throw StateError('Indicator fade collision $level');
+  }
+  await channel.invokeMethod('status', {});
+  final popup = channel.invokeMapMethod('panel', {
+    'popup': true, 'anchor': 'speed',
+    'rows': [{'label': '1.5X'}, {'label': '1.0X', 'selected': true}],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 340));
+  await channel.invokeMethod('dismissPanel');
+  if ((await popup)?['index'] != -1 || (await state())['panel'] != false) {
+    throw StateError('Popup dismissal lost');
+  }
+  final first = channel.invokeMapMethod('panel', {'title': '第一层', 'rows': []});
+  await Future<void>.delayed(const Duration(milliseconds: 120));
+  await channel.invokeMethod('dismissPanel');
+  final second = channel.invokeMapMethod('panel', {'title': '第二层', 'rows': []});
+  await Future<void>.delayed(const Duration(milliseconds: 420));
+  if ((await first)?['index'] != -1 || (await state())['panel'] != true) {
+    throw StateError('Old sheet callback removed a new sheet');
+  }
+  await channel.invokeMethod('dismissPanel');
+  if ((await second)?['index'] != -1 || (await state())['panel'] != false) {
+    throw StateError('Dismissal should resolve exactly once');
+  }
+  record('Swift bar reversal, split tracks, retained buttons, HUD fade and panel replacement OK');
+}
+
 Future<void> testHUD(void Function(String) record) async {
+  final reference = await referencePlayFrames();
   final ready = Completer<int>();
   runApp(
     Directionality(
@@ -505,6 +664,7 @@ Future<void> testHUD(void Function(String) record) async {
   record('Swift 88-frame buffering animation and timer OK');
   final play = {
     'id': 'playOrPause',
+    'playing': false,
     'family': Icons.play_arrow.fontFamily,
     'icon': Icons.play_arrow.codePoint,
     'label': '播放',
@@ -554,6 +714,7 @@ Future<void> testHUD(void Function(String) record) async {
       (result?['controls'] as List?)?.length != 4) {
     throw StateError('Native controls unavailable $result');
   }
+  await testPlayerMotion(overlay, reference, menu, play, record);
   await overlay.invokeMethod('prompts', {
     'revision': 1,
     'choices': [

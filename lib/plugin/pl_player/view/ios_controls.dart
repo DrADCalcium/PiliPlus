@@ -53,6 +53,8 @@ extension _IosControlBinding on _PLVideoPlayerState {
               'live': p.isLive,
               'quick': p.enableQuickDouble,
               'step': p.fastForBackwardInSeconds,
+              'fastForward': iosGlyph(Icons.fast_forward, size: 24),
+              'fastRewind': iosGlyph(Icons.fast_rewind, size: 24),
               'levels': p.enableSlideVolumeBrightness,
               'slideFS': p.enableSlideFS,
               'reverse': p.fullScreenGestureReverse,
@@ -63,6 +65,11 @@ extension _IosControlBinding on _PLVideoPlayerState {
               'thin': p.progressType.name,
               'removeSafeArea': useSafe,
               'timeSize': timeSize,
+              'restoreBackground': colorScheme.secondaryContainer
+                  .withValues(alpha: 0.8)
+                  .toARGB32(),
+              'restoreForeground': colorScheme.onSecondaryContainer.toARGB32(),
+              'restoreFont': MediaQuery.textScalerOf(context).scale(14),
               'battery': Pref.showBatteryLevel,
               'top': top,
               'extra': {'right': social},
@@ -127,7 +134,11 @@ extension _IosControlBinding on _PLVideoPlayerState {
                 'chapters': [
                   if (p.showViewPoints && detail.showVP.value)
                     for (final item in detail.viewPointList)
-                      {'end': item.end, 'title': item.title ?? ''},
+                      {
+                        'end': item.end,
+                        'from': ?item.from,
+                        'title': item.title ?? '',
+                      },
                 ],
                 if (p.showDmChart && detail.showDmTrendChart.value)
                   'trend': detail.dmTrend.value?.dataOrNull ?? const <double>[],
@@ -178,14 +189,33 @@ extension _IosControlBinding on _PLVideoPlayerState {
               if (busy) 'buffered': p.buffered.value,
               'font': MediaQuery.textScalerOf(context).scale(12),
               'retry': p.dataStatus.error,
+              'feedbackFont': MediaQuery.textScalerOf(context).scale(13),
               'speed': p.longPressStatus.value
                   ? '${p.enableAutoLongPressSpeed ? p.lastPlaybackSpeed * 2 : p.longPressSpeed}倍速中'
                   : '',
-              'meter': _brightnessIndicator.value
-                  ? '☀  ${(brightness * 100).round()}%'
-                  : p.volumeIndicator.value
-                  ? '音量  ${(level * 100).round()}%'
-                  : '',
+              if (_brightnessIndicator.value)
+                'brightness': {
+                  ...iosGlyph(
+                    brightness < 1 / 3
+                        ? Icons.brightness_low
+                        : brightness < 2 / 3
+                        ? Icons.brightness_medium
+                        : Icons.brightness_high,
+                    size: 18,
+                  ),
+                  'text': '${(brightness * 100).round()}%',
+                },
+              if (p.volumeIndicator.value)
+                'volume': {
+                  ...iosGlyph(
+                    level == 0
+                        ? Icons.volume_off
+                        : level < 0.5
+                        ? Icons.volume_down
+                        : Icons.volume_up,
+                  ),
+                  'text': '${(level * 100).round()}%',
+                },
             });
             return const SizedBox.shrink();
           }),
@@ -353,6 +383,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
       icon: selected ? active ?? icon : icon,
       selected: selected,
       color: selected ? _primary : null,
+      size: 18,
       width: 42,
       long: hold,
     );
@@ -391,7 +422,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
       width: 42,
       size: 20,
       icon: playing ? Icons.pause : Icons.play_arrow,
-    );
+    )..['playing'] = playing;
     final expand = iosButton(
       'fullscreen',
       full ? '退出全屏' : '全屏',

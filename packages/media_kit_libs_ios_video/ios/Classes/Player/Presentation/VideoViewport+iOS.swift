@@ -97,14 +97,55 @@ final class VideoViewport: UIView {
 
   var adjusted: Bool { abs(geometry.zoom - 1) > 0.0001 || geometry.offset != .zero }
 
-  func reset() {
+  private func stopRestore(resumeFromPresentation: Bool) {
+    let layer = content.layer
+    guard layer.animation(forKey: "restore") != nil else { return }
+    if resumeFromPresentation, let displayed = layer.presentation() {
+      let model = layer.affineTransform(), current = displayed.affineTransform()
+      let length = hypot(model.a, model.b)
+      if length > 0 {
+        geometry.zoom = hypot(current.a, current.b) / length
+        geometry.offset = CGPoint(x: displayed.position.x - layer.position.x,
+                                  y: displayed.position.y - layer.position.y)
+        geometry.normalize()
+      }
+    }
+    layer.removeAnimation(forKey: "restore")
+  }
+
+  func reset(animated: Bool = false) {
+    layoutIfNeeded()
+    let layer = content.layer
+    let shown = layer.presentation() ?? layer
+    let position = shown.position
+    let transform = shown.transform
+    let animate = animated && adjusted && window != nil && !UIAccessibility.isReduceMotionEnabled
+    stopRestore(resumeFromPresentation: false)
     geometry.reset()
     setNeedsLayout()
+    layoutIfNeeded()
     zoomChanged?(false)
+    guard animate else { return }
+    // Matrix4Tween affects only the picture. Keep drawable dimensions,
+    // captions, danmaku and the HUD untouched during the 255 ms return.
+    let move = CABasicAnimation(keyPath: "position")
+    move.fromValue = NSValue(cgPoint: position)
+    move.toValue = NSValue(cgPoint: layer.position)
+    let scale = CABasicAnimation(keyPath: "transform")
+    scale.fromValue = NSValue(caTransform3D: transform)
+    scale.toValue = NSValue(caTransform3D: layer.transform)
+    move.duration = PlayerMotion.restore
+    scale.duration = PlayerMotion.restore
+    let group = CAAnimationGroup()
+    group.animations = [move, scale]
+    group.duration = PlayerMotion.restore
+    group.timingFunction = .init(controlPoints: 0, 0, 0.58, 1)
+    layer.add(group, forKey: "restore")
   }
 
   func pinch(_ factor: CGFloat, from previous: CGPoint, to current: CGPoint) {
     let before = adjusted
+    stopRestore(resumeFromPresentation: true)
     geometry.pinch(factor: factor, previous: previous, current: current)
     setNeedsLayout()
     if adjusted != before { zoomChanged?(adjusted) }
@@ -114,6 +155,9 @@ final class VideoViewport: UIView {
     super.layoutSubviews()
     guard bounds.width > 0, bounds.height > 0 else { return }
     startup?.frame = bounds
+    if geometry.viewport != bounds.size || geometry.source != videoSize {
+      stopRestore(resumeFromPresentation: false)
+    }
     geometry.viewport = bounds.size
     geometry.source = videoSize
     geometry.normalize()
@@ -129,6 +173,9 @@ final class VideoViewport: UIView {
       .scaledBy(x: targetWidth / size.width, y: targetHeight / size.height)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
+    if content.transform != transform || content.center != CGPoint(x: rect.midX, y: rect.midY) {
+      stopRestore(resumeFromPresentation: false)
+    }
     content.bounds = CGRect(origin: .zero, size: size)
     content.center = CGPoint(x: rect.midX, y: rect.midY)
     content.transform = transform
