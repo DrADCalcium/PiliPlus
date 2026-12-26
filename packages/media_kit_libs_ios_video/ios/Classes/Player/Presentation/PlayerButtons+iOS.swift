@@ -47,6 +47,21 @@ enum PlayerIcons {
     return CTFontCreateWithGraphicsFont(face, size, nil, nil) as UIFont
   }
 
+  private static let customFace: CGFont? = {
+    guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+          let provider = CGDataProvider(url: support.appendingPathComponent("customFont.otf") as CFURL) else { return nil }
+    return CGFont(provider)
+  }()
+
+  static func textFont(_ fields: PlayerMap, size: CGFloat) -> UIFont {
+    let family = fields.string("textFamily")
+    if family == "@custom", let face = customFace {
+      return CTFontCreateWithGraphicsFont(face, size, nil, nil) as UIFont
+    }
+    if !family.isEmpty, let font = UIFont(name: family, size: size) { return font }
+    return .systemFont(ofSize: size)
+  }
+
   @discardableResult
   static func apply(_ glyph: PlayerMap, to label: UILabel) -> Bool {
     let size = CGFloat(glyph.value("size", 20))
@@ -120,7 +135,8 @@ final class PlayerButton: UIControl {
     item = value
     hold?.minimumPressDuration = item.value("hold", 0.5)
     accessibilityLabel = item.string("label")
-    accessibilityTraits = .button
+    isUserInteractionEnabled = id != "time" && id != "clock"
+    accessibilityTraits = isUserInteractionEnabled ? .button : .staticText
     isEnabled = item["enabled"] as? Bool != false
     if item.flag("selected") { accessibilityTraits.insert(.selected) }
     if !isEnabled { accessibilityTraits.insert(.notEnabled) }
@@ -138,8 +154,8 @@ final class PlayerButton: UIControl {
         loadedIcon = PlayerIcons.apply(item, to: caption)
       } else {
         let size = CGFloat(item.value("size", 13))
-        caption.font = id == "time" ? .monospacedDigitSystemFont(ofSize: size, weight: .regular) :
-          .systemFont(ofSize: size)
+        caption.font = id == "time" ? .monospacedSystemFont(ofSize: size, weight: .regular) :
+          PlayerIcons.textFont(item, size: size)
         caption.text = item.string("text")
       }
     }
@@ -151,9 +167,15 @@ final class PlayerButton: UIControl {
     setNeedsLayout()
   }
 
+  func setClock(_ text: NSAttributedString) {
+    caption.attributedText = text
+    accessibilityLabel = text.string
+    itemWidth = ceil(text.size().width)
+  }
+
   override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
     guard super.beginTracking(touch, with: event) else { return false }
-    if id != "playOrPause" && id != "clock" {
+    if !item.flag("plain") && !["playOrPause", "clock", "time", "lock", "screenshot"].contains(id) {
       if ink == nil { ink = PlayerInk() }
       ink?.begin(in: self, at: touch.location(in: self))
     }
@@ -257,6 +279,36 @@ final class PlayerBar: UIView {
   private var layoutKey = CGSize.zero
   private var titlePadding: CGFloat = 10
   private var titleMotion = false
+  private var titleGap: CGFloat = 0
+  private var titleHeight: CGFloat { (title.font.pointSize * 1.4).rounded() }
+  private var subtitleHeight: CGFloat { (subline.font.pointSize * 1.4).rounded() }
+  var textHeight: CGFloat {
+    guard title.text?.isEmpty == false else { return 0 }
+    return titleHeight + (subline.text?.isEmpty == false ? subtitleHeight + titleGap : 0)
+  }
+
+  func updateClock(_ time: String, battery: String?) {
+    guard let button = buttons["clock"] else { return }
+    let font = button.caption.font ?? UIFont.systemFont(ofSize: 13)
+    let text = NSMutableAttributedString(string: "", attributes: [.font: font])
+    if let battery {
+      text.append(NSAttributedString(string: battery, attributes: [.font: font]))
+      let space = (" " as NSString).size(withAttributes: [.font: font]).width
+      text.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: 10 - space]))
+    }
+    text.append(NSAttributedString(string: time, attributes: [.font: font]))
+    let before = button.itemWidth
+    button.setClock(text)
+    let delta = button.itemWidth - before
+    guard delta != 0 else { return }
+    for item in buttons.values where item.superview === trailing && item.frame.minX > button.frame.minX {
+      item.frame.origin.x += delta
+    }
+    button.frame.size.width = button.itemWidth
+    trailingWidth += delta
+    layoutKey = .zero
+    setNeedsLayout()
+  }
 
   func setTitleMotion(_ enabled: Bool) {
     guard titleMotion != enabled else { return }
@@ -297,7 +349,17 @@ final class PlayerBar: UIView {
     func place(_ key: String, in side: UIView) -> CGFloat {
       var x: CGFloat = 0
       var beforeActions = live && key == "right"
-      for raw in value[key] as? [PlayerMap] ?? [] {
+      for var raw in value[key] as? [PlayerMap] ?? [] {
+        let id = raw.string("id")
+        if raw["text"] != nil && id != "time" {
+          raw["textFamily"] = value.string("textFamily")
+          raw["size"] = value["textSize"] ?? raw["size"]
+        }
+        let transport = value.flag("transport")
+        if (transport && ["pre", "next", "episode", "dmChart", "viewPoints", "fullscreen"].contains(id))
+            || live && id != "liveMore" || liveBottom && raw["icon"] != nil {
+          raw["plain"] = true
+        }
         let button: PlayerButton
         if let existing = previous[raw.string("id")], existing.accepts(raw) {
           previous.removeValue(forKey: existing.id)
@@ -311,7 +373,7 @@ final class PlayerBar: UIView {
           beforeActions = false
         }
         if liveBottom && button.id == "dmToggle" { x += 3 }
-        let small = live || (liveBottom && !["playOrPause", "qa", "fit"].contains(button.id))
+        let small = live || ((liveBottom || transport) && button.id != "playOrPause" && raw["icon"] != nil)
         let h: CGFloat = small ? 30 : 34
         button.frame = CGRect(x: x, y: (34 - h) / 2, width: button.itemWidth, height: h)
         if button.superview !== side { side.addSubview(button) }
@@ -323,12 +385,16 @@ final class PlayerBar: UIView {
     leadingWidth = place("left", in: leading)
     trailingWidth = place("right", in: trailing)
     previous.values.forEach { $0.removeFromSuperview() }
-    let needsLayout = oldWidths != (leadingWidth, trailingWidth, titlePadding)
-      || title.text != value.string("title") || title.font.pointSize != (live ? 15 : 16)
+    let titleFont = PlayerIcons.textFont(value, size: CGFloat(value.value("titleSize", live ? 15 : 16)))
+    let detailFont = PlayerIcons.textFont(value, size: CGFloat(value.value("subtitleSize", live ? 12 : 11)))
+    let gap: CGFloat = live ? 5 : 0
+    let needsLayout = oldWidths != (leadingWidth, trailingWidth, titlePadding) || gap != titleGap
+      || title.text != value.string("title") || title.font != titleFont || subline.font != detailFont
       || (subline.text?.isEmpty ?? true) != value.string("subtitle").isEmpty
-    title.font = .systemFont(ofSize: live ? 15 : 16)
+    titleGap = gap
+    title.font = titleFont
     repeatTitle.font = title.font
-    subline.font = .systemFont(ofSize: live ? 12 : 11)
+    subline.font = detailFont
     let key = value.string("subtitleAction")
     subtitleAction.isHidden = key.isEmpty
     subtitleHandler = { action(key, "tap") }
@@ -362,8 +428,10 @@ final class PlayerBar: UIView {
     repeatTitle.layer.removeAllAnimations()
     repeatTitle.isHidden = true
     let textWidth = ceil(title.intrinsicContentSize.width)
-    title.frame = CGRect(x: 0, y: extra ? 0 : (titleBox.bounds.height - 21) / 2, width: max(0, textWidth), height: 21)
-    subline.frame = CGRect(x: 0, y: 21, width: titleBox.bounds.width, height: 13)
+    let top = (titleBox.bounds.height - textHeight) / 2
+    title.frame = CGRect(x: 0, y: top, width: max(0, textWidth), height: titleHeight)
+    subline.frame = CGRect(x: 0, y: top + titleHeight + titleGap,
+                           width: titleBox.bounds.width, height: extra ? subtitleHeight : 0)
     subtitleAction.frame = subline.frame
     if titleMotion && hasTitle && titleBox.bounds.width > 0 && textWidth > titleBox.bounds.width &&
         !UIAccessibility.isReduceMotionEnabled {

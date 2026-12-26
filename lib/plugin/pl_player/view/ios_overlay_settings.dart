@@ -114,7 +114,7 @@ extension _IosOverlaySettings on _PLVideoPlayerState {
         changed: (v) =>
             detail.setSubtitleDelay(Duration(milliseconds: (v * 1000).round())),
       ),
-    ]);
+    ], layout: .sliders);
     if (!p.tempPlayerConf) p.putSubtitleSettings();
   }
 
@@ -173,7 +173,7 @@ extension _IosOverlaySettings on _PLVideoPlayerState {
       if (!p.isLive) ...[
         IosMenuItem(
           '屏蔽管理(${p.filters.count})',
-          icon: Icons.block,
+          placement: .sliderAction,
           tap: () => Get.toNamed('/danmakuBlock', arguments: p),
         ),
         IosMenuItem.slider(
@@ -186,42 +186,46 @@ extension _IosOverlaySettings on _PLVideoPlayerState {
           unit: ' 级',
           changed: (v) => DanmakuOptions.danmakuWeight = v.round(),
         ),
-        for (final (code, label) in const [
-          (2, '滚动'),
-          (5, '顶部'),
-          (4, '底部'),
-          (6, '彩色'),
-          (7, '高级'),
-        ])
-          IosMenuItem.toggle(
-            '屏蔽$label',
-            DanmakuOptions.blockTypes.contains(code),
-            (v) => update(() {
-              if (v) {
-                DanmakuOptions.blockTypes.add(code);
-              } else {
-                DanmakuOptions.blockTypes.remove(code);
-              }
-              DanmakuOptions.blockColorful = DanmakuOptions.blockTypes.contains(
-                6,
-              );
-            }),
-          ),
       ],
+      for (final (code, label) in const [
+        (2, '滚动'),
+        (5, '顶部'),
+        (4, '底部'),
+        (6, '彩色'),
+        (7, '高级'),
+      ])
+        IosMenuItem.toggle(
+          label,
+          DanmakuOptions.blockTypes.contains(code),
+          (v) => update(() {
+            if (v) {
+              DanmakuOptions.blockTypes.add(code);
+            } else {
+              DanmakuOptions.blockTypes.remove(code);
+            }
+            DanmakuOptions.blockColorful = DanmakuOptions.blockTypes.contains(
+              6,
+            );
+          }),
+          chipGroup: '按类型屏蔽',
+        ),
       IosMenuItem.toggle(
         '海量弹幕',
         DanmakuOptions.danmakuMassiveMode,
         (v) => update(() => DanmakuOptions.danmakuMassiveMode = v),
+        chipGroup: '其他',
       ),
       IosMenuItem.toggle(
         '固定转滚动',
         DanmakuOptions.danmakuStatic2Scroll,
         (v) => update(() => DanmakuOptions.danmakuStatic2Scroll = v),
+        chipGroup: '其他',
       ),
       IosMenuItem.toggle(
         '滚动弹幕固定速度',
         DanmakuOptions.danmakuFixedV,
         (v) => update(() => DanmakuOptions.danmakuFixedV = v),
+        chipGroup: '其他',
       ),
       _percent(
         '显示区域',
@@ -304,7 +308,7 @@ extension _IosOverlaySettings on _PLVideoPlayerState {
           () => DanmakuOptions.danmakuLineHeight = (v * 10).round() / 10,
         ),
       ),
-    ]);
+    ], layout: .sliders);
     if (!p.tempPlayerConf) await DanmakuOptions.save(p.danmakuOpacity.value);
   }
 

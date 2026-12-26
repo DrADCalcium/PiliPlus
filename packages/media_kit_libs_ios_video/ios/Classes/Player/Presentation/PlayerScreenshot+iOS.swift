@@ -6,7 +6,7 @@ import UIKit
 
 /// Retain the selected frame only until encoding completes. The PNG stays on
 /// the native side until the user confirms, even on a long-lived preview.
-final class PlayerScreenshot: UIView {
+final class PlayerScreenshot: PlayerModal {
   private let thumbnail = UIImageView()
   private var png: Data?
   private var completion: FlutterResult?
@@ -49,6 +49,7 @@ final class PlayerScreenshot: UIView {
         self.frame = host.bounds
         host.addSubview(self)
         self.setNeedsLayout()
+        self.enter(.dialog)
         self.becomeFirstResponder()
         UIAccessibility.post(notification: .screenChanged, argument: self)
       }
@@ -72,21 +73,22 @@ final class PlayerScreenshot: UIView {
   }
 
   override func accessibilityActivate() -> Bool { save(); return true }
-  override func accessibilityPerformEscape() -> Bool { cancel(); return true }
   @objc private func tap(_ recognizer: UITapGestureRecognizer) {
     if thumbnail.frame.contains(recognizer.location(in: self)) { save() } else { cancel() }
   }
   @objc private func save() { finish(png) }
-  @objc func cancel() { finish(Data()) }
+  override func cancel() { finish(Data()) }
 
   private func finish(_ value: Data?) {
     guard let callback = completion else { return }
-    completion = nil
-    png = nil
-    thumbnail.image = nil
     resignFirstResponder()
-    removeFromSuperview()
-    callback(value.map { FlutterStandardTypedData(bytes: $0) })
+    leave { [weak self] in
+      self?.completion = nil
+      self?.png = nil
+      self?.thumbnail.image = nil
+      self?.removeFromSuperview()
+      callback(value.map { FlutterStandardTypedData(bytes: $0) })
+    }
   }
 }
 #endif

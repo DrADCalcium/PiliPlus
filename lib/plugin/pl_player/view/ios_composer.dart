@@ -10,15 +10,24 @@ extension _IosComposer on _PLVideoPlayerState {
       final response = await _hud.request<Map>('compose', {
         'serial': serial,
         'live': plPlayerController.isLive,
-        'accent': _primary.toARGB32(),
+        'accent': colorScheme.primary.toARGB32(),
+        'variant': colorScheme.onSurfaceVariant.toARGB32(),
+        'outline': colorScheme.outline.toARGB32(),
+        'container': colorScheme.secondaryContainer.toARGB32(),
+        'onContainer': colorScheme.onSecondaryContainer.toARGB32(),
+        'inactive': colorScheme.onInverseSurface.toARGB32(),
+        'dialog': colorScheme.surfaceContainerHigh.toARGB32(),
+        'panelHeight': MediaQuery.isTabletOf(context) ? 300.0 : 170.0,
+        'edit': iosGlyph(Icons.edit, size: 22),
         'foreground': colorScheme.onSurface.toARGB32(),
         'background': colorScheme.surface.toARGB32(),
-        'clear': iosGlyph(Icons.clear),
-        'send': iosGlyph(Icons.send),
+        'clear': iosGlyph(Icons.clear, size: 22),
+        'send': iosGlyph(Icons.send, size: 22),
         'toggle': iosGlyph(
           plPlayerController.isLive
               ? Icons.emoji_emotions_outlined
               : Icons.text_format,
+          size: plPlayerController.isLive ? 22 : 24,
         ),
         ...data,
       });

@@ -4,7 +4,7 @@ import Flutter
 
 /// Transient input owned by a single inline/fullscreen player. The original
 /// controller keeps drafts and makes the final decision to execute an action.
-final class PlayerForm: UIView, UIPickerViewDelegate, UIPickerViewDataSource {
+final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSource {
   private let card = UIView()
   private let content = UIStackView()
   private let picker = UIPickerView()
@@ -20,12 +20,12 @@ final class PlayerForm: UIView, UIPickerViewDelegate, UIPickerViewDataSource {
     self.finish = finish
     super.init(frame: .zero)
     accessibilityViewIsModal = true
-    backgroundColor = UIColor.black.withAlphaComponent(0.38)
+    backgroundColor = UIColor(piliARGB: 0x8A000000)
     let shield = UIControl()
     shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     shield.addTarget(self, action: #selector(cancel), for: .touchUpInside)
     addSubview(shield)
-    card.layer.cornerRadius = 20
+    card.layer.cornerRadius = 28
     card.clipsToBounds = true
     card.backgroundColor = options.color("background", .systemBackground)
     addSubview(card)
@@ -113,6 +113,7 @@ final class PlayerForm: UIView, UIPickerViewDelegate, UIPickerViewDataSource {
     }
     setNeedsLayout()
     layoutIfNeeded()
+    enter(.dialog)
     UIAccessibility.post(notification: .screenChanged, argument: (fields.first as UIView?) ?? self)
   }
 
@@ -137,8 +138,7 @@ final class PlayerForm: UIView, UIPickerViewDelegate, UIPickerViewDataSource {
 
   @objc private func focusChanged() { setNeedsLayout() }
   @objc private func finishEditing() { endEditing(true) }
-  @objc func cancel() { complete(nil) }
-  override func accessibilityPerformEscape() -> Bool { cancel(); return true }
+  override func cancel() { complete(nil) }
 
   @objc private func accept() {
     guard !fields.contains(where: { $0.markedTextRange != nil }) else { return }
@@ -148,10 +148,12 @@ final class PlayerForm: UIView, UIPickerViewDelegate, UIPickerViewDataSource {
   }
   private func complete(_ value: PlayerMap?) {
     guard let finish else { return }
-    self.finish = nil
     endEditing(true)
-    removeFromSuperview()
-    finish(value)
+    leave { [weak self] in
+      self?.finish = nil
+      self?.removeFromSuperview()
+      finish(value)
+    }
   }
   func numberOfComponents(in pickerView: UIPickerView) -> Int { 2 }
   func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {

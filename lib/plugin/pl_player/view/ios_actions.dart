@@ -484,6 +484,7 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     List<IosMenuItem> rows, {
     String? anchor,
     String? key,
+    IosMenuLayout layout = IosMenuLayout.standard,
   }) async {
     if (!_activeHud) return false;
     final p = plPlayerController;
@@ -493,7 +494,21 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       rows,
       anchor: anchor,
       key: key,
-      accent: _primary,
+      layout: layout,
+      theme: {
+        ..._barTypography,
+        'outline': colorScheme.outline.toARGB32(),
+        'variant': colorScheme.onSurfaceVariant.toARGB32(),
+        'container': colorScheme.secondaryContainer.toARGB32(),
+        'onContainer': colorScheme.onSecondaryContainer.toARGB32(),
+        'inactive': colorScheme.onInverseSurface.toARGB32(),
+        'refresh': iosGlyph(Icons.refresh, size: 24),
+        'done': iosGlyph(Icons.done, size: 24),
+        'info': iosGlyph(Icons.info_outline, size: 16),
+        'font14': MediaQuery.textScalerOf(context).scale(14),
+        'font12': MediaQuery.textScalerOf(context).scale(12),
+      },
+      accent: anchor == null ? colorScheme.primary : _primary,
       background: anchor == null
           ? colorScheme.surface
           : const Color(0xCC000000),
@@ -527,28 +542,33 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       SmartDialog.showToast('当前视频不支持选择画质');
       return;
     }
-    _sheet(detailed ? '选择画质' : '画质', [
-      if (detailed)
-        IosMenuItem(
-          '画质说明',
-          icon: Icons.info_outline,
-          tap: () => SmartDialog.showToast(
-            '标灰画质需要bilibili会员（已是会员？请关闭无痕模式）；4k和杜比视界播放效果可能不佳',
-          ),
-        ),
-      for (final format in detail.data.supportFormats ?? [])
-        if (format.quality case final int quality)
+    _sheet(
+      detailed ? '选择画质' : '画质',
+      [
+        if (detailed)
           IosMenuItem(
-            format.newDesc ?? quality.toString(),
-            selected: detail.currentVideoQa.value?.code == quality,
-            enabled: available.contains(quality),
-            tap: () {
-              if (detail.currentVideoQa.value?.code != quality ||
-                  detailed && detail.canRetryCurrentQuality) {
-                detail.selectVideoQuality(quality);
-              }
-            },
+            '画质说明',
+            placement: .titleInfo,
+            note: '标灰画质需要bilibili会员（已是会员？请关闭无痕模式）；4k和杜比视界播放效果可能不佳',
           ),
-    ], anchor: detailed ? null : 'qa');
+        for (final format in detail.data.supportFormats ?? [])
+          if (format.quality case final int quality)
+            IosMenuItem(
+              format.newDesc ?? quality.toString(),
+              trailing: detailed ? format.format : null,
+              allowReselect: detailed && detail.canRetryCurrentQuality,
+              selected: detail.currentVideoQa.value?.code == quality,
+              enabled: available.contains(quality),
+              tap: () {
+                if (detail.currentVideoQa.value?.code != quality ||
+                    detailed && detail.canRetryCurrentQuality) {
+                  detail.selectVideoQuality(quality);
+                }
+              },
+            ),
+      ],
+      anchor: detailed ? null : 'qa',
+      layout: detailed ? .choices : .standard,
+    );
   }
 }

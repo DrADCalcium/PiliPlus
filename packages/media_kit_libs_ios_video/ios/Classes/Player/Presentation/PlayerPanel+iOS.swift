@@ -20,6 +20,14 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private var finish: FlutterResult?
   private let update: (PlayerMap) -> Void
   private var compact: Bool { options.flag("popup") }
+  private var theme: PlayerMap { options["theme"] as? PlayerMap ?? [:] }
+  private var settings: Bool { !compact && options.string("layout") == "settings" }
+  private var sliders: Bool { !compact && options.string("layout") == "sliders" }
+  private var choices: Bool { !compact && options.string("layout") == "choices" }
+  private var listStyle: Bool { settings || sliders || choices }
+  private let info = UILabel()
+  private weak var notice: UILabel?
+  private var groupCells = [Int: UITableViewCell]()
   private let anchor: CGRect?
   private var menuPadding: UIEdgeInsets {
     switch options.string("anchor") {
@@ -60,7 +68,9 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     table.accessibilityIdentifier = "player.panel"
     if !compact {
       title.text = options.string("title")
-      title.font = .systemFont(ofSize: 15, weight: .medium)
+      title.font = listStyle ? PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14))) :
+        .systemFont(ofSize: 15, weight: .medium)
+      title.textAlignment = listStyle ? .center : .left
       title.textColor = options.color("foreground", .label)
       title.accessibilityTraits = .header
       box.addSubview(title)
@@ -69,10 +79,27 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       close.accessibilityLabel = "关闭"
       close.addTarget(self, action: #selector(cancel), for: .touchUpInside)
       box.addSubview(close)
+      if listStyle {
+        close.isHidden = true
+        title.isHidden = settings
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: settings ? 14 : sliders ? 55 : 45))
+        if !settings { header.addSubview(title) }
+        if rows.contains(where: { $0.string("placement") == "titleInfo" }) {
+          if let glyph = theme["info"] as? PlayerMap { PlayerIcons.apply(glyph, to: info) }
+          info.textColor = theme.color("outline", .secondaryLabel)
+          info.isAccessibilityElement = false
+          header.addSubview(info)
+          title.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(qualityInfo)))
+          title.accessibilityTraits.insert(.button)
+          title.accessibilityHint = "画质说明"
+        }
+        table.tableHeaderView = header
+        table.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: settings ? 14 : 1))
+      }
       let slide = UIPanGestureRecognizer(target: self, action: #selector(slide(_:)))
       title.isUserInteractionEnabled = true
       title.addGestureRecognizer(slide)
-      for (index,row) in rows.enumerated() where !row.string("placement").isEmpty {
+      for (index,row) in rows.enumerated() where ["header", "footer"].contains(row.string("placement")) {
         let button = UIButton(type: .system)
         button.tag = index
         let header = row.string("placement") == "header"
@@ -158,7 +185,13 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       title.frame = CGRect(x: 14, y: 0, width: max(1, w - 60), height: 45)
       close.frame = CGRect(x: w - 45, y: 0, width: 45, height: 45)
       if let library { library.layout(in: box.bounds, title: title) }
-      else {
+      else if listStyle {
+        table.frame = box.bounds
+        let gap: CGFloat = info.superview == nil ? 0 : 24
+        title.frame = CGRect(x: 14, y: 0, width: max(1, w - 28 - gap), height: 45)
+        info.frame = CGRect(x: title.frame.midX + title.intrinsicContentSize.width / 2 + 8,
+                            y: 14.5, width: 16, height: 16)
+      } else {
         var right = w - 45
         for button in headerActions.reversed() {
           let width = min(max(44,button.intrinsicContentSize.width + 10),w * 0.45)
@@ -188,6 +221,42 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       cell.setNeedsLayout()
     }
   }
+
+  @objc private func qualityInfo() {
+    guard let row = rows.first(where: { $0.string("placement") == "titleInfo" }) else { return }
+    notice?.removeFromSuperview()
+    let label = UILabel()
+    label.font = PlayerIcons.textFont(theme, size: 14)
+    label.textColor = .white
+    label.backgroundColor = UIColor.black.withAlphaComponent(0.8)
+    label.layer.cornerRadius = 8
+    label.clipsToBounds = true
+    label.textAlignment = .center
+    label.text = row.string("note")
+    label.numberOfLines = 0
+    let width = max(1, min(360, box.bounds.width - 40))
+    let size = label.sizeThatFits(CGSize(width: width, height: box.bounds.height))
+    label.frame = CGRect(x: (box.bounds.width - width) / 2, y: max(0, (box.bounds.height - size.height - 16) / 2),
+                         width: width, height: size.height + 16)
+    box.addSubview(label)
+    notice = label
+    UIAccessibility.post(notification: .announcement, argument: label.text)
+    UIView.animate(withDuration: 0.15, delay: 2, options: .allowUserInteraction,
+                   animations: { label.alpha = 0 }, completion: { _ in label.removeFromSuperview() })
+  }
+
+  #if targetEnvironment(simulator)
+  var layoutSample: PlayerMap {
+    layoutIfNeeded()
+    table.layoutIfNeeded()
+    let heights = rows.indices.map { index in
+      Double(table.rectForRow(at: IndexPath(row: index, section: 0)).height)
+    }
+    return ["header": Double(table.tableHeaderView?.bounds.height ?? 0),
+            "rows": heights, "groups": groupCells.count, "info": info.superview != nil,
+            "close": !close.isHidden, "title": !title.isHidden]
+  }
+  #endif
 
   @objc private func fixedAction(_ button: UIButton) { complete(index: button.tag) }
 
@@ -226,13 +295,20 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let item = rows[path.row]
     if !item.string("placement").isEmpty { return 0 }
     if compact { return 35 }
-    if item.flag("slider") { return 76 }
+    if !item.string("chipGroup").isEmpty {
+      return path.row > 0 && rows[path.row - 1].string("chipGroup") == item.string("chipGroup") ? 0 : 72
+    }
+    if item.flag("slider") { return sliders ? (item["reset"] == nil ? 68 : 80) : 76 }
+    if settings || choices { return item.string("note").isEmpty ? 48 : 64 }
     if item.flag("multiline") { return UITableView.automaticDimension }
     return item.string("note").isEmpty ? 45 : 58
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
     let row = rows[path.row]
+    if !row.string("chipGroup").isEmpty {
+      return chipRow(path.row)
+    }
     let fixed = row.flag("slider") || row.flag("toggle")
     let item = fixed ? String(path.row) : (row.flag("long") ? "hold" : "regular")
     let cell = tableView.dequeueReusableCell(withIdentifier: item) ??
@@ -241,24 +317,25 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let selected = row.flag("selected")
     let foreground: UIColor = compact ? .white : options.color("foreground", .label)
     cell.accessibilityIdentifier = "player.option.\(path.row)"
-    cell.backgroundColor = selected ? (compact ? UIColor.white.withAlphaComponent(0.10)
+    cell.backgroundColor = selected && !choices ? (compact ? UIColor.white.withAlphaComponent(0.10)
                                                  : tint.withAlphaComponent(0.12)) : .clear
-    if compact {
+    if compact || choices {
       cell.preservesSuperviewLayoutMargins = false
-      cell.layoutMargins = UIEdgeInsets(top: 0, left: menuPadding.left, bottom: 0, right: menuPadding.right)
+      cell.layoutMargins = choices ? UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20) : menuPadding
     }
     cell.accessibilityTraits = selected ? [.button, .selected] : .button
     cell.isUserInteractionEnabled = enabled
     cell.selectionStyle = enabled ? .default : .none
     cell.tintColor = tint
-    cell.textLabel?.font = .systemFont(ofSize: compact ? 13 : 14)
+    cell.textLabel?.font = PlayerIcons.textFont(theme, size: CGFloat(compact ? theme.value("textSize", 13) :
+                                                                   theme.value("font14", 14)))
     cell.textLabel?.text = row.string("label")
-    cell.textLabel?.textColor = enabled ? (selected && !compact ? tint : foreground) : foreground.withAlphaComponent(0.38)
+    cell.textLabel?.textColor = enabled ? (selected && !compact && !choices ? tint : foreground) : foreground.withAlphaComponent(0.38)
     cell.textLabel?.numberOfLines = row.flag("multiline") ? 0 : 1
     cell.detailTextLabel?.text = row.string("note")
     cell.detailTextLabel?.textColor = foreground.withAlphaComponent(0.68)
     cell.detailTextLabel?.numberOfLines = row.flag("multiline") ? 0 : 2
-    cell.detailTextLabel?.font = .systemFont(ofSize: 12)
+    cell.detailTextLabel?.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font12", 12)))
     cell.imageView?.image = nil
     if row["dot"] != nil {
       let dot = row.color("dot")
@@ -269,7 +346,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     } else if row["icon"] != nil {
       let label = UILabel(frame: CGRect(x: 0, y: 0, width: 25, height: 25))
       label.textAlignment = .center
-      label.textColor = foreground
+      label.textColor = theme.color("variant", foreground)
       if PlayerIcons.apply(row, to: label) {
         cell.imageView?.image = UIGraphicsImageRenderer(size: label.bounds.size).image { _ in
           label.drawText(in: label.bounds)
@@ -278,6 +355,19 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     }
     cell.accessoryType = selected && !compact ? .checkmark : (row.flag("detail") ? .disclosureIndicator : .none)
     if !fixed { cell.accessoryView = nil }
+    if choices {
+      cell.accessoryType = .none
+      let trailing = UILabel()
+      trailing.textColor = theme.color("variant", foreground)
+      if selected, let glyph = theme["done"] as? PlayerMap, PlayerIcons.apply(glyph, to: trailing) {
+        trailing.textColor = tint
+      } else {
+        trailing.text = row.string("trailing")
+        trailing.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font12", 12)))
+      }
+      trailing.sizeToFit()
+      cell.accessoryView = trailing
+    }
     if let actions = row["buttons"] as? [PlayerMap], !actions.isEmpty {
       let bar = UIView(frame: CGRect(x: 0, y: 0, width: CGFloat(actions.count) * 36, height: 36))
       for (i, item) in actions.enumerated() {
@@ -324,7 +414,12 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
         cell.textLabel?.text = nil
         cell.detailTextLabel?.text = nil
         if cell.contentView.viewWithTag(9001) == nil {
-          let slider = PanelSlider(row, foreground: foreground, accent: tint)
+          let slider = PanelSlider(row, foreground: foreground, accent: tint, theme: theme)
+          if path.row > 0, rows[path.row - 1].string("placement") == "sliderAction" {
+            slider.link(rows[path.row - 1].string("label")) { [weak self] in
+              self?.complete(index: path.row - 1)
+            }
+          }
           slider.tag = 9001
           slider.frame = cell.contentView.bounds
           slider.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -340,6 +435,65 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       cell.addGestureRecognizer(hold)
     }
     return cell
+  }
+
+  private func chipRow(_ start: Int) -> UITableViewCell {
+    if let existing = groupCells[start] { return existing }
+    let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+    cell.backgroundColor = .clear
+    cell.selectionStyle = .none
+    let group = rows[start].string("chipGroup")
+    if start > 0 && rows[start - 1].string("chipGroup") == group { return cell }
+    let header = UILabel(frame: CGRect(x: 14, y: 0, width: max(1, cell.bounds.width - 28), height: 20))
+    header.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14)))
+    header.text = group
+    header.textColor = options.color("foreground", .label)
+    header.autoresizingMask = [.flexibleWidth]
+    cell.contentView.addSubview(header)
+    let line = UIScrollView(frame: CGRect(x: 14, y: 20, width: max(1, cell.bounds.width - 28), height: 52))
+    line.autoresizingMask = [.flexibleWidth]
+    line.showsHorizontalScrollIndicator = false
+    var x: CGFloat = 0
+    for index in start..<rows.count {
+      let row = rows[index]
+      if row.string("chipGroup") != group { break }
+      let chip = UIButton(type: .custom)
+      chip.setTitle(row.string("label"), for: .normal)
+      chip.titleLabel?.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("textSize", 13)))
+      let width = ceil(chip.intrinsicContentSize.width) + 28
+      chip.frame = CGRect(x: x, y: 10, width: width, height: 32)
+      chip.layer.cornerRadius = 16
+      chip.layer.borderWidth = 1
+      chip.accessibilityIdentifier = "player.option.\(index)"
+      chip.isEnabled = row["enabled"] as? Bool != false
+      chip.tag = index
+      styleChip(chip)
+      chip.addTarget(self, action: #selector(tapChip(_:)), for: .touchUpInside)
+      line.addSubview(chip)
+      x += width + 10
+    }
+    line.contentSize = CGSize(width: max(0, x - 10), height: 52)
+    cell.contentView.addSubview(line)
+    groupCells[start] = cell
+    return cell
+  }
+
+  private func styleChip(_ button: UIButton) {
+    let selected = rows[button.tag].flag("value")
+    let fill = theme.color("container", tint.withAlphaComponent(0.25))
+    button.layer.borderColor = (selected ? UIColor.clear : fill).cgColor
+    button.backgroundColor = selected ? fill : .clear
+    button.setTitleColor(selected ? theme.color("onContainer", tint) :
+                          theme.color("outline", .secondaryLabel), for: .normal)
+    button.accessibilityTraits = selected ? [.button, .selected] : .button
+  }
+
+  @objc private func tapChip(_ button: UIButton) {
+    guard !closing, rows.indices.contains(button.tag), rows[button.tag]["enabled"] as? Bool != false else { return }
+    let value = !rows[button.tag].flag("value")
+    rows[button.tag]["value"] = value
+    styleChip(button)
+    update(["index": button.tag, "value": value, "ended": true])
   }
 
   private func configureCheck(_ button: UIButton, _ row: PlayerMap) {
@@ -373,12 +527,16 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
     tableView.deselectRow(at: path, animated: true)
+    let row = rows[path.row]
+    guard !closing, row["enabled"] as? Bool != false, row.string("placement").isEmpty else { return }
+    if choices && row.flag("selected") && !row.flag("allowReselect") { return }
     if let box = tableView.cellForRow(at: path)?.accessoryView as? UIButton {
       check(box)
     } else if let toggle = tableView.cellForRow(at: path)?.accessoryView as? UISwitch {
       toggle.setOn(!toggle.isOn, animated: true)
       toggled(toggle)
-    } else if !rows[path.row].flag("slider"), rows[path.row]["tappable"] as? Bool != false {
+    } else if !rows[path.row].flag("slider"), rows[path.row].string("chipGroup").isEmpty,
+              rows[path.row]["tappable"] as? Bool != false {
       complete(index: path.row)
     }
   }
@@ -386,15 +544,16 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
 
 private final class PanelSlider: UIView {
   private let name = UILabel()
-  private let control = UISlider()
+  private let control: PlayerSlider
   private let reset = UIButton(type: .system)
   private let data: PlayerMap
   var changed: ((Double,Bool) -> Void)?
 
-  init(_ row: PlayerMap, foreground: UIColor, accent: UIColor) {
+  init(_ row: PlayerMap, foreground: UIColor, accent: UIColor, theme: PlayerMap) {
     data = row
+    control = PlayerSlider(accent, inactive: theme.color("inactive", foreground.withAlphaComponent(0.12)))
     super.init(frame: .zero)
-    name.font = .systemFont(ofSize: 14)
+    name.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14)))
     name.textColor = foreground
     control.minimumValue = Float(row.value("min"))
     control.maximumValue = Float(row.value("max",1))
@@ -403,7 +562,14 @@ private final class PanelSlider: UIView {
     control.minimumTrackTintColor = accent
     control.addTarget(self, action: #selector(slid), for: .valueChanged)
     control.addTarget(self, action: #selector(done), for: [.touchUpInside, .touchUpOutside, .touchCancel])
-    reset.setImage(UIImage(systemName: "arrow.clockwise"), for: .normal)
+    let icon = UILabel()
+    if let glyph = theme["refresh"] as? PlayerMap, PlayerIcons.apply(glyph, to: icon) {
+      reset.titleLabel?.font = icon.font
+      reset.setTitle(icon.text, for: .normal)
+    } else {
+      reset.setImage(UIImage(systemName: "arrow.clockwise"), for: .normal)
+    }
+    reset.setTitleColor(theme.color("outline", foreground), for: .normal)
     reset.accessibilityLabel = "恢复默认值"
     reset.tintColor = foreground
     reset.isHidden = row["reset"] == nil
@@ -415,11 +581,28 @@ private final class PanelSlider: UIView {
   }
   required init?(coder: NSCoder) { nil }
 
+  private var action: UIButton?
+  func link(_ text: String, handler: @escaping () -> Void) {
+    let button = UIButton(type: .system)
+    button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+    button.titleLabel?.adjustsFontSizeToFitWidth = true
+    button.setTitle(text, for: .normal)
+    button.setTitleColor(control.tintColor, for: .normal)
+    button.addAction(UIAction { _ in handler() }, for: .touchUpInside)
+    addSubview(button)
+    action = button
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    name.frame = CGRect(x: 16, y: 0, width: max(0, bounds.width - 60), height: 34)
-    reset.frame = CGRect(x: bounds.width - 46, y: 0, width: 40, height: 34)
-    control.frame = CGRect(x: 18, y: 34, width: max(0, bounds.width - 36), height: 32)
+    let w = bounds.width
+    let link = min(ceil(action?.intrinsicContentSize.width ?? 0), w * 0.42)
+    let height: CGFloat = reset.isHidden ? 24 : 36
+    name.frame = CGRect(x: 14, y: 0, width: max(0, w - 28 - link - (reset.isHidden ? 0 : 32)), height: height)
+    name.adjustsFontSizeToFitWidth = true
+    action?.frame = CGRect(x: w - 14 - link, y: 0, width: link, height: height)
+    reset.frame = CGRect(x: w - 38, y: 6, width: 24, height: 24)
+    control.frame = CGRect(x: 20, y: height, width: max(0, w - 40), height: max(1, bounds.height - height))
   }
 
   private func label() {

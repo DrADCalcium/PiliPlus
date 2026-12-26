@@ -69,6 +69,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
                   .withValues(alpha: 0.8)
                   .toARGB32(),
               'restoreForeground': colorScheme.onSecondaryContainer.toARGB32(),
+              'cancelBackground': colorScheme.secondaryContainer.toARGB32(),
               'restoreFont': MediaQuery.textScalerOf(context).scale(14),
               'battery': Pref.showBatteryLevel,
               'top': top,
@@ -168,11 +169,15 @@ extension _IosControlBinding on _PLVideoPlayerState {
                 ],
                 'skips': [
                   for (final item in detail.listData)
-                    _inlineActions.add(
-                      detail.promptTitle(item),
-                      () => detail.activatePrompt(item),
-                      dismiss: () => detail.activatePrompt(item, dismiss: true),
-                    ),
+                    {
+                      ..._inlineActions.add(
+                        detail.promptTitle(item),
+                        () => detail.activatePrompt(item),
+                        dismiss: () =>
+                            detail.activatePrompt(item, dismiss: true),
+                      ),
+                      'identity': identityHashCode(item),
+                    },
                 ],
               });
               return const SizedBox.shrink();
@@ -228,6 +233,16 @@ extension _IosControlBinding on _PLVideoPlayerState {
       ? colorScheme.inversePrimary
       : colorScheme.primary;
 
+  PlayerFields get _barTypography {
+    final scaler = MediaQuery.textScalerOf(context);
+    final family = Theme.of(context).textTheme.bodyMedium?.fontFamily;
+    return {
+      if (family != null)
+        'textFamily': family.contains('/') ? '@custom' : family,
+      'textSize': scaler.scale(13),
+    };
+  }
+
   PlayerFields _iosNavigation() {
     final p = plPlayerController;
     final full = isFullScreen;
@@ -278,6 +293,9 @@ extension _IosControlBinding on _PLVideoPlayerState {
       }
     }
     return {
+      ..._barTypography,
+      'titleSize': MediaQuery.textScalerOf(context).scale(live ? 15 : 16),
+      'subtitleSize': MediaQuery.textScalerOf(context).scale(live ? 12 : 11),
       'title': title,
       'subtitle': subtitle,
       'live': live,
@@ -330,23 +348,23 @@ extension _IosControlBinding on _PLVideoPlayerState {
           if (!source) ...[
             if (!full) ...[
               if (detail?.isUgc == true)
-                button('listen', '听音频', Icons.headphones_outlined),
-              button('cast', '投屏', Icons.cast),
+                button('listen', '听音频', Icons.headphones_outlined, 19),
+              button('cast', '投屏', Icons.cast, 19),
             ],
             if (kDebugMode || p.enableSponsorBlock)
               button('postSegment', '提交片段', CustomIcons.shield_play_arrow),
             if (p.enableBlock &&
                 detail != null &&
                 detail.segmentProgressList.isNotEmpty)
-              button('segments', '片段信息', MdiIcons.advertisements),
+              button('segments', '片段信息', MdiIcons.advertisements, 19),
           ],
           if (!portrait || full) ...[
-            button('send', '发弹幕', Icons.comment_outlined, 18),
+            button('send', '发弹幕', Icons.comment_outlined, 19),
             _dmButton(width),
             button('dmOptions', '弹幕设置', CustomIcons.dm_settings),
           ],
           if (IOSPipHelper.isAvailable)
-            button('pip', '画中画', Icons.picture_in_picture_outlined),
+            button('pip', '画中画', Icons.picture_in_picture_outlined, 19),
           button('settings', '更多设置', Icons.more_vert_outlined, 19),
         ],
       ],
@@ -433,6 +451,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
     if (p.isLive) {
       final live = _liveBar.liveRoomCtr;
       return {
+        ..._barTypography,
         'liveBottom': true,
         'left': [
           play,
@@ -497,7 +516,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
             '播放进度',
             text: end,
             size: timeSize,
-            width: (end.length * timeSize * 0.62).ceilToDouble(),
+            padding: 0,
           );
         case .pre:
           return icon('上一集', Icons.skip_previous);
@@ -557,6 +576,8 @@ extension _IosControlBinding on _PLVideoPlayerState {
     }
 
     return {
+      ..._barTypography,
+      'transport': true,
       'left': [for (final type in order.left) ?field(type)],
       'right': [for (final type in order.right) ?field(type)],
     };

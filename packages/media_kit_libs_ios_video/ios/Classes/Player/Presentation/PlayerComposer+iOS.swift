@@ -4,8 +4,10 @@ import Flutter
 
 /// No credentials, reply identities, or authorization decisions are stored by
 /// the text view. A result belongs to exactly one presentation of this form.
-final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewControllerDelegate {
+final class PlayerComposer: PlayerModal, UITextFieldDelegate {
   private let card = UIView()
+  private let shade = UIControl()
+  private var keyboardHeight: CGFloat = 0
   private let input = UITextField()
   private let send = UIButton(type: .custom)
   private let toggle = UIButton(type: .custom)
@@ -22,7 +24,9 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
   private var editingOptions = false
   private var style: ComposerStyle?
   private var emotes: ComposerEmotes?
-  private weak var picker: UIColorPickerViewController?
+  private weak var picker: PlayerColorPicker?
+  private var outline: UIColor { options.color("outline", foreground.withAlphaComponent(0.55)) }
+  private var variant: UIColor { options.color("variant", foreground) }
   private var accent: UIColor { options.color("accent", .systemBlue) }
   private var foreground: UIColor { options.color("foreground", .label) }
 
@@ -34,9 +38,8 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
     live = options.flag("live")
     super.init(frame: .zero)
     accessibilityViewIsModal = true
-    let shade = UIControl()
     shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    shade.backgroundColor = live ? .clear : UIColor.black.withAlphaComponent(0.3)
+    shade.backgroundColor = live ? .clear : UIColor(piliARGB: 0x80000000)
     shade.addTarget(self, action: #selector(cancel), for: .touchUpInside)
     addSubview(shade)
     card.backgroundColor = options.color("background", .systemBackground)
@@ -52,7 +55,7 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
     input.tintColor = accent
     input.accessibilityLabel = "输入弹幕内容"
     input.attributedPlaceholder = NSAttributedString(string: "输入弹幕内容",
-                            attributes: [.foregroundColor: foreground.withAlphaComponent(0.55)])
+                            attributes: [.foregroundColor: outline, .font: UIFont.systemFont(ofSize: live ? 14 : 15)])
     input.returnKeyType = .send
     input.enablesReturnKeyAutomatically = true
     input.addTarget(self, action: #selector(textChanged), for: .editingChanged)
@@ -71,7 +74,7 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
       }
       if button.currentTitle == nil { button.setTitle(title, for: .normal) }
       button.accessibilityLabel = title
-      button.setTitleColor(foreground, for: .normal)
+      button.setTitleColor(variant, for: .normal)
       button.addTarget(self, action: selector, for: .touchUpInside)
       card.addSubview(button)
     }
@@ -120,6 +123,9 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
       object: nil, queue: .main) { [weak self] note in
         guard let self, let rect = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         self.obstruction = self.convert(rect, from: nil)
+        if self.obstruction.intersects(self.bounds), self.obstruction.width > self.bounds.width * 0.6 {
+          self.keyboardHeight = max(0, self.bounds.maxY - self.obstruction.minY)
+        }
         self.setNeedsLayout()
         let time = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
         UIView.animate(withDuration: time, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
@@ -128,6 +134,7 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
       }
     setNeedsLayout()
     layoutIfNeeded()
+    enter(.publish, sheet: card, scrim: shade)
     if editingOptions { emotes?.load() }
     else if options["autofocus"] as? Bool != false { input.becomeFirstResponder() }
     UIAccessibility.post(notification: .screenChanged, argument: input)
@@ -140,24 +147,26 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
     if !editingOptions && available.intersects(obstruction) && obstruction.width > available.width * 0.6 {
       available.size.height = max(52, obstruction.minY - available.minY)
     }
-    let width = min(640, available.width)
-    let height = min(available.height, 52 + (editingOptions ? 240 : 0))
+    let width = min(live ? 640 : 450, available.width)
+    let minimum = CGFloat(options.value("panelHeight", traitCollection.userInterfaceIdiom == .pad ? 300 : 170))
+    let panelHeight = editingOptions ? max(minimum, keyboardHeight) : 0
     let bottom = available.maxY >= bounds.maxY - insets.bottom ? insets.bottom : 0
-    card.frame = CGRect(x: available.midX - width / 2, y: available.maxY - height,
-                        width: width, height: height + bottom)
-    toggle.frame = CGRect(x: 4, y: 4, width: 42, height: 44)
-    toggle.setTitleColor(editingOptions ? accent : foreground, for: .normal)
-    var start = toggle.frame.maxX + 4
+    let height = min(available.height + bottom, 50 + (editingOptions ? panelHeight : bottom))
+    card.frame = CGRect(x: available.midX - width / 2, y: available.maxY + bottom - height,
+                        width: width, height: height)
+    toggle.frame = CGRect(x: 8, y: 8, width: 36, height: 36)
+    toggle.setTitleColor(editingOptions ? accent : variant, for: .normal)
+    var start = toggle.frame.maxX + 12
     for button in [medal,reply] where !button.isHidden {
       let w = min(max(0, width / 5), ceil(button.intrinsicContentSize.width) + 8)
       button.frame = CGRect(x: start, y: 4, width: w, height: 44)
       start += w + 4
     }
-    send.frame = CGRect(x: width - 48, y: 4, width: 44, height: 44)
-    clear.frame = CGRect(x: width - 88, y: 4, width: 38, height: 44)
-    let end = clear.isHidden ? send.frame.minX : clear.frame.minX
-    input.frame = CGRect(x: start, y: 4, width: max(12, end - 6 - start), height: 44)
-    let panel = CGRect(x: 0, y: 52, width: width, height: max(0,height - 52))
+    send.frame = CGRect(x: width - 44, y: 8, width: 36, height: 36)
+    clear.frame = CGRect(x: send.frame.minX - 48, y: 8, width: 36, height: 36)
+    let end = clear.isHidden ? send.frame.minX - 12 : clear.frame.minX
+    input.frame = CGRect(x: start, y: 2, width: max(12, end - start), height: 48)
+    let panel = CGRect(x: 0, y: 50, width: width, height: max(0, height - 50))
     style?.frame = panel
     style?.isHidden = !editingOptions
     emotes?.frame = panel
@@ -175,7 +184,8 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
     }
     let text = input.text ?? ""
     send.isEnabled = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && input.markedTextRange == nil
-    send.setTitleColor(send.isEnabled ? accent : foreground.withAlphaComponent(0.42), for: .normal)
+    send.setTitleColor(send.isEnabled ? accent : outline, for: .normal)
+    send.setTitleColor(outline, for: .disabled)
     clear.isHidden = text.isEmpty && reply.isHidden
     setNeedsLayout()
   }
@@ -188,26 +198,40 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
     if editingOptions { input.resignFirstResponder(); emotes?.load() }
     else { input.becomeFirstResponder() }
     setNeedsLayout()
+    if window != nil {
+      UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25, delay: 0,
+                     options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+        self.layoutIfNeeded()
+      }
+    }
   }
   func textFieldShouldReturn(_ textField: UITextField) -> Bool { publish(); return false }
 
-  private func pickColor() {
-    guard picker == nil, let style, var presenter = window?.rootViewController else { return }
-    while let next = presenter.presentedViewController { presenter = next }
-    let chooser = UIColorPickerViewController()
-    chooser.supportsAlpha = false
-    chooser.selectedColor = UIColor(piliARGB: style.color == 0 ? 0xffffffff : style.color)
-    chooser.delegate = self
-    picker = chooser
-    presenter.present(chooser, animated: true)
+  #if targetEnvironment(simulator)
+  func layoutSample() -> PlayerMap {
+    layoutIfNeeded()
+    var state: PlayerMap = ["width": Double(card.bounds.width),
+      "safe": Double(bounds.inset(by: safeAreaInsets).width),
+      "button": Double(send.bounds.width), "live": live]
+    if !live {
+      togglePanel()
+      layoutIfNeeded()
+      pickColor()
+      state["picker"] = picker?.previewSample()
+    }
+    return state
   }
+  #endif
 
-  func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
-    guard picker === viewController, finish != nil else { return }
-    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-    guard viewController.selectedColor.getRed(&r, green:&g, blue:&b, alpha:&a) else { return }
-    func byte(_ channel: CGFloat) -> UInt32 { UInt32((min(1,max(0,channel)) * 255).rounded()) }
-    style?.use(0xff000000 | (byte(r) << 16) | (byte(g) << 8) | byte(b))
+  private func pickColor() {
+    guard picker == nil, let style, !dismissing else { return }
+    let chooser = PlayerColorPicker(options: options, color: style.color) { [weak self] value in
+      guard let self, self.finish != nil, !self.dismissing else { return }
+      if let value { self.style?.use(value) }
+      self.picker = nil
+    }
+    picker = chooser
+    chooser.present(in: self)
   }
 
   @objc private func publish() {
@@ -216,13 +240,11 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
   }
 
   @objc private func showMedal() { complete("medal") }
-  @objc func cancel() { complete("cancel") }
-  override func accessibilityPerformEscape() -> Bool { cancel(); return true }
+  override func cancel() { complete("cancel") }
 
   private func complete(_ action: String, direct: Int? = nil) {
     guard let finish else { return }
-    self.finish = nil
-    picker?.dismiss(animated: false)
+    picker?.tearDown()
     endEditing(true)
     var result: PlayerMap = ["action":action,"text":input.text ?? "","reply":!reply.isHidden]
     if let style {
@@ -231,33 +253,43 @@ final class PlayerComposer: UIView, UITextFieldDelegate, UIColorPickerViewContro
       result["color"] = Int(style.color)
     }
     if let direct { result["direct"] = direct }
-    removeFromSuperview()
-    finish(result)
+    leave { [weak self] in
+      self?.finish = nil
+      self?.removeFromSuperview()
+      finish(result)
+    }
   }
 }
 
 private final class ComposerStyle: UIScrollView {
-  private let sizes = UISegmentedControl(items: ["小", "标准"])
-  private let modes = UISegmentedControl(items: ["滚动", "顶部", "底部"])
+  private let options: PlayerMap
+  private var choices = [[UIButton]]()
   private var headings = [UILabel]()
   private var chips = [UIButton]()
   private var palette: [UInt32]
   private let presetCount: Int
-  private(set) var color: UInt32
   private let accent: UIColor
   private let foreground: UIColor
+  private let divider = UIView()
+  private(set) var color: UInt32
+  private(set) var mode: Int
+  private(set) var fontSize: Int
   var pick: (() -> Void)?
-  var mode: Int { [1,5,4][max(0,modes.selectedSegmentIndex)] }
-  var fontSize: Int { sizes.selectedSegmentIndex == 0 ? 18 : 25 }
 
   init(_ options: PlayerMap, foreground: UIColor, accent: UIColor) {
+    self.options = options
     self.accent = accent
     self.foreground = foreground
     palette = (options["colors"] as? [NSNumber] ?? []).map { $0.uint32Value }
     presetCount = palette.count
     color = (options["color"] as? NSNumber)?.uint32Value ?? 0xffffffff
+    mode = [1, 5, 4].contains(options["mode"] as? Int ?? 0) ? (options["mode"] as? Int ?? 1) : 1
+    fontSize = options["size"] as? Int == 18 ? 18 : 25
     super.init(frame: .zero)
-    for text in ["弹幕字号","弹幕样式","弹幕颜色"] {
+    contentInsetAdjustmentBehavior = .never
+    divider.backgroundColor = options.color("outline", foreground).withAlphaComponent(0.1)
+    addSubview(divider)
+    for text in ["弹幕字号", "弹幕样式", "弹幕颜色"] {
       let label = UILabel()
       label.font = .systemFont(ofSize: 15)
       label.textColor = foreground
@@ -265,17 +297,42 @@ private final class ComposerStyle: UIScrollView {
       headings.append(label)
       addSubview(label)
     }
-    sizes.selectedSegmentIndex = options["size"] as? Int == 18 ? 0 : 1
-    modes.selectedSegmentIndex = [1,5,4].firstIndex(of: options["mode"] as? Int ?? 1) ?? 0
-    for control in [sizes,modes] {
-      control.selectedSegmentTintColor = accent
-      control.setTitleTextAttributes([.foregroundColor:foreground], for: .normal)
-      control.setTitleTextAttributes([.foregroundColor:UIColor.white], for: .selected)
-      addSubview(control)
+    for row in [[(18, "小"), (25, "标准")], [(1, "滚动"), (5, "顶部"), (4, "底部")]] {
+      var buttons = [UIButton]()
+      for (code, title) in row {
+        let button = UIButton(type: .custom)
+        button.tag = code
+        button.layer.cornerRadius = 8
+        button.titleLabel?.font = .systemFont(ofSize: 14)
+        button.setTitle(title, for: .normal)
+        button.addTarget(self, action: #selector(selectStyle(_:)), for: .touchUpInside)
+        addSubview(button)
+        buttons.append(button)
+      }
+      choices.append(buttons)
     }
+    updateChoices()
     use(color)
   }
   required init?(coder: NSCoder) { nil }
+
+  @objc private func selectStyle(_ button: UIButton) {
+    if button.tag == 18 || button.tag == 25 { fontSize = button.tag } else { mode = button.tag }
+    updateChoices()
+  }
+
+  private func updateChoices() {
+    for row in choices {
+      for button in row {
+        let active = button.tag == fontSize || button.tag == mode
+        button.backgroundColor = active ? options.color("container", accent) :
+          options.color("inactive", foreground.withAlphaComponent(0.05))
+        button.setTitleColor(active ? options.color("onContainer") : options.color("outline", foreground),
+                             for: .normal)
+        button.accessibilityTraits = active ? [.button, .selected] : .button
+      }
+    }
+  }
 
   func use(_ value: UInt32) {
     color = value
@@ -287,19 +344,36 @@ private final class ComposerStyle: UIScrollView {
       let chip = UIButton(type: .custom)
       chip.tag = index
       chip.layer.cornerRadius = 8
-      chip.layer.borderWidth = 1
-      chip.layer.borderColor = foreground.withAlphaComponent(0.25).cgColor
+      chip.isAccessibilityElement = true
       if index == palette.count {
-        chip.setImage(UIImage(systemName: "eyedropper"), for: .normal)
+        let label = UILabel()
+        if let glyph = options["edit"] as? PlayerMap, PlayerIcons.apply(glyph, to: label) {
+          chip.titleLabel?.font = label.font
+          chip.setTitle(label.text, for: .normal)
+        } else { chip.setTitle("编辑", for: .normal) }
+        chip.setTitleColor(options.color("onContainer", foreground), for: .normal)
+        chip.backgroundColor = options.color("container", accent)
         chip.accessibilityLabel = "自定义颜色"
       } else {
         let argb = palette[index]
+        let fill = UIView()
+        fill.isUserInteractionEnabled = false
+        fill.layer.cornerRadius = 6
+        fill.clipsToBounds = true
+        chip.addSubview(fill)
         if argb == 0 {
-          chip.setTitle("彩", for: .normal)
-          chip.backgroundColor = accent
+          let gradient = CAGradientLayer()
+          gradient.colors = [UIColor(piliARGB: 0xffdd94da).cgColor, UIColor(piliARGB: 0xff72b2ea).cgColor]
+          gradient.startPoint = CGPoint(x: 0, y: 0.5)
+          gradient.endPoint = CGPoint(x: 1, y: 0.5)
+          fill.layer.addSublayer(gradient)
+          let inner = UIView()
+          inner.layer.cornerRadius = 4
+          inner.backgroundColor = .white
+          fill.addSubview(inner)
           chip.accessibilityLabel = "渐变色"
         } else {
-          chip.backgroundColor = UIColor(piliARGB: argb)
+          fill.backgroundColor = UIColor(piliARGB: argb)
           chip.accessibilityLabel = String(format: "#%06X", argb & 0xffffff)
         }
         if argb == color {
@@ -314,23 +388,48 @@ private final class ComposerStyle: UIScrollView {
     }
     setNeedsLayout()
   }
+
   @objc private func selectChip(_ sender: UIButton) {
     if palette.indices.contains(sender.tag) { use(palette[sender.tag]) } else { pick?() }
   }
+
   override func layoutSubviews() {
     super.layoutSubviews()
+    divider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
+    let labelWidth = min(ceil(headings[0].intrinsicContentSize.width), max(0, bounds.width / 3))
+    let x = 16 + labelWidth + 16
+    let width = max(1, bounds.width - x - 16)
     for (index, label) in headings.enumerated() {
-      label.frame = CGRect(x: 16, y: CGFloat(index * 46 + 8), width: 72, height: 34)
+      let y = 13 + CGFloat(index) * 42
+      label.frame = CGRect(x: 16, y: y, width: labelWidth, height: index == 2 ? 21 : 30)
+      if index < choices.count {
+        let buttons = choices[index]
+        let w = max(1, (width + 5) / CGFloat(buttons.count) - 5)
+        for (column, button) in buttons.enumerated() {
+          button.frame = CGRect(x: x + CGFloat(column) * (w + 5), y: y, width: w, height: 30)
+        }
+      }
     }
-    let width = max(0, bounds.width - 106)
-    sizes.frame = CGRect(x: 90, y: 8, width: min(154, width), height: 34)
-    modes.frame = CGRect(x: 90, y: 54, width: min(252,width), height: 34)
-    let count = max(1, Int(width / 38))
+    let columns = max(1, Int(ceil(width / 46)))
+    let stride = (width + 4) / CGFloat(columns)
+    let side = max(1, stride - 4)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     for (i, chip) in chips.enumerated() {
-      chip.frame = CGRect(x: 90 + CGFloat(i % count) * 38, y: 100 + CGFloat(i / count) * 38,
-                          width: 32, height: 32)
+      let rect = CGRect(x: x + CGFloat(i % columns) * stride, y: 97 + CGFloat(i / columns) * stride,
+                        width: side, height: side)
+      chip.frame = i == palette.count ? rect.insetBy(dx: 2, dy: 2) : rect
+      guard i < palette.count, let fill = chip.subviews.first else { continue }
+      let inset: CGFloat = palette[i] == color ? 4 : 2
+      fill.frame = chip.bounds.insetBy(dx: inset, dy: inset)
+      if palette[i] == 0 {
+        fill.layer.sublayers?.first?.frame = fill.bounds
+        fill.subviews.first?.frame = fill.bounds.insetBy(dx: 5, dy: 5)
+      }
     }
-    contentSize = CGSize(width: bounds.width, height: 115 + CGFloat((chips.count + count - 1) / count) * 38)
+    CATransaction.commit()
+    let rows = (chips.count + columns - 1) / columns
+    contentSize = CGSize(width: bounds.width, height: 105 + CGFloat(rows) * stride + safeAreaInsets.bottom)
   }
 }
 #endif

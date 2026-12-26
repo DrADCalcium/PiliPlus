@@ -4,7 +4,7 @@ import UIKit
 /// Mirrors the independent AnimatedOpacity children in PLVideoPlayer. The
 /// labels stay mounted until the fade completes, including a reversed drag.
 final class PlayerFeedback: UIView {
-  enum Kind { case speed, seek, volume, brightness }
+  enum Kind { case speed, seek, volume, brightness, cancel }
   private let kind: Kind
   private let icon = UILabel()
   private let text = UILabel()
@@ -12,6 +12,7 @@ final class PlayerFeedback: UIView {
   private let total = UILabel()
   private var visible = false
   private var generation = 0
+  private var timeout: DispatchWorkItem?
   private var isLevel: Bool { kind == .volume || kind == .brightness }
   private var size = CGSize.zero
 
@@ -33,6 +34,16 @@ final class PlayerFeedback: UIView {
   }
   required init?(coder: NSCoder) { nil }
 
+  func cancelSeek(_ fields: PlayerMap) {
+    timeout?.cancel()
+    backgroundColor = fields.color("cancelBackground", UIColor(piliARGB: 0x88000000))
+    text.textColor = fields.color("restoreForeground")
+    display("松开手指，取消进退", font: CGFloat(fields.value("restoreFont", 14)))
+    let hide = DispatchWorkItem { [weak self] in self?.setVisible(false) }
+    timeout = hide
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: hide)
+  }
+
   func display(_ value: String, font: CGFloat, glyph: PlayerMap? = nil, duration: String? = nil) {
     if !value.isEmpty {
       let hasIcon = glyph.map { PlayerIcons.apply($0, to: icon) } ?? false
@@ -43,11 +54,11 @@ final class PlayerFeedback: UIView {
       total.text = duration
       text.text = value
       text.isHidden = false
-      let horizontal: CGFloat = isLevel ? 8 : kind == .seek ? 10 : 6
-      let vertical: CGFloat = isLevel ? 5 : kind == .seek ? 8 : 6
+      let horizontal: CGFloat = isLevel || kind == .cancel ? 8 : kind == .seek ? 10 : 6
+      let vertical: CGFloat = kind == .cancel ? 4 : isLevel ? 5 : kind == .seek ? 8 : 6
       let line = max(iconSize, (font * 1.43).rounded())
       let height = line + vertical * 2
-      layer.cornerRadius = min(height / 2, kind == .speed ? 16 : 64)
+      layer.cornerRadius = kind == .cancel ? 6 : min(height / 2, kind == .speed ? 16 : 64)
       var x = horizontal
       if hasIcon {
         icon.frame = CGRect(x: x, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
@@ -67,7 +78,7 @@ final class PlayerFeedback: UIView {
 
   func place(in rect: CGRect, full: Bool) {
     guard !isHidden else { return }
-    let y = isLevel ? rect.midY - size.height / 2 : size.height * (full ? 1.2 : 0.8)
+    let y = isLevel || kind == .cancel ? rect.midY - size.height / 2 : size.height * (full ? 1.2 : 0.8)
     frame = CGRect(x: rect.midX - size.width / 2, y: y, width: size.width, height: size.height)
   }
 
@@ -93,7 +104,7 @@ final class PlayerFeedback: UIView {
     animation.fromValue = from
     animation.toValue = Float(alpha)
     animation.timingFunction = .init(controlPoints: 0.42, 0, 0.58, 1)
-    animation.duration = PlayerMotion.hint
+    animation.duration = kind == .cancel ? 0.2 : PlayerMotion.hint
     layer.add(animation, forKey: "fade")
     CATransaction.commit()
   }

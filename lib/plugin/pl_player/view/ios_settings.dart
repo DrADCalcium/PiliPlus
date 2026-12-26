@@ -112,7 +112,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
           ),
         IosMenuItem(
           '定时关闭',
-          icon: Icons.schedule,
+          icon: Icons.hourglass_top_outlined,
           tap: _iosSchedule,
           liveNote: remaining,
         ),
@@ -229,7 +229,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
           }
           PageUtils.reportVideo(detail.aid);
         }),
-      ]);
+      ], layout: .settings);
     } finally {
       timer?.cancel();
       remaining.dispose();
@@ -388,7 +388,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
             }
           },
         ),
-    ]);
+    ], layout: .choices);
   }
 
   void _iosCodecs() {
@@ -405,7 +405,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
       SmartDialog.showToast('当前视频没有可选解码格式');
       return;
     }
-    _sheet('解码格式', [
+    _sheet('选择解码格式', [
       for (final codec in formats)
         IosMenuItem(
           VideoDecodeFormatType.fromString(codec).description,
@@ -422,7 +422,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
             SmartDialog.showToast('解码已变为：${format.name}');
           },
         ),
-    ]);
+    ], layout: .choices);
   }
 
   void _iosRoutes() {

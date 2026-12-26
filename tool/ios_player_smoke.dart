@@ -538,6 +538,47 @@ Future<void> testPlayerMotion(
     throw StateError('Dismissal should resolve exactly once');
   }
   record('Swift bar reversal, split tracks, retained buttons, HUD fade and panel replacement OK');
+
+  Future<Map> panelSample(String layout, List<Map> rows) async {
+    final result = channel.invokeMapMethod('panel', {
+      'title': '选项', 'layout': layout, 'rows': rows,
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final sample = await channel.invokeMapMethod('panelLayout');
+    await channel.invokeMethod('closePanel');
+    if ((await result)?['index'] != -1 || sample == null) {
+      throw StateError('Sheet not attached or cancelled $layout');
+    }
+    return sample;
+  }
+  final settings = await panelSample('settings', [
+    {'label': '播放器设置', 'note': '详细说明'},
+    {'label': '字幕设置', 'detail': true},
+  ]);
+  final choices = await panelSample('choices', [
+    {'label': '说明', 'placement': 'titleInfo'},
+    {'label': '1080P', 'selected': true},
+    {'label': '720P', 'trailing': 'flv'},
+  ]);
+  final sliders = await panelSample('sliders', [
+    {'label': '管理', 'placement': 'sliderAction'},
+    {'label': '透明度', 'slider': true, 'value': 0.5, 'reset': 0.8},
+    for (final label in ['顶部', '底部'])
+      {'label': label, 'toggle': true, 'chipGroup': '按类型屏蔽'},
+    {'label': '描边', 'toggle': true, 'chipGroup': '其他'},
+  ]);
+  bool matches(Map sample, int height, List<int> rows) {
+    final sizes = sample['rows'] as List;
+    return sample['header'] == height && sample['close'] == false &&
+        sizes.length == rows.length &&
+        rows.indexed.every((entry) => sizes[entry.$1] == entry.$2);
+  }
+  if (settings['title'] != false || !matches(settings, 14, [64, 48]) ||
+      choices['info'] != true || !matches(choices, 45, [0, 48, 48]) ||
+      sliders['groups'] != 2 || !matches(sliders, 55, [0, 80, 72, 0, 72])) {
+    throw StateError('Unexpected sheet geometry $settings $choices $sliders');
+  }
+  record('Swift settings, quality and grouped danmaku panel geometry OK');
 }
 
 Future<void> testHUD(void Function(String) record) async {
@@ -779,6 +820,18 @@ Future<void> testHUD(void Function(String) record) async {
       if (live) 'reply': '@nickname ',
     });
     await Future<void>.delayed(const Duration(milliseconds: 120));
+    final layout = (await overlay.invokeMapMethod('composerLayout'))!;
+    final width = (layout['safe'] as num).clamp(0, live ? 640 : 450);
+    if (layout['width'] != width || layout['live'] != live || layout['button'] != 36) {
+      throw StateError('Unexpected composer geometry $layout');
+    }
+    if (!live) {
+      final preview = layout['picker'];
+      if (preview?['hex'] != '3A252C' || preview?['partial'] != true ||
+          (preview?['components'] as List).join(',') != '58,245,44') {
+        throw StateError('RGB picker and hex preview disagree $layout');
+      }
+    }
     await overlay.invokeMethod('closePanel');
     final result = await composer;
     if (result == null ||
@@ -791,6 +844,7 @@ Future<void> testHUD(void Function(String) record) async {
     }
   }
   record('Swift VOD and live composer drafts OK');
+  record('Swift composer geometry, RGB preview and cancellation OK');
   final coins = overlay.invokeMapMethod('coins', {
     'two': true,
     'oneEnabled': true,
@@ -807,6 +861,13 @@ Future<void> testHUD(void Function(String) record) async {
   });
   await Future<void>.delayed(const Duration(milliseconds: 250));
   final artwork = (await overlay.invokeMapMethod('diagnostics'))?['coinAssets'];
+  final carousel = (await overlay.invokeMapMethod('coinPages'))!;
+  if (carousel['count'] != 2 || carousel['enabled'] != false ||
+      carousel['before'][0] != 100 || carousel['before'][1] != 70 ||
+      carousel['after'][0] != 70 || carousel['after'][1] != 100) {
+    throw StateError('Coin sizing and disabled selection failed $carousel');
+  }
+  record('Swift coin carousel and disabled selection OK');
   await overlay.invokeMethod('closePanel');
   if ((await coins) != null || artwork != 5) {
     throw StateError('Coin panel cancellation or artwork lookup failed ($artwork)');

@@ -438,6 +438,99 @@ void main() {
     },
   );
 
+  test('grouped danmaku options keep the original indices and theme', () async {
+    final toggles = <String>[];
+    final request = menu.show(
+      '弹幕设置',
+      [
+        IosMenuItem(
+          '管理',
+          placement: .sliderAction,
+          tap: () => toggles.add('管理'),
+        ),
+        IosMenuItem.toggle(
+          '顶部',
+          false,
+          (_) => toggles.add('顶部'),
+          chipGroup: '按类型屏蔽',
+        ),
+        IosMenuItem.toggle(
+          '底部',
+          false,
+          (v) => toggles.add('底部 $v'),
+          chipGroup: '按类型屏蔽',
+        ),
+        IosMenuItem.toggle(
+          '彩色',
+          false,
+          (_) => toggles.add('彩色'),
+          chipGroup: '其他',
+          enabled: false,
+        ),
+      ],
+      layout: .sliders,
+      theme: {'font14': 17.5},
+      accent: Colors.pink,
+      foreground: Colors.white,
+      background: Colors.black,
+    );
+    final args = calls.single.arguments as Map;
+    final rows = args['rows'] as List;
+    expect(args['layout'], 'sliders');
+    expect(args['theme'], {'font14': 17.5});
+    expect(rows.first['placement'], 'sliderAction');
+    expect(rows[1]['chipGroup'], '按类型屏蔽');
+    expect(rows[2]['chipGroup'], '按类型屏蔽');
+    expect(rows[3]['chipGroup'], '其他');
+    for (final i in [2, 3, -1, 4]) {
+      menu.change({
+        'request': args['request'],
+        'index': i,
+        'value': true,
+        'ended': true,
+      });
+    }
+    replies.single.complete({'index': 0});
+    expect(await request, isTrue);
+    menu.change({'request': args['request'], 'index': 1, 'value': true});
+    expect(toggles, ['底部 true', '管理']);
+  });
+
+  test(
+    'detailed quality sends format and only permits an explicit retry',
+    () async {
+      var retries = 0;
+      final request = menu.show(
+        '选择画质',
+        [
+          IosMenuItem('说明', placement: .titleInfo),
+          IosMenuItem(
+            '1080P',
+            trailing: 'dash',
+            selected: true,
+            allowReselect: true,
+            tap: () => retries++,
+          ),
+          IosMenuItem('720P', trailing: 'flv'),
+        ],
+        layout: .choices,
+        accent: Colors.pink,
+        foreground: Colors.white,
+        background: Colors.black,
+      );
+      final args = calls.single.arguments as Map;
+      final rows = args['rows'] as List;
+      expect(args['layout'], 'choices');
+      expect(rows.first['placement'], 'titleInfo');
+      expect(rows[1]['allowReselect'], isTrue);
+      expect(rows[2]['trailing'], 'flv');
+      expect(rows[2]['allowReselect'], isNull);
+      replies.single.complete({'index': 1});
+      expect(await request, isTrue);
+      expect(retries, 1);
+    },
+  );
+
   test('a stale sheet or a disabled row cannot dispatch an action', () async {
     var tapped = 0;
     final first = open([IosMenuItem('选集', tap: () => tapped++)]);

@@ -39,6 +39,7 @@ final class PlayerControls: UIView {
   }()
   private let speedHint = PlayerFeedback(.speed)
   private let seekHint = PlayerFeedback(.seek)
+  private let cancelHint = PlayerFeedback(.cancel)
   private let volumeHint = PlayerFeedback(.volume)
   private let brightnessHint = PlayerFeedback(.brightness)
   private let skipIndicator = PlayerSkipIndicator()
@@ -106,10 +107,10 @@ final class PlayerControls: UIView {
 
   func closePanels() {
     panel?.tearDown()
-    form?.cancel()
-    composer?.cancel()
-    coins?.cancel()
-    capture?.cancel()
+    form?.tearDown()
+    composer?.tearDown()
+    coins?.tearDown()
+    capture?.tearDown()
   }
 
   func showForm(_ options: PlayerMap, result: @escaping FlutterResult) {
@@ -131,19 +132,18 @@ final class PlayerControls: UIView {
   private func refreshClock() {
     clock?.invalidate()
     clock = nil
-    guard window != nil, presented, let button = navigation.buttons["clock"] else { return }
-    var prefix = ""
+    guard window != nil, presented, navigation.buttons["clock"] != nil else { return }
+    var battery: String?
     if config.flag("battery") {
       let device = UIDevice.current
       let wasMonitoring = device.isBatteryMonitoringEnabled
       if !wasMonitoring { device.isBatteryMonitoringEnabled = true }
       let level = device.batteryLevel
       if !wasMonitoring { device.isBatteryMonitoringEnabled = false }
-      if level >= 0 { prefix = "\(Int((level * 100).rounded()))%   " }
+      if level >= 0 { battery = "\(Int((level * 100).rounded()))%" }
     }
     let now = Date()
-    button.caption.text = prefix + clockFormat.string(from: now)
-    button.accessibilityLabel = button.caption.text
+    navigation.updateClock(clockFormat.string(from: now), battery: battery)
     let delay = 60.05 - now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
     clock = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
       self?.refreshClock()
@@ -193,7 +193,7 @@ final class PlayerControls: UIView {
     preview.layer.cornerRadius = 10
     preview.isHidden = true
     addSubview(preview)
-    for hint in [speedHint, seekHint, volumeHint, brightnessHint] { addSubview(hint) }
+    for hint in [speedHint, seekHint, volumeHint, brightnessHint, cancelHint] { addSubview(hint) }
     addSubview(skipIndicator)
     spinner.color = .white
     spinner.hidesWhenStopped = true
@@ -262,7 +262,7 @@ final class PlayerControls: UIView {
     prompts.setControls(visible: presented, locked: config.flag("lock"), full: config.flag("full"), insets: inset)
     let pad: CGFloat = live ? 14 : 10
     let headerPadding: CGFloat = live ? 14 : 0
-    let headerHeight: CGFloat = live && !config.flag("full") ? 30 : 34
+    let headerHeight: CGFloat = max(live ? 30 : 34, navigation.textHeight)
     let headerY: CGFloat = live ? 13 : 12
     // ViewSafeArea in AppBarAni only applies horizontal view padding.
     let topHeight: CGFloat = headerY * 2 + headerHeight + (extraRow ? 34 : 0)
@@ -301,7 +301,7 @@ final class PlayerControls: UIView {
     spinner.center = CGPoint(x: bounds.midX, y: h / 2)
     loading.center = spinner.center
     retry.frame = CGRect(x: bounds.midX - 60, y: h / 2 - 20, width: 120, height: 40)
-    for hint in [speedHint, seekHint, volumeHint, brightnessHint] {
+    for hint in [speedHint, seekHint, volumeHint, brightnessHint, cancelHint] {
       hint.place(in: bounds, full: config.flag("full"))
     }
     skipIndicator.place(in: bounds)
@@ -456,6 +456,9 @@ final class PlayerControls: UIView {
     case "dmClose": if !dismissMessage() { canvas.resume() }
     #if targetEnvironment(simulator)
     case "playFrames": return FlutterStandardTypedData(bytes: PlayerPlayGlyph.referenceFrames())
+    case "panelLayout": return panel?.layoutSample
+    case "composerLayout": return composer?.layoutSample()
+    case "coinPages": return coins?.pageSample()
     case "motionState":
       layoutIfNeeded()
       bottom.layoutIfNeeded()
@@ -551,9 +554,12 @@ final class PlayerControls: UIView {
     progress.show(ending || corner ? nil : value)
     thinProgress.show(ending || corner ? nil : value)
     if ending || corner { preview.isHidden = true }
-    let text = ending ? "" : corner ? "松开手指，取消进退" : PlayerTime.format(value)
-    seekHint.display(text, font: CGFloat(lastStatus.value("font", 12)),
-                     duration: ending || corner ? nil : PlayerTime.format(progress.total))
+    if corner {
+      cancelHint.cancelSeek(config)
+    } else {
+      seekHint.display(ending ? "" : PlayerTime.format(value), font: CGFloat(lastStatus.value("font", 12)),
+                       duration: ending ? nil : PlayerTime.format(progress.total))
+    }
     updateTime()
     updateProgressVisibility()
     let second = Int(value / 1000)

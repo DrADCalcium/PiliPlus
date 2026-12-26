@@ -74,7 +74,9 @@ class IosInlineActions {
 
 /// Row actions are deliberately kept on the business side. The native view
 /// only receives an index, never a login, a media URL or a token.
-enum IosMenuPlacement { header, footer }
+enum IosMenuPlacement { header, footer, sliderAction, titleInfo }
+
+enum IosMenuLayout { standard, settings, sliders, choices }
 
 List<IosMenuItem> iosLiveMenu({
   required double gain,
@@ -95,6 +97,8 @@ final class IosMenuItem {
   IosMenuItem(
     String label, {
     String? note,
+    String? trailing,
+    bool allowReselect = false,
     IconData? icon,
     bool detail = false,
     bool selected = false,
@@ -115,6 +119,8 @@ final class IosMenuItem {
          if (placement != null) 'placement': placement.name,
          'label': label,
          'note': ?liveNote?.value ?? note,
+         'trailing': ?trailing,
+         if (allowReselect) 'allowReselect': true,
          'enabled': enabled,
          'selected': selected,
          'detail': detail,
@@ -129,11 +135,13 @@ final class IosMenuItem {
     ValueChanged<bool> changed, {
     bool enabled = true,
     bool checkbox = false,
+    String? chipGroup,
     String? note,
     IconData? icon,
   }) : data = {
          'label': label,
          'toggle': true,
+         'chipGroup': ?chipGroup,
          if (checkbox) ...{
            'check': iosGlyph(Icons.check_box_outlined, size: 22),
            'empty': iosGlyph(
@@ -236,6 +244,8 @@ final class IosMenu {
     required Color accent,
     required Color background,
     required Color foreground,
+    IosMenuLayout layout = IosMenuLayout.standard,
+    PlayerFields? theme,
     String? key,
   }) async {
     if (!view.ready || _closed || items.isEmpty) return false;
@@ -262,6 +272,8 @@ final class IosMenu {
       'request': serial,
       'title': title,
       'popup': anchor != null,
+      'layout': layout.name,
+      'theme': ?theme,
       'anchor': ?anchor,
       'accent': accent.toARGB32(),
       'background': background.toARGB32(),

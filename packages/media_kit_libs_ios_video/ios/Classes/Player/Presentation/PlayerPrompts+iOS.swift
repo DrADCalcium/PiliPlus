@@ -1,10 +1,51 @@
 #if os(iOS)
 import UIKit
 
+private final class PlayerPromptButton: UIButton {
+  var key = ""
+  private let ink = PlayerInk()
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    guard super.beginTracking(touch, with: event) else { return false }
+    ink.begin(in: self, at: touch.location(in: self))
+    return true
+  }
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    ink.end()
+    super.endTracking(touch, with: event)
+  }
+  override func cancelTracking(with event: UIEvent?) {
+    ink.end()
+    super.cancelTracking(with: event)
+  }
+
+  func slide(enter: Bool) {
+    let x = -bounds.width
+    let offset = layer.presentation()?.transform.m41 ?? 0
+    if !enter { isUserInteractionEnabled = false }
+    guard window != nil, !UIAccessibility.isReduceMotionEnabled, x < 0 else {
+      if !enter { removeFromSuperview() }
+      return
+    }
+    CATransaction.begin()
+    if !enter {
+      CATransaction.setCompletionBlock { [weak self] in self?.removeFromSuperview() }
+    }
+    let animation = CABasicAnimation(keyPath: "transform.translation.x")
+    animation.fromValue = enter ? x : offset
+    animation.toValue = enter ? 0 : x
+    animation.duration = 0.3 * (enter ? 1 : max(0, 1 - Double(offset / x)))
+    animation.timingFunction = .init(name: .linear)
+    animation.isRemovedOnCompletion = enter
+    animation.fillMode = .both
+    layer.add(animation, forKey: "prompt")
+    CATransaction.commit()
+  }
+}
+
 /// The overlay is transparent to touches outside the actual prompts.
 final class PlayerPrompts: UIView {
   private var choices = [UIButton]()
-  private var skips = [UIButton]()
+  private var skips = [PlayerPromptButton]()
   private var revision = 0
   private var full = false
   private var visible = false
@@ -25,24 +66,41 @@ final class PlayerPrompts: UIView {
 
   func show(_ data: PlayerMap) {
     revision = data["revision"] as? Int ?? 0
-    subviews.forEach { $0.removeFromSuperview() }
-    func make(_ item: PlayerMap) -> UIButton {
-      let button = UIButton(type: .custom)
+    choices.forEach { $0.removeFromSuperview() }
+    var previous = skips
+    var appearing = [PlayerPromptButton]()
+    func make(_ item: PlayerMap) -> PlayerPromptButton {
       let dismissible = item.flag("dismiss")
+      let key = (item["identity"] as? NSNumber)?.stringValue ?? item.string("label")
+      let button: PlayerPromptButton
+      let reused: Bool
+      if dismissible, let old = previous.firstIndex(where: { $0.key == key }) {
+        button = previous.remove(at: old)
+        button.cancelTracking(with: nil)
+        reused = true
+      } else {
+        button = PlayerPromptButton(type: .custom)
+        button.key = key
+        if dismissible { appearing.append(button) }
+        reused = false
+      }
+      button.isEnabled = true
       button.backgroundColor = data.color("background", .secondarySystemBackground)
       button.layer.cornerRadius = 6
       button.tag = item["index"] as? Int ?? -1
       button.setTitle(item.string("label"), for: .normal)
       button.setTitleColor(data.color("foreground", .label), for: .normal)
       button.titleLabel?.numberOfLines = 0
-      button.titleLabel?.textAlignment = .center
-      button.titleLabel?.font = .systemFont(ofSize: CGFloat(data.value("font",14)))
+      button.titleLabel?.textAlignment = dismissible ? .left : .center
+      button.titleLabel?.font = .systemFont(ofSize: CGFloat(data.value("font",14)),
+                                            weight: dismissible ? .regular : .medium)
       button.contentEdgeInsets = dismissible ? UIEdgeInsets(top: 4,left: 8,bottom: 4,right: 8)
                                             : UIEdgeInsets(top: 10,left: 15,bottom: 10,right: 15)
+      if reused { return button }
       button.addTarget(self, action: #selector(tap(_:)), for: .touchUpInside)
       if dismissible {
-        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(dismiss(_:)))
-        swipe.direction = .left
+        let swipe = UIPanGestureRecognizer(target: self, action: #selector(dismiss(_:)))
+        swipe.maximumNumberOfTouches = 1
         button.addGestureRecognizer(swipe)
       }
       addSubview(button)
@@ -50,7 +108,10 @@ final class PlayerPrompts: UIView {
     }
     skips = (data["skips"] as? [PlayerMap] ?? []).map(make)
     choices = (data["choices"] as? [PlayerMap] ?? []).map(make)
+    for button in previous { button.slide(enter: false) }
     setNeedsLayout()
+    layoutIfNeeded()
+    for button in appearing { button.slide(enter: true) }
   }
 
   func setControls(visible: Bool, locked: Bool, full: Bool, insets: UIEdgeInsets) {
@@ -70,14 +131,18 @@ final class PlayerPrompts: UIView {
   }
 
   @objc private func tap(_ button: UIButton) { act(button,dismiss: false) }
-  @objc private func dismiss(_ sender: UISwipeGestureRecognizer) {
+  @objc private func dismiss(_ sender: UIPanGestureRecognizer) {
+    let direction = sender.translation(in: self)
+    guard direction.x < 0, abs(direction.x) > abs(direction.y) else { return }
     if let button = sender.view as? UIButton { act(button,dismiss: true) }
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     guard count > 0 else { return }
-    let safe = bounds.inset(by: insets)
+    // The page places both stacks in the player's coordinates. Only the
+    // toolbar itself has the extra horizontal safe area inset.
+    let safe = bounds
     let width = max(1, safe.width - 32)
     let left = safe.minX + 16
     var y = safe.maxY - (full ? max(75,safe.height * 0.25) : 75)
