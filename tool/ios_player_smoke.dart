@@ -60,6 +60,7 @@ Future<void> main() async {
     }
 
     await exercise(testPoster(record), 15);
+    await exercise(testDanmakuLayout(record), 30);
     await exercise(testHUD(record), 30);
     await exercise(testNative(clip.path, record), 80);
     await exercise(testListening(clip.path, record), 30);
@@ -172,6 +173,202 @@ Future<void> testPoster(void Function(String) record) async {
   await view.invokeMethod('closePanel');
   if ((await menu)?['index'] != -1) throw StateError('Unintended poster action');
   record('Standalone poster, original artwork and menu cancellation OK');
+}
+
+/// Hold media time still so layout changes cannot be mistaken for normal motion.
+Future<void> testDanmakuLayout(void Function(String) record) async {
+  final ready = Completer<int>();
+  final width = ValueNotifier<double>(224);
+  runApp(
+    Directionality(
+      key: const ValueKey('danmaku-layout'),
+      textDirection: TextDirection.ltr,
+      child: Center(
+        child: ValueListenableBuilder<double>(
+          valueListenable: width,
+          builder: (_, value, child) =>
+              SizedBox(width: value, height: value * 0.6, child: child),
+          child: UiKitView(
+            viewType: 'piliplus/player-hud',
+            creationParams: const {'engine': -9001},
+            creationParamsCodec: const StandardMessageCodec(),
+            onPlatformViewCreated: ready.complete,
+          ),
+        ),
+      ),
+    ),
+  );
+  final view = MethodChannel('piliplus/player-hud/${await ready.future}');
+  Future<void> sync(double time) =>
+      view.invokeMethod('sync', {'media': time, 'rate': 0.0});
+  Future<void> style(double font, {bool fixed = false}) => view.invokeMethod(
+    'style',
+    {'font': font, 'fixed': fixed, 'duration': 8.0},
+  );
+
+  // Inspect real presentation layers after the compositor mounts new bounds.
+  Future<Map<int, Map>> inspect(int first, {bool fixed = false}) async {
+    Map? state;
+    for (var i = 0; i < 100; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      state = await view.invokeMapMethod('danmakuFrames');
+      if (state == null || state['width'] != width.value) continue;
+      final frames = <int, Map>{
+        for (final item in (state['frames'] as List).cast<Map>())
+          item['id'] as int: item,
+      };
+      if (frames.length != 3 || !frames.containsKey(first)) continue;
+      final top = frames[first]!;
+      final bottom = frames[first + 1]!;
+      final scroll = frames[first + 2]!;
+      final w = width.value;
+      if ((state['animations'] as List).isNotEmpty ||
+          frames.values.any(
+            (f) =>
+                f['natural'] != true ||
+                f['identity'] != true ||
+                (f['width'] - f['glyphWidth']).abs() > 0.5,
+          ) ||
+          [top, bottom].any(
+            (f) =>
+                (f['animations'] as List).isNotEmpty ||
+                (f['x'] + f['width'] / 2 - w / 2).abs() > 0.5,
+          ) ||
+          (scroll['animations'] as List).join() != 'position.x') {
+        throw StateError('Unexpected danmaku layout $state');
+      }
+      // Messages are already one second into their eight-second flight.
+      final expected = w - (w + (fixed ? 0 : scroll['width'])) / 8;
+      if ((scroll['x'] - expected).abs() <= 1) return frames;
+    }
+    throw StateError('Unsettled danmaku at width ${width.value}: $state');
+  }
+
+  try {
+    await view.invokeMethod('running', {'running': true});
+    await style(15);
+    const short = '短句示例！';
+    const long = '这是一条用来对照宽度的长弹幕';
+    final sizes = <String, (num, num)>{};
+    const times = [36, 42, 4, 38, 2, 80, 15, 60];
+    for (var i = 0; i < times.length; i++) {
+      final epoch = i + 1;
+      final start = times[i];
+      final id = epoch * 10;
+      final a = i.isEven ? short : long;
+      final b = i.isEven ? long : short;
+      await view.invokeMethod('clear', {'epoch': epoch});
+      await sync(start + 1.0);
+      if (await view.invokeMethod('messages', {
+            'epoch': epoch - 1,
+            'batch': [
+              {'id': 999, 'text': '旧弹幕', 'at': start * 1000, 'type': 'top'},
+            ],
+          }) !=
+          false) {
+        throw StateError('Accepted stale danmaku');
+      }
+      await view.invokeMethod('messages', {
+        'epoch': epoch,
+        'batch': [
+          {'id': id, 'text': a, 'at': start * 1000, 'type': 'top'},
+          {'id': id + 1, 'text': b, 'at': start * 1000, 'type': 'bottom'},
+          {'id': id + 2, 'text': a, 'at': start * 1000, 'type': 'scroll'},
+        ],
+      });
+      for (final w in [224.0, 320.0, 224.0]) {
+        width.value = w;
+        final frames = await inspect(id);
+        for (final (key, text) in [(id, a), (id + 1, b), (id + 2, a)]) {
+          final item = frames[key]!;
+          final size = (item['width'] as num, item['height'] as num);
+          if (sizes.putIfAbsent(text, () => size) != size) {
+            throw StateError('Glyph dimensions changed after resize or seek');
+          }
+        }
+      }
+      if (sizes[short]!.$1 >= sizes[long]!.$1) {
+        throw StateError('Swapped glyphs');
+      }
+      if (i == 0) {
+        await style(18, fixed: true);
+        final styled = await inspect(id, fixed: true);
+        if (styled[id]!['height'] <= sizes[short]!.$2) {
+          throw StateError('Fullscreen font size did not update');
+        }
+        await style(15);
+        await inspect(id);
+      }
+      final hit = await view.invokeMapMethod('hit', {'x': 112.0, 'y': 16.0});
+      if (hit?['id'] != id) throw StateError('Lost fixed danmaku hit target');
+      // The next seek also clears a held comment.
+    }
+    record(
+      'Swift danmaku geometry OK: 8 epochs, 16 resizes, fixed/scrolling and held comments',
+    );
+
+    // Expire one rotated message, then reuse its layer without changing epoch.
+    await view.invokeMethod('clear', {'epoch': 9});
+    await sync(70.5);
+    await view.invokeMethod('messages', {
+      'epoch': 9,
+      'batch': [
+        {
+          'id': 91,
+          'type': 'special',
+          'text': long,
+          'at': 70000,
+          'motion': {
+            'duration': 1000,
+            'move': 900,
+            'angle': 0.25,
+            'x': 0.2,
+            'endX': 0.6,
+            'alpha': 0.7,
+            'endAlpha': 0.9,
+          },
+        },
+      ],
+    });
+    Future<Map> single(int id) async {
+      for (var i = 0; i < 100; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        final state = await view.invokeMapMethod('danmakuFrames');
+        final items = state!['frames'] as List;
+        if (items.length == 1 && items.single['id'] == id) {
+          return items.single as Map;
+        }
+      }
+      throw StateError('Missing presentation layer $id');
+    }
+
+    final special = await single(91);
+    final keys = special['animations'] as List;
+    if (special['identity'] != false ||
+        !keys.contains('position') ||
+        !keys.contains('opacity')) {
+      throw StateError('Missing explicit advanced animation $special');
+    }
+    await sync(72);
+    await view.invokeMethod('messages', {
+      'epoch': 9,
+      'batch': [
+        {'id': 92, 'type': 'top', 'text': short, 'at': 72000},
+      ],
+    });
+    final reused = await single(92);
+    if (reused['identity'] != true ||
+        (reused['animations'] as List).isNotEmpty ||
+        reused['width'] != sizes[short]!.$1 ||
+        reused['height'] != sizes[short]!.$2) {
+      throw StateError('Reused layer kept old geometry $reused');
+    }
+    record('Swift explicit special effects and natural-size reuse OK');
+  } finally {
+    runApp(const SizedBox.shrink());
+    await WidgetsBinding.instance.endOfFrame;
+    width.dispose();
+  }
 }
 
 Future<void> testHUD(void Function(String) record) async {

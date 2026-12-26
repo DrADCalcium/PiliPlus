@@ -4,12 +4,19 @@ import UIKit
 /// UI work occurs only at a message boundary or player state change. Core
 /// Animation interpolates between endpoints on its own media time base.
 final class OverlayCanvas: UIView {
+  // A glyph's bitmap, size and lane change atomically. The only allowed
+  // animations are those explicitly installed by animate(_:). In particular
+  // a seek can rewind the parent clock through an old implicit bounds change.
+  private final class GlyphLayer: CALayer {
+    override func action(forKey event: String) -> CAAction? { nil }
+  }
+
   private final class Item {
     let message: OverlayMessage
-    let layer: CALayer
+    let layer: GlyphLayer
     var frame: DanmakuTracks.Frame
     var held: Double?
-    init(_ msg: OverlayMessage, _ layer: CALayer, _ frame: DanmakuTracks.Frame) {
+    init(_ msg: OverlayMessage, _ layer: GlyphLayer, _ frame: DanmakuTracks.Frame) {
       self.message = msg
       self.layer = layer
       self.frame = frame
@@ -24,7 +31,7 @@ final class OverlayCanvas: UIView {
   private var tracks = DanmakuTracks()
   private var queue = OverlayQueue()
   private var active = [Item]()
-  private var free = [CALayer]()
+  private var free = [GlyphLayer]()
   private var timer: DispatchWorkItem?
   private var lastSize = CGSize.zero
   private var paused = true
@@ -54,6 +61,7 @@ final class OverlayCanvas: UIView {
     backgroundColor = .clear
     isUserInteractionEnabled = false
     clipsToBounds = true
+    plane.anchorPoint = .zero
     plane.speed = 0
     layer.addSublayer(plane)
     addSubview(captions)
@@ -80,8 +88,12 @@ final class OverlayCanvas: UIView {
     captions.frame = bounds
     guard bounds.size != lastSize else { return }
     lastSize = bounds.size
-    plane.frame = bounds
+    // Keep the media clock rooted at (0,0) across inline/fullscreen swaps.
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    plane.bounds = CGRect(origin: .zero, size: bounds.size)
     reflow()
+    CATransaction.commit()
   }
 
   override func didMoveToWindow() {
@@ -100,17 +112,17 @@ final class OverlayCanvas: UIView {
     let now = CACurrentMediaTime()
     let speed = background || window == nil ? 0 : requestedSpeed
     guard clock.sync(media: time, host: now, rate: speed, force: force) else { return }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
     setPlaneRate()
-    CATransaction.commit()
     update()
   }
 
   private func setPlaneRate() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     plane.speed = Float(paused ? 0 : clock.rate)
     plane.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
     plane.timeOffset = mediaTime
+    CATransaction.commit()
   }
 
   func command(_ method: String, _ args: [String: Any]) -> Any? {
@@ -118,7 +130,7 @@ final class OverlayCanvas: UIView {
     case "style":
       let next = DanmakuStyle(args)
       if style != next { style = next; reflow() }
-      if let opacity = args["opacity"] as? NSNumber {
+      if let opacity = args["opacity"] as? NSNumber, plane.opacity != opacity.floatValue {
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.1)
         plane.opacity = min(1, max(0, opacity.floatValue))
@@ -133,8 +145,8 @@ final class OverlayCanvas: UIView {
       }
     case "clear":
       guard let epoch = args["epoch"] as? Int, epoch >= queue.epoch else { return false }
-      clear()
       queue.reset(epoch)
+      clear()
       update()
     case "messages":
       guard let epoch = args["epoch"] as? Int, epoch == queue.epoch,
@@ -156,6 +168,25 @@ final class OverlayCanvas: UIView {
       captions.configure(method, args)
       update()
     case "stats": return summary
+    #if targetEnvironment(simulator)
+    // Inspect what Core Animation is actually displaying, not just the layout
+    // model. Keep this off the device playback path and omit message text.
+    case "danmakuFrames":
+      return [
+        "width": plane.presentation()?.bounds.width ?? 0,
+        "animations": plane.animationKeys() ?? [],
+        "frames": active.compactMap { item -> [String: Any]? in
+          guard let shown = item.layer.presentation() else { return nil }
+          return [
+            "id": item.message.id, "x": shown.frame.minX,
+            "width": shown.frame.width, "height": shown.frame.height,
+            "glyphWidth": item.frame.width, "natural": shown.contentsGravity == .center,
+            "identity": CATransform3DIsIdentity(shown.transform),
+            "animations": item.layer.animationKeys() ?? []
+          ]
+        }
+      ]
+    #endif
     case "resumeMessage": resume()
     case "hit":
       guard let x = args["x"] as? Double, let y = args["y"] as? Double else { return nil }
@@ -167,16 +198,26 @@ final class OverlayCanvas: UIView {
 
   private func reflow() {
     guard bounds.width > 0, bounds.height > 0 else { return }
-    let items = active.map { ($0.message, $0.frame.start) }
-    clear()
-    for (item, start) in items { place(item, start: start, recount: false) }
+    glyphs.cancelPreload()
+    _ = releaseHold()
+    tracks = DanmakuTracks()
+    // Preserve the identity and media start time of every visible message.
+    // A reversed reuse order here would swap short and long bitmaps mid-frame.
+    let previous = active
+    active = []
+    active.reserveCapacity(previous.count)
+    for item in previous {
+      place(item.message, start: item.frame.start, reusing: item)
+    }
     update()
   }
 
   private func clear() {
     glyphs.cancelPreload()
-    resume()
+    _ = releaseHold()
     for item in active { recycle(item) }
+    // Reuse within a timeline only. Cached immutable glyphs remain valid.
+    free.removeAll(keepingCapacity: true)
     tracks = DanmakuTracks()
     active.removeAll(keepingCapacity: true)
   }
@@ -199,7 +240,7 @@ final class OverlayCanvas: UIView {
     if !paused {
       while let msg = queue.pop(until: now + 0.001) {
         if now - msg.time > (live ? 1 : 2) { expired += 1; continue }
-        place(msg, start: msg.time, recount: true)
+        place(msg, start: msg.time)
       }
       if let future = queue.next { next = min(next, future) }
       for index in active.indices.reversed() {
@@ -219,7 +260,7 @@ final class OverlayCanvas: UIView {
                                   execute: work)
   }
 
-  private func place(_ msg: OverlayMessage, start: Double, recount: Bool) {
+  private func place(_ msg: OverlayMessage, start: Double, reusing previous: Item? = nil) {
     var prepared: UIImage?
     func glyphWidth() -> Double {
       prepared = glyphs.image(msg, style: style, scale: traitCollection.displayScale)
@@ -227,20 +268,32 @@ final class OverlayCanvas: UIView {
     }
     guard let frame = tracks.place(msg, at: start, width: glyphWidth(),
                                    size: bounds.size, style: style),
-          let glyph = prepared else { if recount { rejected += 1 }; return }
-    if recount { placed += 1 }
-    let sub = free.popLast() ?? CALayer()
+          let glyph = prepared else {
+      if let previous { recycle(previous) } else { rejected += 1 }
+      return
+    }
+    let item: Item
+    if let previous {
+      item = previous
+      item.layer.removeAllAnimations()
+      item.frame = frame
+    } else {
+      placed += 1
+      item = Item(msg, free.popLast() ?? GlyphLayer(), frame)
+    }
+    let sub = item.layer
     sub.anchorPoint = .zero
     sub.bounds = CGRect(origin: .zero, size: glyph.size)
-    sub.contents = glyph.cgImage
     sub.contentsScale = glyph.scale
+    // Display at the raster's natural size even during a geometry change.
+    sub.contentsGravity = .center
+    sub.contents = glyph.cgImage
     sub.transform = CATransform3DIdentity
     sub.opacity = 1
     sub.timeOffset = 0
     sub.beginTime = 0
     sub.speed = 1
-    let item = Item(msg, sub, frame)
-    plane.addSublayer(sub)
+    if previous == nil { plane.addSublayer(sub) }
     animate(item)
     active.append(item)
   }
@@ -305,17 +358,24 @@ final class OverlayCanvas: UIView {
     return nil
   }
 
-  func resume() {
-    guard let item = held, let at = item.held else { return }
+  // Clearing or reflowing a held message must not run update() recursively
+  // and emit queued messages before the new tracks are ready.
+  private func releaseHold() -> Item? {
+    guard let item = held, let at = item.held else { return nil }
     held = nil
     item.held = nil
     item.frame.start += max(0, mediaTime - at)
+    onCloseMenu?()
+    return item
+  }
+
+  func resume() {
+    guard let item = releaseHold() else { return }
     tracks.resume(item.frame)
     item.layer.timeOffset = 0
     item.layer.speed = 1
     item.layer.removeAllAnimations()
     animate(item)
-    onCloseMenu?()
     update()
   }
 }
