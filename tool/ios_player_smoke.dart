@@ -13,6 +13,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:PiliPlus/common/widgets/svg/play_icon.dart' show RenderPlay;
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -65,6 +67,7 @@ Future<void> main() async {
     await exercise(testNative(clip.path, record), 80);
     await exercise(testListening(clip.path, record), 30);
     await exercise(testSystem(docs, record), 60);
+    await exercise(testRouteReturn(docs, record), 60);
     for (final mode in ['sdr', 'audio', 'live-photo-video', 'sdr']) {
       record('Opening $mode');
       final player = await Player.create(
@@ -974,6 +977,158 @@ Future<void> testSystem(String docs, void Function(String) record) async {
       runApp(const SizedBox.expand());
       await WidgetsBinding.instance.endOfFrame;
     }
+  }
+}
+
+// Replace the real AVPlayer and its HUD while the first route stays mounted.
+// The returning page reuses its logical owner but must get a fresh engine,
+// frame, viewport and controls, with the previous position and play intent.
+Future<void> testRouteReturn(String docs, void Function(String) record) async {
+  final nav = GlobalKey<NavigatorState>();
+  final owner = Object();
+  final original = ValueNotifier<_RoutePlayer?>(null);
+  final page = PageRouteBuilder<void>(
+    pageBuilder: (_, _, _) => ValueListenableBuilder(
+      valueListenable: original,
+      builder: (_, video, _) => video?.view() ?? const SizedBox.expand(),
+    ),
+  );
+  final route = IosPlaybackRoute(page);
+  runApp(Directionality(
+    textDirection: TextDirection.ltr,
+    child: Navigator(key: nav, onGenerateRoute: (_) => page),
+  ));
+  await WidgetsBinding.instance.endOfFrame;
+  Future<_RoutePlayer> reopen(Duration position) async {
+    final tracks = await prepareCachedDashSystemInput(
+      video: File('$docs/avc.mp4'), audio: File('$docs/aac.mp4'),
+      frameRate: 25, isCancelled: () => false, isLocalVerification: false,
+    );
+    final video = _RoutePlayer(tracks.input, owner);
+    original.value = video;
+    await video.open(position);
+    return video;
+  }
+
+  try {
+    var video = await reopen(const Duration(milliseconds: 400));
+    for (final playing in [true, false]) {
+      if (playing) {
+        await video.playAndCheck();
+      } else {
+        await video.session.pause();
+        if (!await video.session.seek(const Duration(milliseconds: 800))) {
+          throw StateError('Could not pause and seek the original video');
+        }
+      }
+      final saved = video.session.state.position;
+      final wasPlaying = video.session.state.playing;
+      if (wasPlaying != playing) throw StateError('Unexpected initial play state');
+      final next = _RoutePlayer(LocalSystemInput.tryCreate('$docs/sdr.mp4')!, Object());
+      final other = PageRouteBuilder<void>(pageBuilder: (_, _, _) => next.view());
+      try {
+        route.cover(other);
+        original.value = null;
+        unawaited(nav.currentState!.push(other));
+        await video.close();
+        await next.open(Duration.zero);
+        await next.playAndCheck();
+        nav.currentState!.pop();
+        final release = next.close();
+        var restored = false;
+        await route.resume(() => restored = true);
+        if (!restored || other.isActive || !page.isCurrent) {
+          throw StateError('Did not restore the original route after disposal');
+        }
+        await release;
+      } finally {
+        await next.close();
+      }
+      video = await reopen(saved);
+      if (wasPlaying) {
+        await video.playAndCheck();
+      } else {
+        final frame = await video.session.screenshot();
+        if (frame == null || frame.isEmpty || video.session.state.playing) {
+          throw StateError('Paused frame missing or resumed unexpectedly');
+        }
+        await video.playAndCheck();
+      }
+      record('AVPlayer route return ${playing ? "playing" : "paused"} at '
+          '${saved.inMilliseconds}ms, frame, HUD and playback OK');
+    }
+  } finally {
+    route.dispose();
+    await original.value?.close();
+    runApp(const SizedBox.expand());
+    await WidgetsBinding.instance.endOfFrame;
+    original.dispose();
+  }
+}
+
+class _RoutePlayer {
+  _RoutePlayer(SystemPlaybackInput input, Object owner)
+      : session = SystemPlayerSession.create(input, owner);
+
+  final SystemPlayerSession session;
+  late final hud = IosPresentation(
+    engine: session.id,
+    viewport: session.viewport!.id,
+    live: false,
+    interactive: true,
+    onAction: (_, _) => null,
+  )..set('controls', {
+    'visible': true,
+    'bottom': {
+      'left': [{'id': 'play', 'text': '播放', 'width': 44.0}],
+    },
+  });
+
+  Widget view() => Center(child: SizedBox(
+    width: 320,
+    height: 192,
+    child: Stack(fit: StackFit.expand, children: [
+      session.buildView(),
+      hud.buildView(size: const Size(320, 192)),
+    ]),
+  ));
+
+  Future<void> open(Duration position) async {
+    await session.open(start: position);
+    await session.setVolume(0);
+    final state = session.state;
+    for (var i = 0; i < 80; ++i) {
+      final layer = await session.evidence();
+      final buttons = await hud.request<Map>('diagnostics');
+      final canvas = await hud.request<Map>('stats');
+      if (layer['boundLayers'] == 1 && layer['activeViews'] == 1 &&
+          state.itemReady && state.layerReady && !state.playing &&
+          (state.position - position).abs().inMilliseconds < 220 &&
+          canvas?['attached'] == true && buttons?['visible'] == true &&
+          (buttons?['controls'] as List?)?.contains('play') == true &&
+          buttons?['restore'] == false) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+    throw StateError('Route layer, controls or position missing at $position '
+        '(actual ${state.position}, ${await session.evidence()}, '
+        '${await hud.request<Map>("diagnostics")})');
+  }
+
+  Future<void> playAndCheck() async {
+    final target = session.state.position + const Duration(milliseconds: 200);
+    await session.play();
+    bool advanced() => session.state.playing && session.state.position >= target;
+    if (!advanced()) {
+      await session.changes.firstWhere((_) => advanced())
+          .timeout(const Duration(seconds: 6));
+    }
+  }
+
+  Future<void> close() {
+    hud.dispose();
+    return session.release();
   }
 }
 

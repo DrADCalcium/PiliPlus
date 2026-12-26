@@ -36,6 +36,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/performance.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/viewport.dart';
@@ -1355,7 +1356,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // Also close an already-open system session owned by the page, so
     // switching away stops AVPlayer at once instead of waiting for the next
     // open to replace it.
-    if (!identical(owner, _openingOwner) && systemFor(owner) == null) return;
+    final system = _system;
+    if (!IosPlaybackRoute.canCancel(
+      owner: owner,
+      openingOwner: _openingOwner,
+      systemOwner: system == null || system.released ? null : system.owner,
+    )) {
+      return;
+    }
     _openingOwner = null;
     ++_session;
     _queueClose();

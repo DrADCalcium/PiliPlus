@@ -15,6 +15,7 @@ def prepare(host: Path) -> None:
     source = root / "lib/plugin/pl_player"
     modules = [
         "ios_native/mpv_player.dart", "ios_native/player_wire.dart", "ios_native/options.dart",
+        "ios_native/playback_route.dart", "ios_native/presentation.dart", "output/subtitle_clock.dart",
         "ios_native/sdr_output.dart", "ios_native/viewport.dart", "ios_native/native_dash.dart",
         "hdr/diagnostics_sanitizer.dart", "hdr/hevc_color.dart",
         "hdr/avc_color.dart", "hdr/nal_reader.dart",

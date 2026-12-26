@@ -171,6 +171,7 @@ final class PlayerControls: UIView {
       view.layer.cornerRadius = 8
       addSubview(view)
     }
+    restore.isHidden = true
     restore.setTitle("还原屏幕", for: .normal)
     restore.setTitleColor(.white, for: .normal)
     restore.titleLabel?.font = .systemFont(ofSize: 13)
@@ -440,7 +441,7 @@ final class PlayerControls: UIView {
         }
       }
       let keys = navigation.buttons.keys.sorted() + transport.buttons.keys.sorted()
-      return ["frames": frames, "poster": poster?.ready == true, "loading": !loading.isHidden, "loadingFrames": loading.frameCount,
+      return ["frames": frames, "restore": !restore.isHidden, "poster": poster?.ready == true, "loading": !loading.isHidden, "loadingFrames": loading.frameCount,
               "loadingText": loading.caption, "screenshot":capture?.ready == true,"superChat":superChat?.id ?? -1,"controls":keys,"visible":shown,"progress": !progress.isHidden,"thin": progress.thin,"prompts":prompts.count,"coinAssets":coins?.artworkCount ?? 0,
               "icons":(Array(navigation.buttons.values) + Array(transport.buttons.values)).filter { $0.loadedIcon }.count]
     default: return nil

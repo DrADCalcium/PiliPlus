@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 import 'dart:math';
 
@@ -53,6 +54,7 @@ import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
@@ -132,6 +134,9 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       videoDetailController.plPlayerController.pipNoDanmaku;
 
   bool isShowing = true;
+  final _iosRoute = IosPlayerOptions.current.enabled
+      ? IosPlaybackRoute(Get.routing.route!)
+      : null;
 
   bool get isFullScreen =>
       videoDetailController.plPlayerController.isFullScreen.value;
@@ -344,6 +349,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
   @override
   void dispose() {
+    _iosRoute?.dispose();
     plPlayerController
       ?..removeStatusLister(playerListener)
       ..removePositionListener(positionListener);
@@ -387,6 +393,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   // 离开当前页面时
   void didPushNext() {
     super.didPushNext();
+    if (_iosRoute?.cover(Get.routing.route) == false) return;
     isShowing = false;
 
     removeObserverMobile(this);
@@ -402,7 +409,6 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         (plPlayerController?.isLocalVerification ?? false) ||
         (plPlayerController?.isVerificationSession ?? false);
     videoDetailController
-      ..videoState.value = false
       ..cancelBlockListener()
       ..playerStatus = plPlayerController?.playerStatus
       ..brightness = plPlayerController?.brightness.value;
@@ -417,11 +423,30 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   }
 
   @override
-  // 返回当前页面时
+  void didPop() {
+    super.didPop();
+    if (_iosRoute == null) return;
+    _iosRoute.dispose();
+    if (isShowing && !videoDetailController.isLocalVerificationActive) {
+      videoDetailController.onPageHidden();
+    }
+    isShowing = false;
+  }
+
+  @override
   void didPopNext() {
     super.didPopNext();
+    if (_iosRoute case final route?) {
+      unawaited(route.resume(_restoreVideoPage));
+    } else {
+      _restoreVideoPage();
+    }
+  }
 
-    if (videoDetailController.plPlayerController.isCloseAll) {
+  void _restoreVideoPage() {
+    if (!mounted ||
+        videoDetailController.isClosed ||
+        videoDetailController.plPlayerController.isCloseAll) {
       return;
     }
 
@@ -461,6 +486,16 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     plPlayerController
       ?..addStatusLister(playerListener)
       ..addPositionListener(positionListener);
+    if (_iosRoute != null &&
+        !videoDetailController.isFileSource &&
+        videoDetailController.videoUrl == null) {
+      // The initial request can still be in flight if the next page was
+      // opened before the first frame. Let that request finish only once.
+      if (!videoDetailController.isQuerying && videoDetailController.autoPlay) {
+        unawaited(videoDetailController.queryVideoUrl());
+      }
+      return;
+    }
     if (videoDetailController.autoPlay) {
       videoDetailController.playerInit(
         autoplay: videoDetailController.playerStatus?.isPlaying ?? false,

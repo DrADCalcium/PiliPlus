@@ -1338,11 +1338,7 @@ class VideoDetailController extends GetxController
       );
       _lastObservedIosCapabilityToken =
           plPlayerController.iosCapabilities().capabilityVersion;
-      plPlayerController.setIosPipHandlers(
-        owner: this,
-        restore: _confirmIosPipRestore,
-        enterFromEdr: _enterIosPipFromMpvEdr,
-      );
+      _bindIosPipHandlers();
     }
   }
 
@@ -1999,9 +1995,21 @@ class VideoDetailController extends GetxController
     await _restoreOriginalAfterVerification(state);
   }
 
+  void _bindIosPipHandlers() {
+    plPlayerController.setIosPipHandlers(
+      owner: this,
+      restore: _confirmIosPipRestore,
+      enterFromEdr: _enterIosPipFromMpvEdr,
+    );
+  }
+
   void onPageShown() {
     _pageShown = true;
     if (Platform.isIOS) {
+      _bindIosPipHandlers();
+      plPlayerController.setSubtitleDelay(
+        Duration(milliseconds: subtitleDelayMs.value),
+      );
       final monitor = plPlayerController.iosDisplay;
       if (monitor != null) {
         unawaited(monitor.refresh(force: true).then<void>((_) {}));
@@ -2011,6 +2019,19 @@ class VideoDetailController extends GetxController
 
   /// 页面离开或失去前台时，取消待验证请求并退出样片会话，不抢回播放。
   void onPageHidden() {
+    // Read the page's time before cancellation releases its engine. Position
+    // listeners may still be a tick behind, especially just after a seek.
+    if (IosPlayerOptions.current.enabled && !_isControlledVerification) {
+      if (videoState.value && plPlayerController.cid == cid.value) {
+        final position = plPlayerController.currentPosition;
+        if (position > Duration.zero) playedTime = position;
+      } else if (autoPlay &&
+          !_playbackStarted &&
+          (_playbackIntent || isQuerying)) {
+        playerStatus = PlayerStatus.playing;
+      }
+    }
+    videoState.value = false;
     _pageShown = false;
     ++_iosPipRequestId;
     _iosPipSwitching = false;
@@ -2601,7 +2622,8 @@ class VideoDetailController extends GetxController
   }
 
   void _onPlaybackStatusChanged(PlayerStatus status) {
-    if (_isControlledVerification) {
+    if ((IosPlayerOptions.current.enabled && !_pageShown) ||
+        _isControlledVerification) {
       return;
     }
     if (status.isPlaying) {
@@ -4444,6 +4466,13 @@ class VideoDetailController extends GetxController
     bool retryIosSelection = false,
     bool Function()? shouldContinue,
   }) async {
+    // A hidden page may finish loading its metadata, but must never take
+    // ownership of another page's player as a result.
+    final hiddenTick = _pageHiddenTick;
+    bool visible() =>
+        !IosPlayerOptions.current.enabled ||
+        (_pageShown && hiddenTick == _pageHiddenTick);
+    if (isClosed || !visible()) return;
     final verification = _localVerification;
     if (verification != null) {
       if (verification.session == _localVerificationSessionId &&
@@ -4464,12 +4493,14 @@ class VideoDetailController extends GetxController
     var initialized = false;
     bool current() =>
         !isClosed &&
+        visible() &&
         playback == _playbackId &&
         attempt == _selectionId &&
         content == cid.value &&
         (shouldContinue?.call() ?? true);
     bool playbackCurrent() =>
         !isClosed &&
+        visible() &&
         playback == _playbackId &&
         content == cid.value &&
         (shouldContinue?.call() ?? true);
