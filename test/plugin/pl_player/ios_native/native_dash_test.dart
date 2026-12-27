@@ -41,6 +41,7 @@ void main() {
   late HttpServer server;
   late int reads;
   late List<String> requests;
+  late bool expireAfterIndex;
   late List<MethodCall> calls;
   String? url;
   late bool cancelled;
@@ -48,6 +49,7 @@ void main() {
   setUp(() async {
     reads = 0;
     requests = [];
+    expireAfterIndex = false;
     cancelled = false;
     calls = [];
     url = 'http://127.0.0.1:1234/${'a' * 64}/master.m3u8';
@@ -60,18 +62,20 @@ void main() {
       ..listen((request) async {
         reads++;
         requests.add(request.uri.path);
-        if (request.uri.path.startsWith('/expired')) {
+        final range = request.headers.value('range')!;
+        if (request.uri.path == '/outage-pq' && !range.startsWith('bytes=0-')) {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          await request.response.close();
+          return;
+        }
+        if (request.uri.path.startsWith('/expired') &&
+            (!expireAfterIndex || !range.startsWith('bytes=0-'))) {
           request.response.statusCode = HttpStatus.forbidden;
           await request.response.close();
           return;
         }
-        final source = request.uri.path == '/pq' ? video : audio;
-        final bounds = request.headers
-            .value('range')!
-            .substring(6)
-            .split('-')
-            .map(int.parse)
-            .toList();
+        final source = request.uri.path.endsWith('pq') ? video : audio;
+        final bounds = range.substring(6).split('-').map(int.parse).toList();
         final bytes = await source.read(bounds.first, bounds.last);
         request.response
           ..statusCode = 206
@@ -90,13 +94,13 @@ void main() {
     await server.close(force: true);
   });
 
-  Future<DashSystemPrepareResult> prepare() {
+  Future<DashSystemPrepareResult> prepare({String videoPath = 'pq'}) {
     final real = _LocalClient().createHttpClient(null)
       ..findProxy = (_) => 'DIRECT';
     addTearDown(() => real.close(force: true));
     return HttpOverrides.runZoned(
       () => prepareDashSystemInput(
-        videoUris: [Uri.https('a.bilivideo.com', 'pq')],
+        videoUris: [Uri.https('a.bilivideo.com', videoPath)],
         audioUris: [Uri.https('a.bilivideo.com', 'aac')],
         videoInitialization: video.initialization,
         videoIndexRange: video.indexRange,
@@ -235,10 +239,38 @@ void main() {
     },
   );
 
-  for (final moveCdn in [true, false]) {
+  test(
+    'an outage after the index stays a network error without renewal',
+    () async {
+      await expectLater(
+        prepare(videoPath: 'outage-pq'),
+        throwsA(
+          isA<DashTransportException>()
+              .having((e) => e.kind, 'kind', DashFailureKind.upstreamStatus)
+              .having(
+                (e) => e.statusCode,
+                'status',
+                HttpStatus.serviceUnavailable,
+              )
+              .having((e) => e.video, 'video', isTrue),
+        ),
+      );
+      expect(requests, isNot(contains('/pq')));
+      expect(calls, isEmpty);
+    },
+  );
+
+  for (final (useSwift, moveCdn, lateExpiry) in [
+    (true, true, false),
+    (true, false, false),
+    (true, true, true),
+    (false, true, false),
+  ]) {
     test(
-      'HDR on return refreshes both tracks after a 403, new CDN=$moveCdn',
+      'HDR on return refreshes both tracks after a 403, new CDN=$moveCdn, '
+      'Swift=$useSwift, after metadata=$lateExpiry',
       () async {
+        expireAfterIndex = lateExpiry;
         DashTrackSource track(RangeFixture fixture, String host, String path) =>
             DashTrackSource(
               id: fixture == video ? 125 : 30280,
@@ -259,7 +291,11 @@ void main() {
           cid: 1,
           duration: const Duration(seconds: 2),
           video: track(video, old, 'expired-pq'),
-          audio: track(audio, old, moveCdn ? 'expired-aac' : 'old-aac'),
+          audio: track(
+            audio,
+            old,
+            moveCdn && !lateExpiry ? 'expired-aac' : 'old-aac',
+          ),
           reserveRenewal: ({required bool retryOnReopen}) =>
               retryOnReopen || ++reservations == 1,
           renewPair: () async {
@@ -274,7 +310,7 @@ void main() {
           () => prepareSelectedDashInput(
             source,
             isCancelled: () => cancelled,
-            useSwift: true,
+            useSwift: useSwift,
           ),
           createHttpClient: (_) => _Upstream(
             _LocalClient().createHttpClient(null)..findProxy = (_) => 'DIRECT',
@@ -290,15 +326,33 @@ void main() {
         expect(refreshes, 2);
         expect(reservations, 1);
         expect(prepared.videoTrack.videoRange, 'PQ');
-        final args =
-            calls.lastWhere((c) => c.method == 'open').arguments as Map;
-        for (final (name, path) in [('video', 'pq'), ('audio', 'aac')]) {
-          final endpoint = args[name]['endpoints'].single as Map;
-          expect(endpoint['address'], 'https://$fresh/$path');
-          expect(
-            (endpoint['headers'] as Map).keys,
-            unorderedEquals(['user-agent', 'referer']),
+        if (useSwift) {
+          final args =
+              calls.lastWhere((c) => c.method == 'open').arguments as Map;
+          for (final (name, path) in [('video', 'pq'), ('audio', 'aac')]) {
+            final endpoint = args[name]['endpoints'].single as Map;
+            expect(endpoint['address'], 'https://$fresh/$path');
+            expect(
+              (endpoint['headers'] as Map).keys,
+              unorderedEquals(['user-agent', 'referer']),
+            );
+          }
+        } else {
+          final client = _LocalClient().createHttpClient(null)
+            ..findProxy = (_) => 'DIRECT';
+          addTearDown(() => client.close(force: true));
+          final url = Uri.parse(
+            prepared.input.channelArguments['manifestUrl'] as String,
           );
+          requests.clear();
+          for (final name in ['video', 'audio']) {
+            final req = await client.getUrl(url.resolve('$name-0.m4s'));
+            final res = await req.close();
+            expect(res.statusCode, HttpStatus.ok);
+            await res.drain<void>();
+          }
+          expect(requests, containsAll(['/pq', '/aac']));
+          expect(requests.every((p) => p == '/pq' || p == '/aac'), isTrue);
         }
         await prepared.input.dispose();
         requests.clear();

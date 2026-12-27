@@ -230,7 +230,10 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       audioTrack: audioTrack,
       diagnostics: diagnostics,
     );
-  } on Object {
+  } on Object catch (error) {
+    // inspectFmp4 deliberately masks reader exceptions. A failed network
+    // read is still a transport failure, even after a successful init/sidx.
+    final failure = transport.lastFailure;
     try {
       await native?.close();
     } on Object {
@@ -240,6 +243,15 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       await transport.close();
     } on Object {
       // 清理失败不覆盖原始错误。
+    }
+    if (error is Fmp4Exception && failure != null) {
+      _throwIfCancelled(cancelled);
+      throw DashTransportException(
+        failure.kind,
+        failure.message,
+        video: failure.video,
+        statusCode: failure.statusCode,
+      );
     }
     rethrow;
   }
