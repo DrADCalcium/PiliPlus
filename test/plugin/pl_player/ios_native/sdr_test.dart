@@ -107,7 +107,7 @@ void main() {
       video: track(80, 'avc1.64000B'),
       audio: track(30280, codec),
       isSessionValid: () => valid,
-      renewTrack: (_) async => [],
+      renewPair: () async => throw StateError('unexpected renewal'),
     );
     expect(SystemSdr.acceptsSource(select(), source()), isTrue);
     for (final blocked in [

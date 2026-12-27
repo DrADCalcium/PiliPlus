@@ -67,6 +67,7 @@ import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
+import 'package:PiliPlus/plugin/pl_player/output/selected_dash_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/subtitle_clock.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
@@ -216,18 +217,6 @@ class _IosRecoveryAttempt {
     backupUrls: backupUrls ?? this.backupUrls,
     addressIndex: addressIndex,
   );
-}
-
-class _DashRenewedTracks {
-  const _DashRenewedTracks({required this.video, required this.audio});
-
-  final DashTrackSource video;
-  final DashTrackSource audio;
-}
-
-class _DashRenewalState {
-  Future<_DashRenewedTracks>? future;
-  _DashRenewedTracks? result;
 }
 
 class _IosRecoveryContext {
@@ -2378,9 +2367,6 @@ class VideoDetailController extends GetxController
   Completer<void>? _iosAttemptCancel;
   int _iosTerminalRunId = -1;
   DialogRoute<void>? _iosFailureDialogRoute;
-  // 同一 DashSource 的续期状态只随该数据源存活，不跨会话保存或共享真实地址。
-  final Expando<_DashRenewalState> _dashRenewalStates =
-      Expando<_DashRenewalState>();
 
   int _iosCapabilityVersionId(String token) {
     final existing = _iosCapabilityVersionIds[token];
@@ -3980,7 +3966,9 @@ class VideoDetailController extends GetxController
         ..wasPlaying = play;
       _playbackIntent = play;
       ctx.report.restartOpenTimer();
-      unawaited(_driveIosRecovery(ctx, next, run, initialPending: attempt));
+      final nextRun = _replaceIosRecoveryRun(ctx);
+      if (attempt.isSystemRoute) attempt.dash?.beginForegroundReopen();
+      unawaited(_driveIosRecovery(ctx, next, nextRun, initialPending: attempt));
       return true;
     }
 
@@ -4095,6 +4083,9 @@ class VideoDetailController extends GetxController
       return outcome;
     } finally {
       timeoutTimer.cancel();
+      if (attempt.isSystemRoute && attemptCurrent()) {
+        attempt.dash?.finishForegroundReopen();
+      }
     }
   }
 
@@ -4115,6 +4106,17 @@ class VideoDetailController extends GetxController
     _playbackIntent = ctx.wasPlaying;
     _playbackStarted = ctx.wasPlaying;
     // 请求档位和是否为手动画质保持不变，自动降级不写回偏好设置。
+  }
+
+  // Complete the old cancellation future so its listeners do not accumulate
+  // when a long video survives repeated suspensions and item replacements.
+  int _replaceIosRecoveryRun(_IosRecoveryContext ctx) {
+    final run = ++_iosRecoveryRunId;
+    ctx.runId = run;
+    final previous = _iosAttemptCancel;
+    if (previous != null && !previous.isCompleted) previous.complete();
+    _iosAttemptCancel = Completer<void>();
+    return run;
   }
 
   Future<void> _resumeIosRecoveryFromRuntime(
@@ -4144,13 +4146,7 @@ class VideoDetailController extends GetxController
     final rawAttempt = _attemptForTicket(ctx, stable);
     if (rawAttempt == null) return;
     final attempt = _resolveIosRecoveryAttempt(rawAttempt);
-    final newRun = ++_iosRecoveryRunId;
-    ctx.runId = newRun;
-    final previousCancel = _iosAttemptCancel;
-    if (previousCancel != null && !previousCancel.isCompleted) {
-      previousCancel.complete();
-    }
-    _iosAttemptCancel = Completer<void>();
+    final newRun = _replaceIosRecoveryRun(ctx);
     final decision = _iosRecovery.recordFailure(
       stable,
       failure,
@@ -4944,25 +4940,12 @@ class VideoDetailController extends GetxController
     }
 
     if (!sourceCurrent()) return;
-    final videoTrack = _dashActiveTrack(dashSource, video: true);
-    final audioTrack = _dashActiveTrack(dashSource, video: false);
     final DashSystemPrepareResult prepared;
     _dashVerificationPreparingSource = dashSource;
     try {
-      prepared = await prepareDashSystemInput(
-        videoUris: videoTrack.uris,
-        audioUris: audioTrack.uris,
-        videoInitialization: videoTrack.initialization,
-        videoIndexRange: videoTrack.indexRange,
-        audioInitialization: audioTrack.initialization,
-        audioIndexRange: audioTrack.indexRange,
-        videoBandwidth: videoTrack.bandwidth,
-        audioBandwidth: audioTrack.bandwidth,
-        frameRate: videoTrack.frameRate,
-        headersFor: dashSource.headersFor,
-        renewTrack: dashSource.renewTrack,
+      prepared = await prepareSelectedDashInput(
+        dashSource,
         isCancelled: () => !sourceCurrent(),
-        isLocalVerification: false,
       );
     } on DashTransportException catch (error) {
       if (!ticket.isCurrent || isClosed) return;
@@ -5326,7 +5309,6 @@ class VideoDetailController extends GetxController
         video: false,
       );
       if (videoTrack == null || audioTrack == null) return null;
-      final renewal = _DashRenewalState();
       late final DashSource source;
       source = DashSource(
         video: videoTrack,
@@ -5339,10 +5321,23 @@ class VideoDetailController extends GetxController
         seasonId: seasonId,
         duration: Duration(milliseconds: timeMs),
         minBufferTime: dash.minBufferTime,
-        renewTrack: (video) => _renewDashTrack(source, video, renewal),
+        renewPair: () => _performDashRenewal(source),
+        reserveRenewal: ({required bool retryOnReopen}) {
+          if (_dashVerificationUsesSource(source)) return true;
+          // Keep the ordinary shared budget intact while iOS has suspended
+          // the foreground-only player and network access may be unavailable.
+          final p = plPlayerController;
+          if (!p.visible && !p.isIosPipHolding &&
+              !p.continuePlayInBackground.value) {
+            return false;
+          }
+          return retryOnReopen ||
+              _iosRecovery.consumeTrackRenewal(
+                _recoveryTrackForDashSource(source),
+              );
+        },
         isSessionValid: () => _isDashSourceSessionCurrent(source),
       );
-      _dashRenewalStates[source] = renewal;
       return source.isValid ? source : null;
     } catch (_) {
       return null;
@@ -5518,25 +5513,6 @@ class VideoDetailController extends GetxController
         identical(_dashVerificationSource, source);
   }
 
-  bool _dashTrackIdentityMatches(
-    DashTrackSource original,
-    DashTrackSource renewed,
-  ) =>
-      original.id == renewed.id &&
-      original.codecid == renewed.codecid &&
-      original.codec.trim() == renewed.codec.trim() &&
-      original.initialization.trim() == renewed.initialization.trim() &&
-      original.indexRange.trim() == renewed.indexRange.trim();
-
-  bool _dashRenewedTrackMatches(
-    DashTrackSource original,
-    DashTrackSource renewed,
-  ) =>
-      _dashTrackIdentityMatches(original, renewed) &&
-      renewed.isValid &&
-      renewed.uris.isNotEmpty &&
-      renewed.uris.every(DashSource.isAuthorizedMediaUri);
-
   bool _dashVideoMatchesTrack(VideoItem item, DashTrackSource track) =>
       item.id == track.id &&
       item.codecid == track.codecid &&
@@ -5544,37 +5520,21 @@ class VideoDetailController extends GetxController
       (item.initialization?.trim() ?? '') == track.initialization.trim() &&
       (item.indexRange?.trim() ?? '') == track.indexRange.trim();
 
-  DashTrackSource? _dashRenewedTrackFor(
-    DashSource source, {
-    required bool video,
-  }) {
-    if (!_dashSourceSessionCurrent(source)) return null;
-    final renewed = _dashRenewalStates[source]?.result;
-    if (renewed == null) return null;
-    final original = video ? source.video : source.audio;
-    final candidate = video ? renewed.video : renewed.audio;
-    return _dashRenewedTrackMatches(original, candidate) ? candidate : null;
-  }
-
-  DashTrackSource _dashActiveTrack(DashSource source, {required bool video}) {
-    final renewed = _dashRenewedTrackFor(source, video: video);
-    return renewed ?? (video ? source.video : source.audio);
-  }
-
   _IosRecoveryAttempt _resolveIosRecoveryAttempt(
     _IosRecoveryAttempt attempt,
   ) {
     final source = attempt.dash;
     if (source == null || !_dashSourceSessionCurrent(source)) return attempt;
-    final renewedVideo = _dashRenewedTrackFor(source, video: true);
-    final renewedAudio = _dashRenewedTrackFor(source, video: false);
-    if (renewedVideo == null || renewedAudio == null) return attempt;
+    final renewed = source.renewedTracks;
+    if (renewed == null) return attempt;
+    final renewedVideo = renewed.video;
+    final renewedAudio = renewed.audio;
     if (!_dashVideoMatchesTrack(attempt.selection.video, source.video)) {
       return attempt;
     }
     final originalAudio = attempt.audioTrack;
     if (originalAudio != null &&
-        !_dashTrackIdentityMatches(originalAudio, renewedAudio)) {
+        !originalAudio.sameRepresentation(renewedAudio)) {
       return attempt;
     }
     final videoUris = renewedVideo.uris;
@@ -5602,65 +5562,7 @@ class VideoDetailController extends GetxController
     );
   }
 
-  Future<List<Uri>> _renewDashTrack(
-    DashSource source,
-    bool video,
-    _DashRenewalState renewal,
-  ) {
-    if (!_dashSourceSessionCurrent(source)) {
-      return Future<List<Uri>>.error(StateError('播放会话已变化'));
-    }
-    var future = renewal.future;
-    if (future == null) {
-      // 系统路线的 DashTransport 续期与 mpv 主动续期共用账本里同内容同轨的
-      // 预算；同一 DashSource 的音视频两轨共享同一次续期，只占用一次预算。
-      // P9 手动验证使用同一数据源交接，但不消耗正常内容的恢复预算。
-      if (!_dashVerificationUsesSource(source) &&
-          !_iosRecovery.consumeTrackRenewal(
-            _recoveryTrackForDashSource(source),
-          )) {
-        return Future<List<Uri>>.error(StateError('本轨主动续期次数已用完'));
-      }
-      future = _performDashRenewal(source, renewal);
-      renewal.future = future;
-    }
-    return _finishDashRenewal(source, video, future);
-  }
-
-  Future<List<Uri>> _finishDashRenewal(
-    DashSource source,
-    bool video,
-    Future<_DashRenewedTracks> future,
-  ) async {
-    final _DashRenewedTracks renewed;
-    try {
-      renewed = await future;
-    } on StateError catch (error) {
-      if (!_dashSourceSessionCurrent(source)) {
-        throw StateError('播放会话已变化');
-      }
-      throw StateError(error.message);
-    } catch (_) {
-      if (!_dashSourceSessionCurrent(source)) {
-        throw StateError('播放会话已变化');
-      }
-      throw StateError('刷新播放地址失败');
-    }
-    if (!_dashSourceSessionCurrent(source)) {
-      throw StateError('播放会话已变化');
-    }
-    final original = video ? source.video : source.audio;
-    final track = video ? renewed.video : renewed.audio;
-    if (!_dashRenewedTrackMatches(original, track)) {
-      throw StateError('刷新结果与当前轨道不一致');
-    }
-    return track.uris;
-  }
-
-  Future<_DashRenewedTracks> _performDashRenewal(
-    DashSource source,
-    _DashRenewalState renewal,
-  ) async {
+  Future<DashTrackPair> _performDashRenewal(DashSource source) async {
     final LoadingState<PlayUrlModel> result;
     try {
       result = await _getVideoUrl(
@@ -5702,16 +5604,7 @@ class VideoDetailController extends GetxController
     if (renewedVideo == null || renewedAudio == null) {
       throw StateError('刷新地址无效');
     }
-    if (!_dashRenewedTrackMatches(source.video, renewedVideo) ||
-        !_dashRenewedTrackMatches(source.audio, renewedAudio)) {
-      throw StateError('刷新结果与当前轨道不一致');
-    }
-    final renewed = _DashRenewedTracks(
-      video: renewedVideo,
-      audio: renewedAudio,
-    );
-    renewal.result = renewed;
-    return renewed;
+    return (video: renewedVideo, audio: renewedAudio);
   }
 
   Future<void> _supplementVideoQualities(bool Function() current) async {

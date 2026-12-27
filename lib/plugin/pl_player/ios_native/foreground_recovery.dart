@@ -24,6 +24,8 @@ final class IosForegroundRecovery {
   Duration position;
   bool wantsPlay;
   bool _backgrounded = false;
+  bool _awaitingPip = false;
+  bool _waitingForRequests = false;
   bool _failed = false;
   int _revision = 0;
   Completer<void>? _wake;
@@ -31,10 +33,24 @@ final class IosForegroundRecovery {
 
   bool get failed => _failed;
   bool get backgrounded => _backgrounded;
+  bool get checkingPlayback => _backgrounded && !_waitingForRequests;
 
   void leave({required bool hidden}) {
     invalidate();
     _backgrounded |= hidden;
+  }
+
+  /// A PiP start request can outlive the background interval. Keep this
+  /// trip until the native controller confirms active or returns to idle.
+  void waitForPip() {
+    invalidate();
+    _awaitingPip = true;
+  }
+
+  bool takePipFallback() {
+    if (!_awaitingPip) return false;
+    _awaitingPip = false;
+    return true;
   }
 
   void _signal() {
@@ -47,6 +63,8 @@ final class IosForegroundRecovery {
   /// Cancel pending native replies as well as the progress check. A quick
   /// second lock keeps its original position and any pending item failure.
   void invalidate() {
+    _awaitingPip = false;
+    _waitingForRequests = false;
     ++_revision;
     _signal();
   }
@@ -59,13 +77,25 @@ final class IosForegroundRecovery {
   void remember(Duration current) {
     // A failed AVPlayerItem can transiently report zero. Explicit seeks to
     // the beginning are recorded by the caller before issuing the command.
-    if (current > Duration.zero) position = current;
+    if (!_failed && current > Duration.zero) position = current;
   }
 
   Future<void> _wait(Duration duration) {
     final wake = _wake = Completer<void>();
     _timer = Timer(duration, _signal);
     return wake.future;
+  }
+
+  /// Buffered frames can advance before an outstanding segment request
+  /// reports failure. Keep the same one-shot recovery until the native
+  /// DashHTTP resource timeout, with no further polling or playback command.
+  Future<IosReturnAction> waitForPendingRequests() async {
+    final revision = _revision;
+    _waitingForRequests = true;
+    if (!_failed) await _wait(const Duration(seconds: 12));
+    if (revision != _revision) return .cancelled;
+    _waitingForRequests = false;
+    return _failed ? .reopen : .healthy;
   }
 
   /// Check once on return, then only while the resumed item needs proof of

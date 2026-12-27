@@ -87,7 +87,8 @@ void main() {
         ..wantsPlay = false
         ..remember(const Duration(seconds: 30))
         ..remember(Duration.zero)
-        ..fail();
+        ..fail()
+        ..remember(const Duration(seconds: 1));
       expect(await resume(), IosReturnAction.reopen);
       expect(trip.position.inSeconds, 30);
       expect(trip.wantsPlay, isFalse);
@@ -279,6 +280,75 @@ void main() {
         await session.release();
         messenger.setMockMethodCallHandler(channel, null);
       }
+    },
+  );
+
+  test('failed PiP request returns a deferred failure exactly once', () async {
+    trip
+      ..fail()
+      ..waitForPip();
+    expect(trip.takePipFallback(), isTrue);
+    expect(trip.takePipFallback(), isFalse);
+    expect(await resume(), IosReturnAction.reopen);
+    expect(calls, ['focus']);
+  });
+
+  test('an active PiP handoff or second lock retires the pending fallback', () {
+    trip
+      ..waitForPip()
+      ..invalidate();
+    expect(trip.takePipFallback(), isFalse);
+    trip
+      ..waitForPip()
+      ..leave(hidden: true);
+    expect(trip.takePipFallback(), isFalse);
+  });
+
+  test(
+    'completion before the first native reply preempts a new start',
+    () async {
+      final receipt = Completer<IosPlaybackHealth>();
+      final result = resume(read: () => receipt.future);
+      trip.invalidate();
+      receipt.complete(engine);
+      expect(await result, IosReturnAction.cancelled);
+      expect(calls, ['read']);
+    },
+  );
+
+  testWidgets(
+    'late segment failure after buffered progress keeps the same track eligible',
+    (tester) async {
+      engine = _state(playing: true);
+      final result = resume();
+      await tester.pump();
+      engine = _state(playing: true, seconds: 26);
+      await tester.pump(const Duration(seconds: 3));
+      expect(await result, IosReturnAction.healthy);
+      final late = trip.waitForPendingRequests();
+      expect(trip.checkingPlayback, isFalse);
+      await tester.pump(const Duration(seconds: 5));
+      trip
+        ..remember(const Duration(seconds: 31))
+        ..fail();
+      await tester.pump();
+      expect(await late, IosReturnAction.reopen);
+      expect(trip.position.inSeconds, 31);
+      expect(calls, ['read', 'focus', 'read']);
+    },
+  );
+
+  testWidgets(
+    'passive network observation expires or cancels without polling',
+    (tester) async {
+      final expired = trip.waitForPendingRequests();
+      await tester.pump(const Duration(seconds: 12));
+      expect(await expired, IosReturnAction.healthy);
+      final pending = trip.waitForPendingRequests();
+      trip.invalidate();
+      await tester.pump();
+      expect(await pending, IosReturnAction.cancelled);
+      expect(calls, isEmpty);
     },
   );
 

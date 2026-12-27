@@ -56,6 +56,7 @@ import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
+import 'package:PiliPlus/plugin/pl_player/output/selected_dash_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
@@ -848,7 +849,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   IosForegroundRecovery? _iosReturn;
   // A display refresh must not cancel an in-flight open or its stable ticket.
   bool get isRecoveringIosForeground =>
-      _iosReturn?.backgrounded == true || (_processing && _iosReopen != null);
+      _iosReturn?.checkingPlayback == true || (_processing && _iosReopen != null);
 
   void _discardIosReturn() {
     _iosReturn?.invalidate();
@@ -940,14 +941,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       },
     );
     if (action == .cancelled || !current()) return;
+    if (action == .healthy && !pending.failed) {
+      if (pending.wantsPlay && enginePlaying && !playerStatus.isPlaying) {
+        // A fast pause + play may be coalesced into one native KVO update.
+        playerStatus = .playing;
+        _stopWakeLockTimer();
+        _updatePlaybackState();
+      }
+      if (system != null && dataSource is NetworkSource && pending.backgrounded) {
+        final late = await pending.waitForPendingRequests();
+        if (late == .cancelled || !current()) return;
+      }
+    }
     _discardIosReturn();
     if (action == .reopen || pending.failed) {
       reopen(pending.position, pending.wantsPlay);
-    } else if (pending.wantsPlay && enginePlaying && !playerStatus.isPlaying) {
-      // A fast pause + play may be coalesced into one native KVO update.
-      playerStatus = .playing;
-      _stopWakeLockTimer();
-      _updatePlaybackState();
     }
   }
 
@@ -985,7 +993,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     if (_playerCount == 0 || !hasEngine) return;
     if (isIosPipHolding) {
-      _discardIosReturn();
+      if (isIosPipActive) {
+        _discardIosReturn();
+      } else {
+        _iosReturn?.waitForPip();
+      }
       if (enginePlaying || playerStatus.isPlaying) {
         unawaited(audioSessionHandler?.setActive(true) ?? Future.value());
       }
@@ -1016,7 +1028,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   Future<void> _pauseForIosBackgroundIfNeeded() async {
-    if (!Platform.isIOS || _playerCount == 0) return;
+    if (!Platform.isIOS || _playerCount == 0 || _completionReported) return;
     if (continuePlayInBackground.value || isIosPipHolding) return;
     if (!enginePlaying && !playerStatus.isPlaying) return;
     if (_iosInterruptSession != null ||
@@ -1049,7 +1061,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final shouldRestore =
         visible || isIosPipHolding || continuePlayInBackground.value;
     if (shouldRestore) {
-      if (!_isCurrVideoPage || _processing) return;
+      if (!_isCurrVideoPage || _processing || _iosReturn?.failed == true) return;
       unawaited(audioSessionHandler?.setActive(true) ?? Future.value());
       await play();
       return;
@@ -2336,20 +2348,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     var cancelled = false;
     Future<DashSystemPrepareResult>? pending;
     try {
-      pending = prepareDashSystemInput(
-        videoUris: dash.video.uris,
-        audioUris: dash.audio.uris,
-        videoInitialization: dash.video.initialization,
-        videoIndexRange: dash.video.indexRange,
-        audioInitialization: dash.audio.initialization,
-        audioIndexRange: dash.audio.indexRange,
-        videoBandwidth: dash.video.bandwidth,
-        audioBandwidth: dash.audio.bandwidth,
-        frameRate: dash.video.frameRate,
-        headersFor: dash.headersFor,
-        renewTrack: dash.renewTrack,
-        isCancelled: () => cancelled || !current() || !dash.isValid,
-        isLocalVerification: false,
+      pending = prepareSelectedDashInput(
+        dash,
+        isCancelled: () => cancelled || !current(),
         useSwift: IosPlayerOptions.current.useSwiftDash,
       );
       final prepared = await pending.timeout(const Duration(seconds: 10));
@@ -3659,8 +3660,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_isIosEdrPrerolling) return;
     if (_completionReported) return;
     _completionReported = true;
-    _discardIosReturn();
-    _iosBackgroundPauseSession = null;
+    if (Platform.isIOS) {
+      // A background pause may acknowledge after completion and foreground
+      // entry. Retire it before notifying listeners that can start the next episode.
+      ++_iosIntentRevision;
+      _discardIosReturn();
+      _iosBackgroundPauseSession = null;
+      _iosInterruptSession = null;
+    }
     playerStatus = .completed;
     _startWakeLockTimer();
     for (final element in _engineStatusListeners.toList()) {
@@ -3833,6 +3840,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       unawaited(
         _handleIosSystemPipStopped(system, closed: system.state.pipClosed),
       );
+      return;
+    }
+    if (visible && !isIosPipHolding && system.state.pipState == 'idle' &&
+        _iosReturn?.takePipFallback() == true) {
+      unawaited(_handleIosResumed());
       return;
     }
     if (!active &&

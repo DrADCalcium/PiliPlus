@@ -1,8 +1,8 @@
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 
-/// 某一轨的地址续期回调。返回的新地址必须仍来自已授权的 B 站媒体主机。
-typedef DashRenewTrack = Future<List<Uri>> Function(bool video);
+/// 音视频必须来自同一次选流响应，不能组合不同批次的签名地址。
+typedef DashTrackPair = ({DashTrackSource video, DashTrackSource audio});
 
 /// 当前播放会话是否仍与这份数据源绑定。
 typedef DashSessionValidity = bool Function();
@@ -65,6 +65,13 @@ final class DashTrackSource {
     return true;
   }
 
+  bool sameRepresentation(DashTrackSource other) =>
+      id == other.id &&
+      codecid == other.codecid &&
+      codec.trim() == other.codec.trim() &&
+      initialization.trim() == other.initialization.trim() &&
+      indexRange.trim() == other.indexRange.trim();
+
   static bool _validRange(String value) {
     final match = _rangePattern.firstMatch(value.trim());
     if (match == null) return false;
@@ -91,7 +98,8 @@ final class DashSource {
     this.epId,
     this.seasonId,
     this.minBufferTime,
-    required this._renewTrack,
+    required this._renewPair,
+    this._reserveRenewal,
     this._isSessionValid,
   });
 
@@ -110,11 +118,58 @@ final class DashSource {
   final Duration duration;
   final double? minBufferTime;
 
-  final DashRenewTrack _renewTrack;
+  final Future<DashTrackPair> Function() _renewPair;
+  final bool Function({required bool retryOnReopen})? _reserveRenewal;
   final DashSessionValidity? _isSessionValid;
+  Future<DashTrackPair>? _renewal;
+  DashTrackPair? _renewed;
+  bool _reopening = false;
+  bool _hasRequestedRenewal = false;
 
-  /// 地址续期。调用方只应读取返回值，不要修改页面选流状态。
-  Future<List<Uri>> renewTrack(bool video) => _renewTrack(video);
+  /// The original tracks identify the selection. Each new lease starts with
+  /// the last validated pair, including its current CDN and backup addresses.
+  DashTrackPair get activeTracks => _renewed ?? (video: video, audio: audio);
+  DashTrackPair? get renewedTracks => _renewed;
+
+  /// A suspended lease may hold a failed future or a now-expired renewal.
+  /// Only a new upstream rejection during this one reopen may retry it.
+  /// Healthy resumes never call this or cause a play URL request.
+  void beginForegroundReopen() {
+    _reopening = true;
+    _renewal = null;
+  }
+
+  void finishForegroundReopen() => _reopening = false;
+
+  Future<List<Uri>> renewTrack(bool forVideo) async {
+    if (!isValid) throw StateError('播放会话已变化');
+    var request = _renewal;
+    if (request == null) {
+      final retry = _reopening && _hasRequestedRenewal;
+      if (_reserveRenewal?.call(retryOnReopen: retry) == false) {
+        throw StateError('当前无法续期播放地址');
+      }
+      _hasRequestedRenewal = true;
+      request = _renewal = Future.sync(_renewPair);
+    }
+    final DashTrackPair pair;
+    try {
+      pair = await request;
+    } on Object {
+      throw StateError('刷新播放地址失败');
+    }
+    if (!identical(_renewal, request) || !isValid) {
+      throw StateError('播放会话已变化');
+    }
+    if (!video.sameRepresentation(pair.video) ||
+        !audio.sameRepresentation(pair.audio) ||
+        !pair.video.isValid ||
+        !pair.audio.isValid) {
+      throw StateError('刷新结果与当前轨道不一致');
+    }
+    _renewed = pair;
+    return (forVideo ? pair.video : pair.audio).uris;
+  }
 
   /// 结构与当前会话均有效时返回 true。
   bool get isValid {
@@ -142,9 +197,14 @@ final class DashSource {
   Map<String, String> headersFor(Uri target) {
     if (!isAuthorizedMediaUri(target)) return const {};
     final origin = _originKey(target);
+    bool includes(DashTrackSource track) =>
+        track.uris.any((uri) => _originKey(uri) == origin);
+    final renewed = _renewed;
     final allowed =
-        video.uris.any((uri) => _originKey(uri) == origin) ||
-        audio.uris.any((uri) => _originKey(uri) == origin);
+        includes(video) ||
+        includes(audio) ||
+        (renewed != null &&
+            (includes(renewed.video) || includes(renewed.audio)));
     if (!allowed) return const {};
     return const {
       'user-agent': BrowserUa.pc,

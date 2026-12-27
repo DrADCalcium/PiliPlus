@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
+import 'package:PiliPlus/plugin/pl_player/output/selected_dash_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -38,12 +40,14 @@ void main() {
   final audio = RangeFixture('aac');
   late HttpServer server;
   late int reads;
+  late List<String> requests;
   late List<MethodCall> calls;
   String? url;
   late bool cancelled;
 
   setUp(() async {
     reads = 0;
+    requests = [];
     cancelled = false;
     calls = [];
     url = 'http://127.0.0.1:1234/${'a' * 64}/master.m3u8';
@@ -55,6 +59,12 @@ void main() {
     server = (await HttpServer.bind(InternetAddress.loopbackIPv4, 0))
       ..listen((request) async {
         reads++;
+        requests.add(request.uri.path);
+        if (request.uri.path.startsWith('/expired')) {
+          request.response.statusCode = HttpStatus.forbidden;
+          await request.response.close();
+          return;
+        }
         final source = request.uri.path == '/pq' ? video : audio;
         final bounds = request.headers
             .value('range')!
@@ -224,6 +234,84 @@ void main() {
       expect(await session.seek(Duration.zero), isFalse);
     },
   );
+
+  for (final moveCdn in [true, false]) {
+    test(
+      'HDR on return refreshes both tracks after a 403, new CDN=$moveCdn',
+      () async {
+        DashTrackSource track(RangeFixture fixture, String host, String path) =>
+            DashTrackSource(
+              id: fixture == video ? 125 : 30280,
+              codecid: fixture == video ? 12 : 0,
+              codec: fixture == video ? 'hev1' : 'mp4a.40.2',
+              bandwidth: fixture == video ? 24000 : 32000,
+              initialization: fixture.initialization,
+              indexRange: fixture.indexRange,
+              uris: [Uri.https(host, path)],
+              frameRate: fixture == video ? 25 : null,
+            );
+        const old = 'a.bilivideo.com';
+        final fresh = moveCdn ? 'b.bilivideo.com' : old;
+        var refreshes = 0;
+        var reservations = 0;
+        final source = DashSource(
+          playbackId: 1,
+          cid: 1,
+          duration: const Duration(seconds: 2),
+          video: track(video, old, 'expired-pq'),
+          audio: track(audio, old, moveCdn ? 'expired-aac' : 'old-aac'),
+          reserveRenewal: ({required bool retryOnReopen}) =>
+              retryOnReopen || ++reservations == 1,
+          renewPair: () async {
+            if (++refreshes == 1) throw TimeoutException('suspended');
+            return (
+              video: track(video, fresh, 'pq'),
+              audio: track(audio, fresh, 'aac'),
+            );
+          },
+        );
+        Future<DashSystemPrepareResult> reopen() => HttpOverrides.runZoned(
+          () => prepareSelectedDashInput(
+            source,
+            isCancelled: () => cancelled,
+            useSwift: true,
+          ),
+          createHttpClient: (_) => _Upstream(
+            _LocalClient().createHttpClient(null)..findProxy = (_) => 'DIRECT',
+            server.port,
+          ),
+        );
+        await expectLater(source.renewTrack(true), throwsStateError);
+        source.beginForegroundReopen();
+        final prepared = await reopen();
+        source.finishForegroundReopen();
+        addTearDown(prepared.input.dispose);
+        expect(requests, contains('/expired-pq'));
+        expect(refreshes, 2);
+        expect(reservations, 1);
+        expect(prepared.videoTrack.videoRange, 'PQ');
+        final args =
+            calls.lastWhere((c) => c.method == 'open').arguments as Map;
+        for (final (name, path) in [('video', 'pq'), ('audio', 'aac')]) {
+          final endpoint = args[name]['endpoints'].single as Map;
+          expect(endpoint['address'], 'https://$fresh/$path');
+          expect(
+            (endpoint['headers'] as Map).keys,
+            unorderedEquals(['user-agent', 'referer']),
+          );
+        }
+        await prepared.input.dispose();
+        requests.clear();
+        source.beginForegroundReopen();
+        final again = await reopen();
+        source.finishForegroundReopen();
+        addTearDown(again.input.dispose);
+        expect(requests, isNotEmpty);
+        expect(requests.every((p) => p == '/pq' || p == '/aac'), isTrue);
+        expect(refreshes, 2);
+      },
+    );
+  }
 
   test(
     'probe to Swift handoff, typed failure, renewal and stale close',
