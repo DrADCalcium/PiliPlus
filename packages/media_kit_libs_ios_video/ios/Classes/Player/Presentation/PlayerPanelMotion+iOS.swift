@@ -7,7 +7,7 @@ final class PlayerPanelMotion {
   private var movement: PlayerTransition?
   private var serial = 0
   private var opening = true
-  private var menu = false
+  var popup: PlayerPopupLayout?
   private var isPortrait = false
   private var dragOrigin: CGFloat?
   private let clip = CALayer()
@@ -15,11 +15,10 @@ final class PlayerPanelMotion {
   private weak var shade: UIView?
   private weak var table: UITableView?
 
-  func attach(_ box: UIView, shade: UIView, table: UITableView, popup: Bool) {
+  func attach(_ box: UIView, shade: UIView, table: UITableView) {
     container = box
     self.shade = shade
     self.table = table
-    menu = popup
     clip.backgroundColor = UIColor.black.cgColor
     clip.anchorPoint = CGPoint(x: 1, y: 0)
     clip.cornerRadius = box.layer.cornerRadius
@@ -27,9 +26,7 @@ final class PlayerPanelMotion {
 
   private func current(_ now: Double) -> Double {
     guard let movement else { return 0 }
-    let raw = movement.progress(at: now)
-    if menu && !opening && movement.from == 1 { return min(1, raw * 1.5) }
-    return raw
+    return popup == nil ? movement.progress(at: now) : movement.popupProgress(at: now)
   }
 
   func invalidate() {
@@ -38,6 +35,7 @@ final class PlayerPanelMotion {
     movement = nil
     container?.layer.mask = nil
     container?.layer.removeAnimation(forKey: "panel")
+    container?.layer.removeAnimation(forKey: "anchor")
     shade?.layer.removeAnimation(forKey: "scrim")
     clip.removeAnimation(forKey: "reveal")
     table?.visibleCells.forEach { $0.layer.removeAnimation(forKey: "item") }
@@ -47,7 +45,7 @@ final class PlayerPanelMotion {
     guard let box = container, let parent = box.superview else { return }
     let portrait = parent.bounds.height > parent.bounds.width
     guard opening, let movement else { return }
-    if menu || portrait != isPortrait || dragOrigin != nil {
+    if popup != nil || portrait != isPortrait || dragOrigin != nil {
       invalidate()
       box.transform = .identity
       shade?.alpha = 1
@@ -67,7 +65,7 @@ final class PlayerPanelMotion {
     let token = serial
     opening = open
     isPortrait = parent.bounds.height > parent.bounds.width
-    let duration = menu ? PlayerMotion.popup : PlayerMotion.panel
+    let duration = popup != nil ? PlayerMotion.popup : PlayerMotion.panel
     let slide = PlayerTransition(from: start, to: open ? 1 : 0, now: now, fullDuration: duration)
     movement = slide
     box.transform = .identity
@@ -79,11 +77,15 @@ final class PlayerPanelMotion {
     }
     // Encode the Flutter intervals once; CA interpolates between points.
     // No display link or per-frame layout during opening and dismissal.
-    let steps = 60
-    let raw = (0...steps).map { i in current(now + slide.duration * Double(i) / Double(steps)) }
+    let count = popup == nil ? 0 : table.numberOfRows(inSection: 0)
+    let times = popup?.keyTimes(slide, rows: count, visible: table.indexPathsForVisibleRows?.map { $0.row } ?? [])
+    let positions = times ?? (0...60).map { Double($0) / 60 }
+    let raw = positions.map { current(now + slide.duration * $0) }
+    let keys = times?.map { NSNumber(value: $0) }
     func add(_ layer: CALayer, _ key: String, path: String, values: [Any]) {
       let animation = CAKeyframeAnimation(keyPath: path)
       animation.values = values
+      animation.keyTimes = keys
       animation.duration = slide.duration
       animation.beginTime = now
       animation.fillMode = .both
@@ -98,14 +100,19 @@ final class PlayerPanelMotion {
       self.container?.layer.mask = nil
       completion?()
     }
-    if menu {
-      let count = table.numberOfRows(inSection: 0)
+    if let popup {
       let frames = raw.map { PlayerPopupFrame(progress: $0, rows: count) }
+      let surfaces = frames.map { popup.surface($0) }
       clip.frame = box.bounds
       box.layer.mask = clip
-      add(clip, "reveal", path: "bounds", values: frames.map { frame in
-        NSValue(cgRect: CGRect(x: 0, y: 0, width: box.bounds.width * CGFloat(frame.width),
-                               height: box.bounds.height * CGFloat(frame.height)))
+      add(clip, "reveal", path: "bounds", values: surfaces.map {
+        NSValue(cgRect: CGRect(origin: .zero, size: $0.size))
+      })
+      // Move the full-size table with its clipped surface. Scaling the
+      // table would squash the glyphs and force relayout during playback.
+      add(box.layer, "anchor", path: "position", values: surfaces.map {
+        let rect = popup.contentFrame(in: $0)
+        return NSValue(cgPoint: CGPoint(x: rect.midX, y: rect.midY))
       })
       add(box.layer, "panel", path: "opacity", values: frames.map { NSNumber(value: $0.opacity) })
       for cell in table.visibleCells {
@@ -126,7 +133,7 @@ final class PlayerPanelMotion {
   /// Keep the existing title-bar swipe. A cancelled swipe resumes from the
   /// visible position and never sends a selection to the parent.
   func drag(_ gesture: UIPanGestureRecognizer) -> Bool {
-    guard let box = container, let parent = box.superview, !menu, opening else { return false }
+    guard let box = container, let parent = box.superview, popup == nil, opening else { return false }
     let distance = max(1, isPortrait ? parent.bounds.height : parent.bounds.width)
     let now = box.layer.convertTime(CACurrentMediaTime(), from: nil)
     let point = gesture.translation(in: parent)

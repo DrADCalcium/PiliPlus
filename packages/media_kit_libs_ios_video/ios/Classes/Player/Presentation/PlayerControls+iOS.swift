@@ -533,7 +533,9 @@ final class PlayerControls: UIView {
     let key = options.string("anchor")
     let button = transport.buttons[key] ?? navigation.buttons[key] ?? social.buttons[key]
     let panelId = options["request"] as? Int ?? -1
-    let anchor: UIView? = key == "posterMore" ? poster?.more : key == "superChat" ? superChat : button
+    let source: UIView? = key == "posterMore" ? poster?.more : button
+    let anchor = key == "superChat" ? superChat?.menuAnchor(in: window) :
+      source.map { $0.convert($0.bounds, to: window) }
     let update: (PlayerMap) -> Void = { [weak self] data in
       var change = data
       change["request"] = panelId
@@ -548,7 +550,7 @@ final class PlayerControls: UIView {
       entry.present(in: window)
       return
     }
-    let sheet = PlayerPanel(options: options, anchor: anchor.map { $0.convert($0.bounds, to: window) },
+    let sheet = PlayerPanel(options: options, anchor: anchor,
       update: update, result: { [weak self] value in
         self?.panel = nil
         result(value)

@@ -32,10 +32,22 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private var groupCells = [Int: UITableViewCell]()
   private var chips = [Int: PlayerOptionChip]()
   private let anchor: CGRect?
+  private var menuHeight: CGFloat {
+    switch options.string("anchor") {
+    case "posterMore": return 48
+    case "superChat": return 38
+    default: return 35
+    }
+  }
+  private var menuFont: UIFont {
+    let size = theme.value("popupSize", 13)
+    return PlayerIcons.textFont(theme, size: CGFloat(size))
+  }
   private var menuPadding: UIEdgeInsets {
     switch options.string("anchor") {
     case "fit", "speed": return UIEdgeInsets(top: 0, left: 30, bottom: 0, right: 0)
-    case "qa": return UIEdgeInsets(top: 0, left: 15, bottom: 0, right: 10)
+    case "qa" where !theme.flag("live"): return UIEdgeInsets(top: 0, left: 15, bottom: 0, right: 10)
+    case "qa": return UIEdgeInsets(top: 0, left: 30, bottom: 0, right: 0)
     default: return UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
     }
   }
@@ -56,20 +68,25 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     addSubview(shade)
     addSubview(box)
     box.layer.cornerRadius = compact ? 4 : 12
-    motion.attach(box, shade: shade, table: table, popup: compact)
+    motion.attach(box, shade: shade, table: table)
     box.clipsToBounds = true
-    box.backgroundColor = compact ? UIColor.black.withAlphaComponent(0.8) :
-      options.color("background", .secondarySystemBackground)
+    box.backgroundColor = options.color("background", compact ? UIColor.black.withAlphaComponent(0.8) :
+                                        .secondarySystemBackground)
     box.addSubview(table)
     table.rowHeight = UITableView.automaticDimension
-    table.estimatedRowHeight = compact ? 35 : 48
+    table.estimatedRowHeight = compact ? menuHeight : 48
     table.delegate = self
     table.dataSource = self
     table.backgroundColor = .clear
     table.separatorStyle = .none
     table.contentInsetAdjustmentBehavior = .never
     table.accessibilityIdentifier = "player.panel"
-    if !compact {
+    if compact {
+      // Padding belongs to the scrollable child of the Material menu.
+      let spacer = CGRect(x: 0, y: 0, width: 1, height: 8)
+      table.tableHeaderView = UIView(frame: spacer)
+      table.tableFooterView = UIView(frame: spacer)
+    } else {
       title.text = options.string("title")
       title.font = listStyle ? PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14))) :
         .systemFont(ofSize: 15, weight: .medium)
@@ -163,7 +180,12 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     } else if let offset = options["offset"] as? NSNumber {
       table.contentOffset.y = max(0, min(CGFloat(offset.doubleValue), table.contentSize.height - table.bounds.height))
     } else if let selected = rows.firstIndex(where: { $0.flag("selected") && $0.string("placement").isEmpty }) {
-      table.scrollToRow(at: IndexPath(row: selected, section: 0), at: .middle, animated: false)
+      let path = IndexPath(row: selected, section: 0)
+      if let popup = motion.popup {
+        table.contentOffset.y = popup.scrollOffset(rowTop: table.rectForRow(at: path).minY)
+      } else {
+        table.scrollToRow(at: path, at: .middle, animated: false)
+      }
     }
     motion.transition(open: true)
     UIAccessibility.post(notification: .screenChanged, argument: compact ? table : title)
@@ -178,19 +200,17 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let safe = bounds.inset(by: safeAreaInsets)
     let portrait = bounds.height > bounds.width
     if compact {
-      let font = UIFont.systemFont(ofSize: 13)
+      let font = menuFont
       let width = rows.reduce(CGFloat(112)) { value, row in
         let text = (row.string("label") as NSString).size(withAttributes: [.font:font]).width
-        let icon: CGFloat = row["icon"] == nil ? 0 : 40
+        let icon: CGFloat = row["icon"] == nil ? 0 : 25
         return max(value, text + icon + menuPadding.left + menuPadding.right)
       }
-      let w = max(1, min(safe.width - 16, 280, ceil(width / 56) * 56))
-      let h = max(1, min(safe.height - 16, CGFloat(rows.count) * 35 + 16))
-      let rect = anchor ?? CGRect(x: safe.midX - w / 2, y: safe.midY - h / 2, width: w, height: h)
-      let x = rect.midX > bounds.midX ? rect.maxX - w : rect.minX
-      box.frame = CGRect(x: min(safe.maxX - 8 - w, max(safe.minX + 8, x)),
-                         y: min(safe.maxY - 8 - h, max(safe.minY + 8, rect.minY)), width: w, height: h)
-      table.frame = box.bounds.insetBy(dx: 0, dy: 8)
+      let content = CGSize(width: width, height: CGFloat(rows.count) * menuHeight + 16)
+      let popup = PlayerPopupLayout(safe: safe, centerX: bounds.midX, anchor: anchor, content: content)
+      motion.popup = popup
+      box.frame = popup.surface(PlayerPopupFrame(progress: 1, rows: rows.count))
+      table.frame = box.bounds
     } else {
       let limit: CGFloat = options.string("kind") == "rank" ? 450 : 512
       let w = max(1, min(limit, safe.width * (portrait ? 1 : 0.5)) - 24)
@@ -278,6 +298,13 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let indicators = table.visibleCells.compactMap { cell in
       (cell.contentView.viewWithTag(9001) as? PanelSlider)?.indicatorSample()
     }
+    if compact {
+      let first = table.visibleCells.first as? PlayerMenuCell
+      first?.layoutIfNeeded()
+      return ["rows": heights, "width": Double(box.bounds.width), "height": Double(box.bounds.height),
+              "padding": Double(table.tableHeaderView?.frame.height ?? 0), "offset": Double(table.contentOffset.y),
+              "textLeft": Double(first?.textLeft ?? -1), "fontSize": Double(menuFont.pointSize)]
+    }
     return ["header": Double(table.tableHeaderView?.bounds.height ?? 0), "indicators": indicators,
             "rows": heights, "groups": groupCells.count, "info": info.superview != nil,
             "close": !close.isHidden, "title": !title.isHidden,
@@ -338,7 +365,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   func tableView(_ tableView: UITableView, heightForRowAt path: IndexPath) -> CGFloat {
     let item = rows[path.row]
     if !item.string("placement").isEmpty { return 0 }
-    if compact { return 35 }
+    if compact { return menuHeight }
     if !item.string("chipGroup").isEmpty {
       if path.row > 0 && rows[path.row - 1].string("chipGroup") == item.string("chipGroup") { return 0 }
       return settings ? 32 : schedule ? 37 : 72
@@ -354,6 +381,13 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
 
   func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
     let row = rows[path.row]
+    if compact {
+      let cell = tableView.dequeueReusableCell(withIdentifier: "popup") as? PlayerMenuCell ??
+        PlayerMenuCell(style: .default, reuseIdentifier: "popup")
+      cell.configure(row, index: path.row, padding: menuPadding, font: menuFont,
+                     foreground: options.color("foreground", .white), theme: theme)
+      return cell
+    }
     if !row.string("chipGroup").isEmpty {
       return chipRow(path.row)
     }
@@ -363,23 +397,21 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       UITableViewCell(style: .subtitle, reuseIdentifier: item)
     let enabled = row["enabled"] as? Bool != false
     let selected = row.flag("selected")
-    let foreground: UIColor = compact ? .white : options.color("foreground", .label)
+    let foreground = options.color("foreground", .label)
     cell.accessibilityIdentifier = "player.option.\(path.row)"
-    cell.backgroundColor = selected && !choices && !schedule ? (compact ? UIColor.white.withAlphaComponent(0.10)
-                                                 : tint.withAlphaComponent(0.12)) : .clear
-    if compact || listStyle {
+    cell.backgroundColor = selected && !choices && !schedule ? tint.withAlphaComponent(0.12) : .clear
+    if listStyle {
       cell.preservesSuperviewLayoutMargins = false
       let inset: CGFloat = choices ? 20 : 16
-      cell.layoutMargins = compact ? menuPadding : UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
+      cell.layoutMargins = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
     }
     cell.accessibilityTraits = selected ? [.button, .selected] : .button
     cell.isUserInteractionEnabled = enabled
     cell.selectionStyle = enabled ? .default : .none
     cell.tintColor = tint
-    cell.textLabel?.font = PlayerIcons.textFont(theme, size: CGFloat(compact ? theme.value("textSize", 13) :
-                                                                   theme.value("font14", 14)))
+    cell.textLabel?.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14)))
     cell.textLabel?.text = row.string("label")
-    cell.textLabel?.textColor = enabled ? (selected && !compact && !choices && !schedule ? tint : foreground) : foreground.withAlphaComponent(0.38)
+    cell.textLabel?.textColor = enabled ? (selected && !choices && !schedule ? tint : foreground) : foreground.withAlphaComponent(0.38)
     cell.textLabel?.numberOfLines = row.flag("multiline") ? 0 : 1
     cell.detailTextLabel?.text = row.string("note")
     cell.detailTextLabel?.textColor = foreground.withAlphaComponent(0.68)
@@ -402,7 +434,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
         }
       }
     }
-    cell.accessoryType = selected && !compact ? .checkmark : (row.flag("detail") ? .disclosureIndicator : .none)
+    cell.accessoryType = selected ? .checkmark : (row.flag("detail") ? .disclosureIndicator : .none)
     if !fixed { cell.accessoryView = nil }
     if choices || schedule {
       cell.accessoryType = .none
@@ -628,6 +660,68 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
               rows[path.row]["tappable"] as? Bool != false {
       complete(index: path.row)
     }
+  }
+}
+
+private final class PlayerMenuCell: UITableViewCell {
+  private let icon = UILabel()
+  private let label = UILabel()
+  private let ink = PlayerInk()
+  private var padding = UIEdgeInsets.zero
+  private var splash = UIColor.clear
+  #if targetEnvironment(simulator)
+  var textLeft: CGFloat { label.frame.minX }
+  #endif
+
+  override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+    super.init(style: style, reuseIdentifier: reuseIdentifier)
+    selectionStyle = .none
+    isAccessibilityElement = true
+    icon.textAlignment = .center
+    contentView.addSubview(icon)
+    contentView.addSubview(label)
+  }
+  required init?(coder: NSCoder) { nil }
+
+  func configure(_ row: PlayerMap, index: Int, padding: UIEdgeInsets, font: UIFont,
+                 foreground: UIColor, theme: PlayerMap) {
+    self.padding = padding
+    let enabled = row["enabled"] as? Bool != false
+    let selected = row.flag("selected")
+    accessibilityIdentifier = "player.option.\(index)"
+    accessibilityLabel = row.string("label")
+    accessibilityTraits = selected ? [.button, .selected] : .button
+    if !enabled { accessibilityTraits.insert(.notEnabled) }
+    isUserInteractionEnabled = enabled
+    backgroundColor = selected ? theme.color("highlight", .white.withAlphaComponent(0.1)) : .clear
+    splash = theme.color("splash", .white.withAlphaComponent(0.16))
+    label.text = row.string("label")
+    label.font = font
+    label.textColor = enabled ? foreground : foreground.withAlphaComponent(98.0 / 255)
+    icon.isHidden = row["icon"] == nil
+    if !icon.isHidden {
+      var glyph = row
+      glyph["size"] = 17
+      PlayerIcons.apply(glyph, to: icon)
+      icon.textColor = foreground
+    }
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let area = contentView.bounds.inset(by: padding)
+    let gap: CGFloat = icon.isHidden ? 0 : 25
+    icon.frame = CGRect(x: area.minX, y: area.midY - 8.5, width: 17, height: 17)
+    label.frame = CGRect(x: area.minX + gap, y: area.minY, width: max(0, area.width - gap), height: area.height)
+  }
+
+  override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+    super.setHighlighted(highlighted, animated: animated)
+    let area = contentView.bounds
+    if highlighted && isUserInteractionEnabled {
+      ink.begin(in: contentView, at: CGPoint(x: area.midX, y: area.midY), radius: 0, color: splash)
+    } else { ink.end() }
   }
 }
 

@@ -72,6 +72,14 @@ struct PlayerTransition {
     return from + (to - from) * fraction
   }
 
+  // PopupMenuRoute uses a shorter reverse interval only after it has
+  // fully opened. An interrupted entrance runs the same curve backwards.
+  var popupRate: Double { from == 1 && to == 0 ? 1.5 : 1 }
+
+  func popupProgress(at time: Double) -> Double {
+    min(1, progress(at: time) * popupRate)
+  }
+
   /// Include the interpolated first point and all remaining Material frames.
   /// Re-spacing the remaining frames would change the curve on a quick tap.
   var iconFrames: [Double] {
@@ -107,16 +115,84 @@ struct PlayerCaptionInset {
 struct PlayerPopupFrame {
   let progress: Double
   let rows: Int
-  private var unit: Double { 1 / (Double(rows) + 1.5) }
+  var unit: Double { 1 / (Double(rows) + 1.5) }
+  var heightEnd: Double { unit * Double(max(1, rows)) }
   private func interval(_ start: Double, _ end: Double) -> Double {
     min(1, max(0, (progress - start) / (end - start)))
   }
   var width: Double { interval(0, unit) }
-  var height: Double { interval(0, unit * Double(max(1, rows))) }
+  var height: Double { interval(0, heightEnd) }
   var opacity: Double { interval(0, 1.0 / 3) }
-  func opacity(row: Int) -> Double {
+  func fade(_ row: Int) -> ClosedRange<Double> {
     let start = Double(row + 1) * unit
-    return interval(start, min(1, start + 1.5 * unit))
+    return start...min(1, start + 1.5 * unit)
+  }
+  func opacity(row: Int) -> Double {
+    let range = fade(row)
+    return interval(range.lowerBound, range.upperBound)
+  }
+}
+
+/// The route positions the *current* surface each frame, while its child
+/// stays at full size, aligned to the top trailing corner.
+struct PlayerPopupLayout {
+  let safe: CGRect
+  let anchor: CGRect
+  let alignRight: Bool
+  let size: CGSize
+  let scrollRange: CGFloat
+
+  init(safe: CGRect, centerX: CGFloat, anchor: CGRect?, content: CGSize) {
+    self.safe = safe
+    let width = max(1, min(safe.width - 16, 280, ceil(max(112, content.width) / 56) * 56))
+    let height = max(1, min(safe.height - 16, content.height))
+    size = CGSize(width: width, height: height)
+    let rect = anchor ?? CGRect(x: safe.midX - width / 2, y: safe.midY - height / 2,
+                                width: width, height: height)
+    self.anchor = rect
+    // A point (Super Chat) uses equal leading and trailing distances.
+    alignRight = rect.width > 0 && rect.midX > centerX
+    scrollRange = max(0, content.height - height)
+  }
+
+  func scrollOffset(rowTop: CGFloat) -> CGFloat {
+    min(scrollRange, max(0, rowTop))
+  }
+
+  /// Each interval is linear. Include exactly the instants when an edge
+  /// reaches the safe area, so a 120 Hz frame can straddle that point
+  /// without rounding the corner or changing the speed of the reveal.
+  func keyTimes(_ slide: PlayerTransition, rows: Int, visible: [Int]) -> [Double] {
+    guard slide.to != slide.from else { return [0, 1] }
+    let frame = PlayerPopupFrame(progress: 0, rows: rows)
+    let roomX = alignRight ? anchor.maxX - safe.minX - 8 : safe.maxX - anchor.minX - 8
+    let roomY = safe.maxY - 8 - anchor.minY
+    var stops = [1.0, 1.0 / 3, frame.unit, frame.heightEnd]
+    if roomX > 0 && roomX < size.width { stops.append(frame.unit * Double(roomX / size.width)) }
+    if roomY > 0 && roomY < size.height { stops.append(frame.heightEnd * Double(roomY / size.height)) }
+    for row in visible {
+      let fade = frame.fade(row)
+      stops.append(contentsOf: [fade.lowerBound, fade.upperBound])
+    }
+    var times: Set<Double> = [0, 1]
+    for stop in stops {
+      let t = (stop / slide.popupRate - slide.from) / (slide.to - slide.from)
+      if t > 0 && t < 1 { times.insert(t) }
+    }
+    return times.sorted()
+  }
+
+  func surface(_ frame: PlayerPopupFrame) -> CGRect {
+    let width = size.width * CGFloat(frame.width)
+    let height = size.height * CGFloat(frame.height)
+    let x = alignRight ? anchor.maxX - width : anchor.minX
+    return CGRect(x: min(safe.maxX - 8 - width, max(safe.minX + 8, x)),
+                  y: min(safe.maxY - 8 - height, max(safe.minY + 8, anchor.minY)),
+                  width: width, height: height)
+  }
+
+  func contentFrame(in rect: CGRect) -> CGRect {
+    CGRect(x: rect.maxX - size.width, y: rect.minY, width: size.width, height: size.height)
   }
 }
 

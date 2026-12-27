@@ -62,6 +62,7 @@ final class PlayerSuperChat: UIControl, UITextViewDelegate {
   private let timestamp = UILabel()
   private let message = SuperChatText()
   private let header = UIButton(type: .custom)
+  private var menuOrigin: CGPoint?
   private let close = UIButton(type: .system)
   private var ticker: Timer?
   private var paused: Int?
@@ -172,8 +173,14 @@ final class PlayerSuperChat: UIControl, UITextViewDelegate {
   }
   @objc private func closePressed() { dismiss("close") }
 
-  @objc private func menuPressed() {
+  func menuAnchor(in window: UIWindow) -> CGRect {
+    let point = menuOrigin ?? convert(CGPoint(x: header.bounds.midX, y: header.bounds.midY), from: header)
+    return CGRect(origin: convert(point, to: window), size: .zero)
+  }
+
+  @objc private func menuPressed(_ sender: UIButton, event: UIEvent?) {
     guard paused == nil else { return }
+    menuOrigin = event?.touches(for: sender)?.first?.location(in: self)
     paused = max(0,deadline - now)
     ticker?.invalidate()
     ticker = nil
@@ -183,6 +190,7 @@ final class PlayerSuperChat: UIControl, UITextViewDelegate {
   func resume(_ values: PlayerMap) {
     guard values["id"] as? Int == id, let pause = paused else { return }
     paused = nil
+    menuOrigin = nil
     deadline = now + pause
     start()
   }

@@ -193,6 +193,11 @@ Future<void> testPoster(void Function(String) record) async {
     'rows': [{'label': '稍后再看', 'enabled': true}],
   });
   await Future<void>.delayed(const Duration(milliseconds: 90));
+  final panel = await view.invokeMapMethod('panelLayout');
+  if (panel == null || panel['padding'] != 8 || panel['height'] != 64 ||
+      (panel['rows'] as List).single != 48 || panel['textLeft'] != 12) {
+    throw StateError('Poster menu row or inset $panel');
+  }
   await view.invokeMethod('closePanel');
   if ((await menu.timeout(const Duration(seconds: 5)))?['index'] != -1) {
     throw StateError('Unintended poster action');
@@ -559,10 +564,34 @@ Future<void> testPlayerMotion(
     'rows': [{'label': '1.5X'}, {'label': '1.0X', 'selected': true}],
   });
   await Future<void>.delayed(const Duration(milliseconds: 340));
+  final speedMenu = await channel.invokeMapMethod('panelLayout');
+  if (speedMenu == null || speedMenu['height'] != 86 || speedMenu['width'] != 112 ||
+      speedMenu['textLeft'] != 30 || speedMenu['padding'] != 8 ||
+      speedMenu['offset'] != 0 || (speedMenu['rows'] as List).any((value) => value != 35)) {
+    throw StateError('Speed popup geometry $speedMenu');
+  }
   await channel.invokeMethod('dismissPanel');
   if ((await popup)?['index'] != -1 || (await state())['panel'] != false) {
     throw StateError('Popup dismissal lost');
   }
+  for (final (id, live, height, left) in [
+    ('qa', false, 35, 15), ('qa', true, 35, 30), ('liveMore', true, 35, 37),
+    ('subtitle', false, 35, 12), ('superChat', true, 38, 12),
+  ]) {
+    final result = channel.invokeMapMethod('panel', {
+      'popup': true, 'anchor': id, 'theme': {'live': live, 'popupSize': 16.25},
+      'rows': [
+        {'label': id, if (id == 'liveMore') ...{'family': Icons.alt_route.fontFamily, 'icon': Icons.alt_route.codePoint}},
+      ],
+    });
+    final layout = await channel.invokeMapMethod('panelLayout');
+    await channel.invokeMethod('closePanel');
+    if ((await result)?['index'] != -1 || layout == null || layout['height'] != height + 16 ||
+        layout['fontSize'] != 16.25 || layout['textLeft'] != left) {
+      throw StateError('Popup style $id live=$live $layout');
+    }
+  }
+  record('Swift anchored menus, scaled type, insets and interrupted dismissal OK');
   final first = channel.invokeMapMethod('panel', {'title': '第一层', 'rows': []});
   await Future<void>.delayed(const Duration(milliseconds: 120));
   await channel.invokeMethod('dismissPanel');

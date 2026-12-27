@@ -489,6 +489,16 @@ extension _IosPlayerActions on _PLVideoPlayerState {
     if (!_activeHud) return false;
     final p = plPlayerController;
     if (widget.onManualStart == null) p.cancelHideTask();
+    final theme = Theme.of(context);
+    final themedMenu = const {
+      'posterMore',
+      'liveMore',
+      'superChat',
+    }.contains(anchor);
+    final popup = theme.popupMenuTheme;
+    final popupColor = themedMenu
+        ? popup.color ?? colorScheme.surfaceContainer
+        : const Color(0xCC000000);
     final shown = await _nativeMenu!.show(
       title,
       rows,
@@ -497,6 +507,16 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       layout: layout,
       theme: {
         ..._barTypography,
+        if (anchor != null) ...{
+          'live': p.isLive,
+          'popupSize': MediaQuery.textScalerOf(context).scale(
+            anchor == 'liveMore' || anchor == 'posterMore' ? 14 : 13,
+          ),
+          'textWeight':
+              (theme.textTheme.labelLarge?.fontWeight?.value ?? 500) ~/ 100 - 1,
+          'highlight': theme.highlightColor.toARGB32(),
+          'splash': theme.splashColor.toARGB32(),
+        },
         'outline': colorScheme.outline.toARGB32(),
         'onPrimary': colorScheme.onPrimary.toARGB32(),
         'onPrimaryContainer': colorScheme.onPrimaryContainer.toARGB32(),
@@ -515,8 +535,14 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       accent: anchor == null ? colorScheme.primary : _primary,
       background: anchor == null
           ? colorScheme.surface
-          : const Color(0xCC000000),
-      foreground: anchor == null ? colorScheme.onSurface : Colors.white,
+          : ElevationOverlay.applySurfaceTint(
+              popupColor,
+              popup.surfaceTintColor,
+              popup.elevation ?? 3,
+            ),
+      foreground: anchor == null || themedMenu
+          ? colorScheme.onSurface
+          : Colors.white,
     );
     if (widget.onManualStart == null &&
         _activeHud &&

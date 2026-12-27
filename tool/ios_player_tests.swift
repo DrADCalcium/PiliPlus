@@ -16,10 +16,70 @@ struct PlayerTests {
     testGeometry()
     testOverlay()
     testControls()
+    testPopupLayout()
     testTiming()
     testBuffer()
     testOverlayRestore()
     print("Native player tests passed")
+  }
+
+  static func testPopupLayout() {
+    // Material PopupMenuButton with six 35 pt items and 8 pt vertical padding.
+    let content = CGSize(width: 88, height: 226)
+    let landscape = PlayerPopupLayout(safe: CGRect(x: 0, y: 0, width: 852, height: 393), centerX: 426,
+                                      anchor: CGRect(x: 700, y: 346, width: 42, height: 34), content: content)
+    let left = PlayerPopupLayout(safe: CGRect(x: 0, y: 0, width: 393, height: 852), centerX: 196.5,
+                                 anchor: CGRect(x: 10, y: 786, width: 42, height: 34), content: content)
+    let short = PlayerPopupLayout(safe: CGRect(x: 20, y: 0, width: 280, height: 192), centerX: 160,
+                                  anchor: CGRect(x: 272, y: 147, width: 42, height: 34), content: content)
+    let enter = PlayerTransition(from: 0, to: 1, now: 0, fullDuration: PlayerMotion.popup)
+    let leave = PlayerTransition(from: 1, to: 0, now: 0, fullDuration: PlayerMotion.popup)
+    let cancel = PlayerTransition(from: 0.4, to: 0, now: 0, fullDuration: PlayerMotion.popup)
+    func sample(_ transition: PlayerTransition, _ ms: Double) -> PlayerPopupFrame {
+      PlayerPopupFrame(progress: transition.popupProgress(at: ms / 1000), rows: 6)
+    }
+    let first = sample(enter, 20)
+    let a = landscape.surface(first), b = left.surface(first)
+    precondition(abs(a.minX - 686) < 0.001 && a.minY == 346 && abs(a.width - 56) < 0.001)
+    precondition(b.minX == 10 && abs(left.contentFrame(in: b).minX + 46) < 0.001)
+    let early = landscape.surface(sample(enter, 50))
+    precondition(abs(early.minY - 337.91666667) < 0.001 && early.maxY == 385)
+    let full = landscape.surface(sample(enter, 300))
+    precondition(full == CGRect(x: 630, y: 159, width: 112, height: 226))
+    precondition(landscape.surface(sample(leave, 125)) == full)
+    precondition(abs(landscape.surface(sample(leave, 200)).minY - 243.75) < 0.001)
+    precondition(abs(sample(cancel, 60).progress - 0.2) < 0.001)
+    precondition(short.surface(sample(enter, 300)) == CGRect(x: 180, y: 8, width: 112, height: 176))
+    precondition(short.scrollOffset(rowTop: 43) == 43 && short.scrollOffset(rowTop: 183) == 50)
+    let touch = PlayerPopupLayout(safe: landscape.safe, centerX: 426,
+                                  anchor: CGRect(x: 520, y: 52, width: 0, height: 0), content: content)
+    precondition(touch.surface(sample(enter, 100)).minX == 520)
+    // Reconstruct CA's piecewise interpolation between the actual keys,
+    // including the change from growing down to sliding up at the edge.
+    for transition in [enter, leave, cancel] {
+      for layout in [landscape, left, short] {
+        let keys = layout.keyTimes(transition, rows: 6, visible: Array(0..<6))
+        precondition(keys.first == 0 && keys.last == 1 && keys.count < 24)
+        func components(_ time: Double) -> [Double] {
+          let frame = sample(transition, time * transition.duration * 1000)
+          let rect = layout.surface(frame)
+          let content = layout.contentFrame(in: rect)
+          precondition(content.size == layout.size && abs(content.maxX - rect.maxX) < 0.001)
+          let surface: [Double] = [Double(content.midX), Double(content.midY), Double(rect.width),
+                                   Double(rect.height), frame.opacity]
+          return surface + (0..<6).map { frame.opacity(row: $0) }
+        }
+        for (a, b) in zip(keys, keys.dropFirst()) {
+          let low = components(a), high = components(b)
+          for fraction in [0.1, 0.5, 0.9] {
+            let actual = components(a + fraction * (b - a))
+            for i in low.indices {
+              precondition(abs(low[i] + fraction * (high[i] - low[i]) - actual[i]) < 0.0001)
+            }
+          }
+        }
+      }
+    }
   }
 
   static func testOverlayRestore() {
