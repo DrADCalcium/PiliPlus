@@ -34,6 +34,66 @@ void main() {
     );
   });
 
+  test('锁屏重建只轮换已出画凭据，不重置同轨预算，旧回调无效', () {
+    final initial = ledger.startChain([hdr125, sdr])!;
+    expect(ledger.reopenAfterSuspension(initial), isNull);
+    final backup = ledger.recordFailure(
+      initial,
+      RecoveryFailure.network,
+      hasBackupAddress: true,
+    ).next!;
+    final stable = ledger.markStable(backup)!;
+    expect(ledger.consumeTrackRenewal(stable.key.track), isTrue);
+
+    final reopened = ledger.reopenAfterSuspension(stable)!;
+    expect(reopened.key, stable.key);
+    expect(reopened.candidate, same(hdr125));
+    expect(reopened.addressPhase, RecoveryAddressPhase.backup);
+    expect(reopened.attemptNumber, stable.attemptNumber);
+    expect(ledger.recordFor(hdr125)?.candidateAttempts, 1);
+    expect(ledger.recordFor(hdr125)?.addressAttempts, 1);
+    expect(ledger.consumeTrackRenewal(stable.key.track), isFalse);
+    expect(ledger.reopenAfterSuspension(stable), isNull);
+    expect(ledger.reopenAfterSuspension(reopened), isNull);
+    expect(ledger.recordFailure(stable, RecoveryFailure.output).accepted, isFalse);
+    expect(ledger.cancel(stable), isFalse);
+    expect(ledger.isBlocked(hdr125), isFalse);
+
+    final decision = ledger.recordFailure(
+      reopened,
+      RecoveryFailure.network,
+      hasBackupAddress: true,
+    );
+    expect(decision.action, RecoveryAction.exhausted);
+    expect(ledger.isBlocked(hdr125), isFalse);
+  });
+
+  test('系统路线重开后传输仍失败，按原策略进入备用输出', () {
+    final system = _candidate(
+      trackId: '125',
+      output: VideoOutputKind.avPlayerLayer,
+    );
+    final first = ledger.markStable(ledger.startChain([system, hdr125])!)!;
+    final reopened = ledger.reopenAfterSuspension(first)!;
+    final decision = ledger.recordFailure(
+      reopened,
+      RecoveryFailure.network,
+      transportBudgetConsumed: true,
+    );
+    expect(decision.action, RecoveryAction.nextCandidate);
+    expect(decision.next?.candidate, same(hdr125));
+    expect(ledger.isBlocked(system), isFalse);
+  });
+
+  test('重建成功后可经历下一次挂起，切换内容后不能再重开旧条目', () {
+    final first = ledger.markStable(ledger.startChain([hdr125])!)!;
+    final second = ledger.markStable(ledger.reopenAfterSuspension(first)!)!;
+    final third = ledger.markStable(ledger.reopenAfterSuspension(second)!)!;
+    expect(ledger.recordFor(hdr125)?.candidateAttempts, 1);
+    ledger.beginContent('content-2', capabilityVersion: 0);
+    expect(ledger.reopenAfterSuspension(third), isNull);
+  });
+
   test('格式或输出失败后，自动 startChain 跳过已失败候选并进入终态', () {
     final first = ledger.startChain([hdr125]);
     expect(first, isNotNull);

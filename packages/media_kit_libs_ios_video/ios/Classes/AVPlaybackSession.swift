@@ -359,6 +359,20 @@ final class AVPlaybackSession {
 
   private var rate_: Float = 1
 
+  // Query the live objects on return from suspension. KVO callbacks can
+  // still be queued and a waiting player can have a non-zero requested rate.
+  func playbackHealth() -> [String: Any] {
+    var health: [String: Any] = [
+      "failed": released || item == nil || player.currentItem !== item
+        || player.status == .failed || item?.status == .failed,
+      "ready": player.status == .readyToPlay && item?.status == .readyToPlay,
+      "playing": player.timeControlStatus == .playing,
+      "waiting": player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+    ]
+    if let at = Self.seconds(player.currentTime()) { health["position"] = Int(at * 1000) }
+    return health
+  }
+
   func play() {
     guard !released, item != nil else { return }
     // iOS 15 has no defaultRate; play() alone would reset the rate to 1.

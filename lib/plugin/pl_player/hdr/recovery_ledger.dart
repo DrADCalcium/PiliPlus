@@ -535,7 +535,18 @@ class RecoveryLedger {
   RecoveryTicket? markStable(RecoveryTicket ticket) {
     if (!_isActive(ticket)) return null;
     if (ticket._stable) return ticket;
-    final stable = RecoveryTicket._(
+    return _rotateTicket(ticket, stable: true);
+  }
+
+  /// 系统挂起后只重建已出画的同一候选。旧会话的迟到失败不能影响新会话，
+  /// 同时保留已消耗的地址、续期与格式回退预算。
+  RecoveryTicket? reopenAfterSuspension(RecoveryTicket ticket) {
+    if (!_isActive(ticket) || !ticket._stable) return null;
+    return _rotateTicket(ticket, stable: false);
+  }
+
+  RecoveryTicket _rotateTicket(RecoveryTicket ticket, {required bool stable}) {
+    final next = RecoveryTicket._(
       key: ticket.key,
       candidate: ticket.candidate,
       attemptNumber: ticket.attemptNumber,
@@ -543,10 +554,10 @@ class RecoveryLedger {
       session: _session,
       chain: _chain,
       attempt: ++_attemptSeq,
-      stable: true,
+      stable: stable,
     );
-    _active = stable;
-    return stable;
+    _active = next;
+    return next;
   }
 
   /// 取消当前尝试并停止该链，不写入格式失败记录。

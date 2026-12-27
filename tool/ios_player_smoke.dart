@@ -13,6 +13,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:PiliPlus/common/widgets/svg/play_icon.dart' show RenderPlay;
+import 'package:PiliPlus/plugin/pl_player/ios_native/foreground_recovery.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
@@ -1325,8 +1326,8 @@ Future<void> testSystem(String docs, void Function(String) record) async {
   for (final file in [true, false]) {
     final input = file ? LocalSystemInput.tryCreate('$docs/sdr.mp4')! :
         (await paired('avc')).input;
-    final session = SystemPlayerSession.create(input, host);
-    final state = session.state;
+    var session = SystemPlayerSession.create(input, host);
+    var state = session.state;
     final name = file ? 'file' : 'dual-track HLS';
     void mount(int generation) {
       runApp(Directionality(
@@ -1433,6 +1434,71 @@ Future<void> testSystem(String docs, void Function(String) record) async {
         throw StateError('AVPlayer $name state lost on remount');
       }
       record('AVPlayer $name open, 1.25x, pause, seek and single-layer remount OK');
+
+      if (!file) {
+        // Inject a terminal failure at the same boundary as the Dart error
+        // listener. Both the old and the replacement HLS leases are real.
+        final old = session;
+        final trip = IosForegroundRecovery(
+          session: old.id,
+          position: state.position,
+          wantsPlay: false,
+        )..leave(hidden: true)..fail();
+        final decision = await trip.resume(
+          current: () => !old.released,
+          read: old.playbackHealth,
+          activate: () async => throw StateError('Unexpected audio activation'),
+          play: () async => throw StateError('Unexpected old-item playback'),
+        );
+        if (decision != IosReturnAction.reopen || trip.wantsPlay) {
+          throw StateError('Failed HLS item was not retired in paused state');
+        }
+        await old.release();
+        session = SystemPlayerSession.create((await paired('avc')).input, host);
+        state = session.state;
+        mount(3);
+        await session.open(start: trip.position);
+        await ready(0);
+        await session.setVolume(0);
+        final health = await session.playbackHealth();
+        if (!old.released || session.id == old.id || !health.ready ||
+            health.playing || health.failed ||
+            (health.position - trip.position).inMilliseconds.abs() > 220) {
+          throw StateError('Failed to restore paused HLS item: $health');
+        }
+        await checkFrame(red: true);
+        record('AVPlayer injected failure, fresh dual-track HLS lease and paused frame OK');
+      }
+
+      // Exercise the production bridge and watchdog without synthesizing
+      // system notifications or claiming hardware lock-screen coverage.
+      // The HLS fixture lasts two seconds, with the clock now at 800 ms.
+      await session.setRate(0.25);
+      for (final intent in [false, true]) {
+        final trip = IosForegroundRecovery(
+          session: session.id,
+          position: state.position,
+          wantsPlay: intent,
+        )..leave(hidden: true);
+        var starts = 0;
+        final decision = await trip.resume(
+          current: () => !session.released,
+          read: session.playbackHealth,
+          activate: () async => true,
+          play: () async {
+            starts++;
+            await session.play();
+          },
+        );
+        final health = await session.playbackHealth();
+        if (decision != IosReturnAction.healthy || health.failed || !health.ready ||
+            starts != (intent ? 1 : 0) || health.playing != intent ||
+            (intent && health.position.inMilliseconds <= 950)) {
+          throw StateError('Unexpected $name return $intent: $decision $starts $health');
+        }
+      }
+      await session.pause();
+      record('AVPlayer $name foreground bridge, paused intent and advancing clock OK');
     } finally {
       await session.release();
       await session.release();

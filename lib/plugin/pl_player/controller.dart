@@ -34,6 +34,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/foreground_recovery.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
@@ -659,6 +660,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _lastIosSystemPlaying = false;
   bool _iosAudioInterrupted = false;
   int? _iosBackgroundPauseSession;
+  int? _iosManualPauseSession;
   int? _iosInterruptSession;
   int _iosIntentRevision = 0;
   int? _iosPrerollSession;
@@ -750,6 +752,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   void _onIosAudioInterruption(IosAudioInterruptionEvent event) {
     if (event.begin) {
+      _iosReturn?.invalidate();
       _iosAudioInterrupted = true;
       _clearIosAutoPipAttempt();
       if (event.type != IosAudioInterruptionType.duck) {
@@ -771,6 +774,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     if (!event.shouldResume) {
       _iosInterruptSession = null;
+      if (event.type != IosAudioInterruptionType.duck) {
+        _iosReturn?.wantsPlay = false;
+        _iosManualPauseSession = _session;
+      }
     }
     unawaited(_handleIosInterruptionEnded(event.shouldResume));
     if (!event.shouldResume && event.type == IosAudioInterruptionType.duck) {
@@ -780,6 +787,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   void _onIosAudioRouteChange(IosAudioRouteChangeEvent event) {
     if (event.noisy) {
+      _iosManualPauseSession = _session;
+      _iosReturn?.wantsPlay = false;
+      _iosBackgroundPauseSession = null;
       _iosInterruptSession = null;
       return;
     }
@@ -793,6 +803,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       unawaited(monitor.refresh(force: true).then<void>((_) {}));
     }
     if (_playerCount == 0 || !hasEngine) return;
+    if (_iosReturn case final pending? when pending.backgrounded || pending.failed) {
+      _iosInterruptSession = null;
+      if (visible) return _recoverIosReturn(pending);
+      return;
+    }
     if (enginePlaying || playerStatus.isPlaying) {
       unawaited(audioSessionHandler?.setActive(true) ?? Future.value());
       return;
@@ -829,11 +844,119 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     return play();
   }
 
+  bool Function(Duration position, bool play)? _iosReopen;
+  IosForegroundRecovery? _iosReturn;
+  // A display refresh must not cancel an in-flight open or its stable ticket.
+  bool get isRecoveringIosForeground =>
+      _iosReturn?.backgrounded == true || (_processing && _iosReopen != null);
+
+  void _discardIosReturn() {
+    _iosReturn?.invalidate();
+    _iosReturn = null;
+  }
+
+  // An explicit command takes precedence over the captured play intent. A
+  // latched failure still needs a fresh item even if the user now wants pause.
+  void _updateIosReturnIntent({bool? play, Duration? seek}) {
+    final pending = _iosReturn;
+    if (pending == null) return;
+    if (play != null) pending.wantsPlay = play;
+    if (seek != null) pending.position = seek;
+    if (!visible) return;
+    if (!pending.failed) {
+      _discardIosReturn();
+    } else {
+      unawaited(_recoverIosReturn(pending));
+    }
+  }
+
+  void _rememberIosReturn(AppLifecycleState state) {
+    if (_iosReopen == null || _processing || _playerCount == 0 ||
+        (_system == null && _iosMount == null) || !_isCurrVideoPage ||
+        isVerificationSession || _isIosEdrPrerolling || _iosPlayIntentDeferred ||
+        _completionReported || playerStatus.isCompleted || isLive ||
+        onlyPlayAudio.value || isIosPipActive) {
+      return;
+    }
+    // Inactive may arrive before the system pauses AVPlayer. Only arm the
+    // watchdog once we actually leave the foreground, not for Control Center.
+    (_iosReturn ??= IosForegroundRecovery(
+      session: _session,
+      position: currentPosition,
+      wantsPlay: _iosManualPauseSession != _session &&
+          (_wantsPlaybackContinue ||
+              _iosInterruptSession == _session ||
+              _iosBackgroundPauseSession == _session),
+    )).leave(hidden: state != AppLifecycleState.inactive);
+  }
+
+  bool _deferIosReturnFailure() {
+    final pending = _iosReturn;
+    if (pending == null || pending.session != _session ||
+        _processing || isIosPipActive || !_isCurrVideoPage) {
+      return false;
+    }
+    pending
+      ..remember(currentPosition)
+      ..fail();
+    return true;
+  }
+
+  Future<void> _recoverIosReturn(IosForegroundRecovery pending) async {
+    final reopen = _iosReopen;
+    final owner = _playOwner;
+    final system = _system;
+    final mount = _iosMount;
+    final player = _videoPlayerController;
+    bool current() => identical(_iosReturn, pending) &&
+        pending.session == _session && _playerCount > 0 &&
+        owner == _playOwner && _isCurrVideoPage && visible &&
+        !_processing && !_completionReported && !isIosPipHolding &&
+        !_iosAudioInterrupted && _iosInterruptSession == null;
+    if (reopen == null || !current()) return;
+    // The pause command was queued before this health read. A delayed
+    // acknowledgement must not re-pause or restore the item a second time.
+    ++_iosIntentRevision;
+    _iosBackgroundPauseSession = null;
+    final action = await pending.resume(
+      current: current,
+      read: () async {
+        if (system != null) return system.playbackHealth();
+        return (
+          position: currentPosition,
+          playing: player?.state.playing == true,
+          waiting: player?.state.buffering == true,
+          ready: mount?.presented == true,
+          failed: player == null || mount == null,
+        );
+      },
+      activate: () => audioSessionHandler?.setActive(true) ?? Future.value(true),
+      play: () async {
+        if (system != null) {
+          await system.play();
+        } else {
+          await player?.play();
+        }
+      },
+    );
+    if (action == .cancelled || !current()) return;
+    _discardIosReturn();
+    if (action == .reopen || pending.failed) {
+      reopen(pending.position, pending.wantsPlay);
+    } else if (pending.wantsPlay && enginePlaying && !playerStatus.isPlaying) {
+      // A fast pause + play may be coalesced into one native KVO update.
+      playerStatus = .playing;
+      _stopWakeLockTimer();
+      _updatePlaybackState();
+    }
+  }
+
   void onIosAppLifecycle(AppLifecycleState state) {
     if (!Platform.isIOS) return;
     if (_lastIosLifecycleState == state) return;
     _lastIosLifecycleState = state;
     visible = state == AppLifecycleState.resumed;
+    if (!visible) _rememberIosReturn(state);
     switch (state) {
       case AppLifecycleState.resumed:
         _clearIosAutoPipAttempt();
@@ -862,10 +985,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     if (_playerCount == 0 || !hasEngine) return;
     if (isIosPipHolding) {
+      _discardIosReturn();
       if (enginePlaying || playerStatus.isPlaying) {
         unawaited(audioSessionHandler?.setActive(true) ?? Future.value());
       }
       return;
+    }
+    if (_iosReturn case final pending?) {
+      if (pending.backgrounded || pending.failed) {
+        return _recoverIosReturn(pending);
+      }
+      _discardIosReturn();
     }
     if (enginePlaying || playerStatus.isPlaying) {
       if (!_iosAudioInterrupted) {
@@ -889,13 +1019,28 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (!Platform.isIOS || _playerCount == 0) return;
     if (continuePlayInBackground.value || isIosPipHolding) return;
     if (!enginePlaying && !playerStatus.isPlaying) return;
-    if (_iosInterruptSession != null) return;
+    if (_iosInterruptSession != null ||
+        _iosManualPauseSession == _session ||
+        _iosBackgroundPauseSession == _session) {
+      return;
+    }
     final session = _session;
     final revision = ++_iosIntentRevision;
-    if (_system case final system?) {
-      await system.pause();
-    } else {
-      await _videoPlayerController?.pause();
+    // Remember intent before the command, independently of KVO delivery.
+    if (_isCurrVideoPage && !_iosAudioInterrupted) {
+      _iosBackgroundPauseSession = session;
+    }
+    try {
+      if (_system case final system?) {
+        await system.pause();
+      } else {
+        await _videoPlayerController?.pause();
+      }
+    } on Object {
+      if (session == _session && revision == _iosIntentRevision) {
+        _deferIosReturnFailure();
+      }
+      return;
     }
     if (session != _session || _playerCount == 0) return;
     if (revision != _iosIntentRevision) return;
@@ -911,9 +1056,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     if (!_isCurrVideoPage) return;
     audioSessionHandler?.setActive(false);
-    if (!enginePlaying && !playerStatus.isPlaying) {
-      _iosBackgroundPauseSession = session;
-    }
   }
 
   void _tryStartIosAutoPip() {
@@ -3266,6 +3408,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
     final session = ++_session;
+    _discardIosReturn();
+    _iosReopen = null;
     _resetIosPrerollTracking();
     final previousSelection = _reportSelection;
     final previousSource = _reportDataSource;
@@ -3515,6 +3659,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (_isIosEdrPrerolling) return;
     if (_completionReported) return;
     _completionReported = true;
+    _discardIosReturn();
+    _iosBackgroundPauseSession = null;
     playerStatus = .completed;
     _startWakeLockTimer();
     for (final element in _engineStatusListeners.toList()) {
@@ -3556,13 +3702,16 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     switch (name) {
       case 'playing':
         final playing = state.playing;
+        if (playing && state.pipActive) _iosManualPauseSession = null;
         final wasSystemPlaying = _lastIosSystemPlaying;
         _lastIosSystemPlaying = playing;
         if (playing) {
           _playbackStarted = true;
           playerStatus = .playing;
-          _iosBackgroundPauseSession = null;
-          _iosInterruptSession = null;
+          if (visible || isIosPipActive) {
+            _iosBackgroundPauseSession = null;
+            _iosInterruptSession = null;
+          }
           _stopWakeLockTimer();
           _updatePlaybackState();
           WakelockPlus.enable();
@@ -3598,6 +3747,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       case 'position':
         // The progress bar and time label read [position] directly.
         position.value = state.position.inSeconds;
+        _iosReturn?.remember(state.position);
         if (!notifyPage) return;
         for (final element in _positionListeners.toList()) {
           element(state.position);
@@ -3630,7 +3780,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         final cleanedError = _reportCleanLine(state.error);
         final reason = cleanedError.isEmpty ? '系统播放器错误' : cleanedError;
         // During open the awaiting caller reports the failure itself.
-        if (_processing) return;
+        if (_processing || _deferIosReturnFailure()) return;
         _outputFailure = reason;
         final failure = identical(system, _systemFailureSession)
             ? _systemFailureHandler
@@ -3674,6 +3824,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _clearIosAutoPipAttempt();
     }
     if (active) {
+      _discardIosReturn();
       _iosSystemAutoPipArmed = false;
       _iosEdrAutoPipArmed = false;
     }
@@ -3899,6 +4050,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   Future<void> _queueClose() {
+    _discardIosReturn();
+    _iosReopen = null;
     _openingOwner = null;
     _resetIosPrerollTracking();
     _iosMount?.cancel();
@@ -4012,8 +4165,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     RecoveryFailure? fallbackFailure,
     PlaybackFallbackReason? fallbackCategory,
     PlaybackAttemptStage fallbackStage = PlaybackAttemptStage.startup,
+    bool Function(Duration position, bool play)? onIosReopen,
   }) async {
     final session = ++_session;
+    _discardIosReturn();
+    _iosReopen = onIosReopen;
     _resetIosPrerollTracking();
     final existingContext = reportContext;
     final context =
@@ -4352,9 +4508,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             if (playbackSpeed != 1) await setPlaybackSpeed(playbackSpeed);
             if (!current()) return;
             _throwIfSystemFailed();
-            if (_autoPlay) {
-              await play();
-              if (!current()) return;
+            if (_autoPlay && _iosManualPauseSession != session) {
+              if (onIosReopen != null && _iosAudioInterrupted) {
+                _iosInterruptSession = session;
+              } else if (onIosReopen != null && !visible &&
+                  !continuePlayInBackground.value && !isIosPipHolding) {
+                // The user may lock again while a replacement is opening.
+                _iosBackgroundPauseSession = session;
+              } else {
+                await play();
+                if (!current()) return;
+              }
             }
             _throwIfSystemFailed();
             // 就绪只代表条目和图层可显示，不写入原生杜比视界结论。
@@ -4376,6 +4540,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                 session,
                 (reason) {
                   if (!current() || !identical(_iosMount, attemptMount)) return;
+                  if (_deferIosReturnFailure()) return;
                   _outputFailure = reason;
                   _dolbyFallbackReason = reason;
                   final failure = _classifyRecoveryFailure(null, reason);
@@ -4670,6 +4835,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (_session == session) _openingOwner = null;
       _processing = false;
       done.complete();
+      if (current() && !visible && onIosReopen != null &&
+          dataStatus.value == DataStatus.loaded) {
+        _rememberIosReturn(_lastIosLifecycleState ?? AppLifecycleState.paused);
+      }
       if (current() && _iosPlayIntentDeferred) {
         unawaited(_applyDeferredIosPlayIntent());
       }
@@ -5215,6 +5384,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       /// position
       stream.position.listen((Duration position) {
         if (!publish()) return;
+        _iosReturn?.remember(position);
         final posInSeconds = position.inSeconds;
 
         if (posInSeconds != this.position.value) {
@@ -5284,7 +5454,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
                   event.startsWith("Cannot open") ||
                   event.startsWith("Can not open"));
           if (!isNetwork && !isCodec && !isContainer) return;
-          if (recoveryReported) return;
+          if (recoveryReported || _deferIosReturnFailure()) return;
           recoveryReported = true;
           final expired =
               event.contains('403') ||
@@ -5374,6 +5544,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 跳转至指定位置
   Future<void> seekTo(Duration position) async {
     if (_playerCount == 0) return;
+    _updateIosReturnIntent(seek: position);
     final session = _session;
 
     _heartDuration = position.inSeconds;
@@ -5435,6 +5606,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
     if (!hasEngine) return;
+    _iosManualPauseSession = null;
+    _updateIosReturnIntent(play: true);
     final session = _session;
     // 播放时自动隐藏控制条
     if (hideControls) controls = false;
@@ -5465,6 +5638,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
+    if (!isInterrupt) {
+      // A lock can arrive between the user's tap and the native pause event.
+      _iosManualPauseSession = _session;
+      _updateIosReturnIntent(play: false);
+    }
     final session = _session;
     if (_isIosEdrPrerolling || _iosPlayIntentDeferred) {
       ++_iosIntentRevision;

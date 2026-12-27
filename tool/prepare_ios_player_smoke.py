@@ -14,6 +14,7 @@ def prepare(host: Path) -> None:
     language = packages["PiliPlus"]["languageVersion"]
     source = root / "lib/plugin/pl_player"
     modules = [
+        "ios_native/foreground_recovery.dart",
         "ios_native/mpv_player.dart", "ios_native/player_wire.dart", "ios_native/options.dart",
         "ios_native/playback_route.dart", "ios_native/presentation.dart", "output/subtitle_clock.dart",
         "ios_native/sdr_output.dart", "ios_native/viewport.dart", "ios_native/native_dash.dart",

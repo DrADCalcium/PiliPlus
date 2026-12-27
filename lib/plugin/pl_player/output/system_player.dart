@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/foreground_recovery.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/player_wire.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/viewport.dart';
@@ -519,6 +520,18 @@ final class SystemPlayerSession {
       state.pipRestoreRequestId = null;
     }
     return accepted;
+  }
+
+  Future<IosPlaybackHealth> playbackHealth() async {
+    final snapshot = await _call<Map>('playbackHealth');
+    return (
+      position: _ms(snapshot?['position']) ?? state.position,
+      playing: snapshot?['playing'] == true,
+      waiting: snapshot?['waiting'] == true,
+      ready: snapshot?['ready'] == true && snapshot?['layerReady'] == true,
+      failed: _released || state.error != null ||
+          snapshot == null || snapshot['failed'] == true,
+    );
   }
 
   Future<Map?> performance() => _call<Map>('performance');

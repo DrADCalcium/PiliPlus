@@ -408,6 +408,14 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
       let fit = args["fit"] as? String ?? "contain"
       for host in hosts.values where host.boundSession == id { host.setGravity(fit) }
       result(nil)
+    case "playbackHealth":
+      guard let session else { return result(nil) }
+      var health = session.playbackHealth()
+      health["layerReady"] = hosts.values.contains {
+        $0.boundSession == session.id && $0.playerLayer.player === session.player
+          && $0.playerLayer.isReadyForDisplay
+      }
+      result(health)
     case "performance": result(session?.performance())
     case "evidence":
       guard let session else {

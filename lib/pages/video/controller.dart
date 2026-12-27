@@ -2482,7 +2482,8 @@ class VideoDetailController extends GetxController
       final activePlaying =
           ctx != null &&
           _iosRecoveryContentMatches(ctx) &&
-          plPlayerController.enginePlaying;
+          (plPlayerController.enginePlaying ||
+              plPlayerController.isRecoveringIosForeground);
       if (activePlaying) {
         // 稳定播放中不抢占当前输出，也不让账本作废仍在使用的运行期票据；
         // 等下次失败、显式重试或重新选轨时再采用新能力版本重算。
@@ -3962,6 +3963,27 @@ class VideoDetailController extends GetxController
       );
     }
 
+    bool reopenAfterSuspension(Duration at, bool play) {
+      if (!initialized || runtimeForwarded || !_pageShown || !attemptCurrent()) {
+        return false;
+      }
+      final active = _iosActiveRecoveryFor(ctx, run, attemptSeq, ticket);
+      if (active == null) return false;
+      final next = _iosRecovery.reopenAfterSuspension(active.ticket);
+      if (next == null) return false;
+      // Retire callbacks from the suspended item before the new open. Reuse
+      // the selected track (including any renewed URLs) and the same budget.
+      runtimeForwarded = true;
+      _activeIosRecovery = null;
+      ctx
+        ..position = at
+        ..wasPlaying = play;
+      _playbackIntent = play;
+      ctx.report.restartOpenTimer();
+      unawaited(_driveIosRecovery(ctx, next, run, initialPending: attempt));
+      return true;
+    }
+
     final source = NetworkSource(
       selection: attempt.selection,
       onRecoveryFailure: handleFailure,
@@ -3976,6 +3998,7 @@ class VideoDetailController extends GetxController
             source,
             videoOwner: videoPlayerKey,
             autoplay: ctx.wasPlaying,
+            onIosReopen: reopenAfterSuspension,
             seekTo: ctx.position,
             duration: data.timeLength == null
                 ? null
@@ -4728,6 +4751,15 @@ class VideoDetailController extends GetxController
         bvid: bvid,
         cid: cid.value,
         autoplay: shouldPlay,
+        onIosReopen: !isFileSource || !Platform.isIOS ? null : (at, play) {
+          if (!initialized || !_pageShown || !current()) return false;
+          defaultST = playedTime = at;
+          unawaited(playerInit(
+            autoplay: play,
+            sameTrackMpvPosition: cachedSystemActive ? null : at,
+          ));
+          return true;
+        },
         videoOwner: videoPlayerKey,
         epid: isUgc ? null : epId,
         seasonId: isUgc ? null : seasonId,
