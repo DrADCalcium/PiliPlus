@@ -29,6 +29,12 @@ extension _IosEpisodes on _PLVideoPlayerState {
       accent: _primary,
       foreground: colorScheme.onSurface,
       background: colorScheme.surface,
+      theme: {
+        ..._barTypography,
+        'font14': MediaQuery.textScalerOf(context).scale(14),
+        'outline': colorScheme.outline.toARGB32(),
+        'variant': colorScheme.onSurfaceVariant.toARGB32(),
+      },
       load: load,
       previous: previous,
       downloads: downloads,

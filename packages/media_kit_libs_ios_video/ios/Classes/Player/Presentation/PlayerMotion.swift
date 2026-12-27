@@ -12,9 +12,21 @@ enum PlayerMotion {
   static let panel = 0.350
   static let popup = 0.300
   static let dialog = 0.150
+  static let tab = 0.300
   static let hold = 0.200
   static let triple = 1.200
   static let tripleReverse = 0.400
+
+  // Material TabIndicatorAnimation.elastic moves the leading and trailing
+  // edges independently. In a drag the controller value comes from touch.
+  static func tabIndicator(_ from: CGRect, _ to: CGRect, _ fraction: CGFloat) -> CGRect {
+    let angle = min(1, max(0, fraction)) * .pi / 2
+    let fast = sin(angle), slow = 1 - cos(angle)
+    let forward = to.midX > from.midX
+    let left = from.minX + (to.minX - from.minX) * (forward ? slow : fast)
+    let right = from.maxX + (to.maxX - from.maxX) * (forward ? fast : slow)
+    return CGRect(x: left, y: from.minY, width: max(0, right - left), height: from.height)
+  }
 
   static func inverseEaseInOut(_ position: Double) -> Double {
     if position <= 0 || position >= 1 { return min(1, max(0, position)) }

@@ -28,6 +28,14 @@ struct PlayerBarGeometry {
     return 65 + stack
   }
 
+  // Match the tangent of the Flutter fl_chart line at each data point.
+  // The initial point has no incoming segment, and the final point is
+  // repeated as the last neighbour.
+  static func trendTangent(previous: CGPoint, next: CGPoint) -> CGPoint {
+    let factor: CGFloat = 0.35 / 2
+    return CGPoint(x: (next.x - previous.x) * factor, y: (next.y - previous.y) * factor)
+  }
+
   static func thinBar(_ policy: String, full: Bool, controls: Bool, seeking: Bool, live: Bool) -> Bool {
     guard !live && !controls else { return false }
     if seeking { return true }

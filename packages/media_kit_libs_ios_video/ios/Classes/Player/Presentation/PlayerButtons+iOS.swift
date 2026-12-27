@@ -90,6 +90,7 @@ final class PlayerButton: UIControl {
   private(set) var itemWidth: CGFloat = 0
   private(set) var loadedIcon = false
   private var item = PlayerMap()
+  var selectedAction: Bool { item.flag("selected") }
   private var tripleMotion: PlayerTransition?
   private var ink: PlayerInk?
   private(set) var playGlyph: PlayerPlayGlyph?
@@ -115,7 +116,7 @@ final class PlayerButton: UIControl {
     if id == "like" && item.flag("long") {
       addTarget(self, action: #selector(tripleDown), for: .touchDown)
       addTarget(self, action: #selector(tripleUp), for: .touchUpInside)
-      addTarget(self, action: #selector(tripleCancel), for: [.touchCancel, .touchUpOutside])
+      addTarget(self, action: #selector(cancelTriple), for: [.touchCancel, .touchUpOutside])
     } else {
       addTarget(self, action: #selector(tap), for: .touchUpInside)
       if item.flag("long") {
@@ -207,13 +208,13 @@ final class PlayerButton: UIControl {
   @objc private func tripleUp() {
     if pressed { pressed = false; action(id, "release") }
   }
-  @objc private func tripleCancel() {
+  @objc func cancelTriple() {
     if pressed { pressed = false; action(id, "cancel") }
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil && id == "like" { tripleCancel() }
+    if window == nil && id == "like" { cancelTriple() }
   }
 
   @objc private func tap() { if !pressed && isEnabled { action(id, "tap") } }

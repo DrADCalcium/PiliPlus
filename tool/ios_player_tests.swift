@@ -151,6 +151,21 @@ struct PlayerTests {
     precondition(abs(popup.opacity - 0.6) < 0.0001 && popup.opacity(row: 2) == 0)
     precondition(popup.opacity(row: 0) > 0 && popup.opacity(row: 0) < 1)
     precondition(PlayerPopupFrame(progress: 1, rows: 6).opacity(row: 5) == 1)
+    let aTab = CGRect(x: 20, y: 45, width: 32, height: 3)
+    let bTab = CGRect(x: 116, y: 45, width: 64, height: 3)
+    for ratio in stride(from: CGFloat(0), through: 1, by: 0.05) {
+      let forward = PlayerMotion.tabIndicator(aTab, bTab, ratio)
+      let reverse = PlayerMotion.tabIndicator(bTab, aTab, 1 - ratio)
+      precondition(abs(forward.minX - reverse.minX) < 0.001 && abs(forward.maxX - reverse.maxX) < 0.001)
+      precondition(forward.minX >= 19.999 && forward.maxX <= 180.001 && forward.height == 3)
+    }
+    precondition(PlayerMotion.tabIndicator(aTab, bTab, 0.5).width > bTab.width)
+    let tangent = PlayerBarGeometry.trendTangent(previous: CGPoint(x: 0, y: 12),
+                                                next: CGPoint(x: 40, y: 2))
+    precondition(abs(tangent.x - 7) < 0.0001 && abs(tangent.y + 1.75) < 0.0001)
+    let tail = PlayerBarGeometry.trendTangent(previous: CGPoint(x: 20, y: 12),
+                                             next: CGPoint(x: 40, y: 12))
+    precondition(abs(tail.x - 3.5) < 0.0001 && tail.y == 0)
     let small = PlayerBarGeometry(available: 400, leading: 190, trailing: 310, titled: false)
     precondition(small.scale == 0.8 && small.right == 152)
     let wide = PlayerBarGeometry(available: 700, leading: 160, trailing: 200, titled: true)

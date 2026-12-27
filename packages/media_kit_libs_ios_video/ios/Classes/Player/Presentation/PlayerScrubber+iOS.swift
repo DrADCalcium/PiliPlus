@@ -35,7 +35,7 @@ final class PlayerScrubber: UIControl {
   private var preview: Double?
   var current: Double { preview ?? position }
   var onSeek: ((String, Double) -> Void)?
-  var thin = false { didSet { if thin != oldValue { setNeedsDisplay() } } }
+  var thin = false { didSet { if thin != oldValue { markers.contents = nil; setNeedsDisplay() } } }
   var accent = UIColor.white
   private var segments = [PlayerMap]()
   private var chapters = [PlayerMap]()
@@ -44,6 +44,7 @@ final class PlayerScrubber: UIControl {
   var hasChapters: Bool { !chapters.isEmpty }
   var hasTrend: Bool { !trend.isEmpty }
   var trackY: CGFloat { bounds.height - (thin ? 2.5 : 7) }
+  private let markers = CALayer()
   private let thumb = CAShapeLayer()
   private let glow = CAShapeLayer()
 
@@ -55,6 +56,8 @@ final class PlayerScrubber: UIControl {
     accessibilityIdentifier = "player.progress"
     accessibilityLabel = "播放进度"
     accessibilityTraits = .adjustable
+    contentMode = .redraw
+    layer.addSublayer(markers)
     layer.addSublayer(glow)
     layer.addSublayer(thumb)
   }
@@ -67,6 +70,7 @@ final class PlayerScrubber: UIControl {
     chapters = state["chapters"] as? [PlayerMap] ?? []
     trend = (state["trend"] as? [NSNumber] ?? []).map { CGFloat($0.doubleValue) }
     maxTrend = trend.max() ?? 0
+    markers.contents = nil
     setNeedsDisplay()
   }
 
@@ -137,7 +141,8 @@ final class PlayerScrubber: UIControl {
     defer { CATransaction.commit() }
     thumb.isHidden = total <= 0
     glow.isHidden = thin || preview == nil || total <= 0
-    guard let ctx = UIGraphicsGetCurrentContext(), total > 0 else { return }
+    markers.isHidden = total <= 0 || (chapters.isEmpty && trend.isEmpty && segments.isEmpty)
+    guard total > 0, bounds.width > 0, bounds.height > 0 else { return }
     let width = bounds.width
     let y = trackY
     func ratio(_ time: Double) -> CGFloat {
@@ -151,6 +156,22 @@ final class PlayerScrubber: UIControl {
     bar(ratio(buffered), accent.withAlphaComponent(0.4))
     let x = ratio(current)
     bar(x, accent)
+    // Chapters and the trend are static while the playhead moves. Redraw
+    // only on data, size or scale changes, including a fullscreen rotation.
+    if !markers.isHidden && (markers.contents == nil || markers.bounds.size != bounds.size ||
+                             markers.contentsScale != contentScaleFactor) {
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = contentScaleFactor
+      markers.frame = bounds
+      markers.contentsScale = contentScaleFactor
+      markers.contents = UIGraphicsImageRenderer(size: bounds.size, format: format).image {
+        self.drawMarkers($0.cgContext, width: width, y: y)
+      }.cgImage
+    }
+    drawThumb(x: x, y: y)
+  }
+
+  private func drawMarkers(_ ctx: CGContext, width: CGFloat, y: CGFloat) {
     for item in segments {
       let start = width * CGFloat(item.value("start"))
       let end = width * CGFloat(item.value("end"))
@@ -186,14 +207,19 @@ final class PlayerScrubber: UIControl {
     if maxTrend > 0 && trend.count > 1 {
       let base = y - (chapters.isEmpty ? 1.75 : 16.75)
       let curve = UIBezierPath()
-      var last = CGPoint(x: 0, y: base - 12 * trend[0] / maxTrend)
+      func point(_ i: Int) -> CGPoint {
+        CGPoint(x: CGFloat(i) * width / CGFloat(trend.count - 1), y: base - 12 * trend[i] / maxTrend)
+      }
+      var last = point(0)
+      var tangent = CGPoint.zero
       curve.move(to: last)
       for i in 1..<trend.count {
-        let next = CGPoint(x: CGFloat(i) * width / CGFloat(trend.count - 1), y: base - 12 * trend[i] / maxTrend)
-        let mid = (last.x + next.x) / 2
-        curve.addCurve(to: next, controlPoint1: CGPoint(x: mid, y: last.y),
-                       controlPoint2: CGPoint(x: mid, y: next.y))
-        last = next
+        let current = point(i)
+        let first = CGPoint(x: last.x + tangent.x, y: last.y + tangent.y)
+        tangent = PlayerBarGeometry.trendTangent(previous: last, next: point(min(i + 1, trend.count - 1)))
+        let second = CGPoint(x: current.x - tangent.x, y: current.y - tangent.y)
+        curve.addCurve(to: current, controlPoint1: first, controlPoint2: second)
+        last = current
       }
       curve.lineWidth = 1
       accent.setStroke()
@@ -204,6 +230,9 @@ final class PlayerScrubber: UIControl {
       accent.withAlphaComponent(0.4).setFill()
       curve.fill()
     }
+  }
+
+  private func drawThumb(x: CGFloat, y: CGFloat) {
     let radius: CGFloat = thin ? 2.5 : 7
     // Keep the entire thumb and 25 pt drag halo visible at both ends.
     // The render box clips draw(_:) to the track. Sublayers can overhang it.

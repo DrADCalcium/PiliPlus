@@ -28,7 +28,9 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
   private var autoNext = true
   private var reversed = Set<Int>()
   private var offsets = [Int: CGFloat]()
-  private var tabButtons = [UIButton]()
+  private var pager: PlayerTabs?
+  private var previewPage = 0
+  private var previewItems = [PlayerMap]()
   private var items = [PlayerMap]()
   private var controls = [UIButton]()
   private let foreground: UIColor
@@ -65,21 +67,13 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
       controls.append(button)
       toolbar.addSubview(button)
     }
-    var x: CGFloat = 8
     if groups.count > 1 {
-      for (i, tab) in groups.enumerated() {
-        let button = UIButton(type: .system)
-        button.tag = i
-        button.setTitle(tab.string("title"), for: .normal)
-        button.addTarget(self, action: #selector(switchTab(_:)), for: .touchUpInside)
-        let w = min(200,max(56,button.intrinsicContentSize.width + 24))
-        button.frame = CGRect(x: x,y: 0,width: w,height: 42)
-        x += w
-        strip.addSubview(button)
-        tabButtons.append(button)
-      }
+      let pager = PlayerTabs(strip: strip, table: table, groups: groups, rank: rank,
+                             accent: accent, foreground: foreground, theme: options["theme"] as? PlayerMap ?? [:])
+      pager.prepare = { [weak self] index in self?.preview(index) }
+      pager.commit = { [weak self] index in self?.select(index) }
+      self.pager = pager
     }
-    strip.contentSize = CGSize(width: x + 8,height: 42)
     if options.flag("load") {
       load.frame = CGRect(x: 0,y: 0,width: 200,height: 46)
       load.tintColor = accent
@@ -137,17 +131,21 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
     let width = min(max(36,title.intrinsicContentSize.width),max(36,w * 0.32))
     title.frame.size.width = width
     toolbar.frame = CGRect(x: width + 18, y: 0, width: max(1,w - width - 64), height: 45)
-    let h: CGFloat = tabs.count > 1 ? 42 : 0
-    strip.frame = CGRect(x: 0,y: 45,width: w,height: h)
+    let top: CGFloat = rank ? 0 : 45
+    let h = pager?.height ?? 0
+    if rank { toolbar.isHidden = true }
+    pager?.layout(width: w, y: top)
     let footer: CGFloat = write.superview == nil ? 0 : 48
     write.frame = CGRect(x: 12,y: box.height - 42,width: max(1,w - 24),height: 36)
-    table.frame = CGRect(x: 0,y: 45 + h,width: w,height: max(1,box.height - h - 45 - footer))
+    let frame = CGRect(x: 0,y: top + h,width: w,height: max(1,box.height - h - top - footer))
+    if table.bounds.size != frame.size {
+      pager?.reset()
+      table.frame = frame
+    }
   }
 
   func start() {
-    if tabButtons.indices.contains(page) {
-      strip.scrollRectToVisible(tabButtons[page].frame, animated: false)
-    }
+    pager?.show(page)
     if rank { fetchSection(next: false) }
     if notes { renderStatus() }
     jump(to: currentRow(), animated: false)
@@ -210,18 +208,44 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
     table.scrollToRow(at: IndexPath(row: index,section: 0), at: .middle, animated: animated)
   }
 
-  @objc private func switchTab(_ sender: UIButton) {
-    if page != sender.tag { select(sender.tag) }
+  private func preview(_ index: Int) -> UITableView? {
+    guard tabs.indices.contains(index) else { return nil }
+    previewPage = index
+    previewItems = tabs[index]["items"] as? [PlayerMap] ?? []
+    let view = UITableView(frame: table.frame, style: .plain)
+    view.backgroundColor = .clear
+    view.separatorStyle = .none
+    view.estimatedRowHeight = 0
+    view.isUserInteractionEnabled = false
+    view.accessibilityElementsHidden = true
+    view.contentInsetAdjustmentBehavior = .never
+    view.register(PlayerLibraryCell.self, forCellReuseIdentifier: "media")
+    if rank || notes { view.register(PlayerAuthorCell.self, forCellReuseIdentifier: "author") }
+    view.dataSource = self
+    view.delegate = self
+    view.reloadData()
+    view.layoutIfNeeded()
+    view.contentOffset.y = max(0, min(offsets[index] ?? 0, view.contentSize.height - view.bounds.height))
+    return view
   }
+
+  #if targetEnvironment(simulator)
+  func tabSample(_ values: PlayerMap) -> PlayerMap {
+    if let y = values["offset"] as? NSNumber {
+      table.contentOffset.y = CGFloat(y.doubleValue)
+    }
+    if let next = values["page"] as? Int { pager?.move(to: next) }
+    return ["page": page, "height": Double(strip.bounds.height), "items": items.count,
+            "offset": Double(table.contentOffset.y)]
+  }
+  #endif
 
   private func select(_ index: Int, initial: Bool = false) {
     guard tabs.indices.contains(index) else { return }
     if !initial { offsets[page] = table.contentOffset.y }
     page = index
     items = tabs[page]["items"] as? [PlayerMap] ?? []
-    for (i,button) in tabButtons.enumerated() {
-      button.setTitleColor(i == page ? accent : foreground, for: .normal)
-    }
+    pager?.show(page)
     renderControls()
     if initial { return }
     if rank {
@@ -229,7 +253,6 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
       if !attempted.contains(page) { fetchSection(next: false) }
       renderStatus()
     }
-    if tabButtons.indices.contains(page) { strip.scrollRectToVisible(tabButtons[page].frame, animated: true) }
     table.reloadData()
     table.layoutIfNeeded()
     table.contentOffset.y = max(0,min(offsets[page] ?? 0, table.contentSize.height - table.bounds.height))
@@ -326,23 +349,35 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
   }
 
   func scrollViewDidScroll(_ view: UIScrollView) {
+    guard view === table else { return }
     if (options.flag("load") || rank), autoNext, view.isDragging || view.isDecelerating,
        view.contentOffset.y > 0, view.bounds.maxY > view.contentSize.height - 90 { nextPage() }
   }
 
-  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+  private func entry(_ view: UITableView, at path: IndexPath) -> (Int, PlayerMap) {
+    if view === table {
+      let index = originalIndex(path.row)
+      return (index, items[index])
+    }
+    let index = reversed.contains(previewPage) ? previewItems.count - 1 - path.row : path.row
+    return (index, previewItems[index])
+  }
+
+  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+    tableView === table ? items.count : previewItems.count
+  }
   func tableView(_ tableView: UITableView, heightForRowAt path: IndexPath) -> CGFloat {
     if rank { return 60 }
-    let item = items[originalIndex(path.row)]
+    let (_, item) = entry(tableView, at: path)
     if notes { return PlayerAuthorCell.height(item, width: tableView.bounds.width) }
     return (item["parts"] as? [PlayerMap])?.isEmpty == false ? 165 : 110
   }
   func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
-    let index = originalIndex(path.row)
-    let row = items[index]
+    let (index, row) = entry(tableView, at: path)
     if rank || notes {
       let author = tableView.dequeueReusableCell(withIdentifier: "author", for: path) as! PlayerAuthorCell
       author.show(row, rank: rank, index: index, foreground: foreground, accent: accent)
+      guard tableView === table else { return author }
       let tab = page, version = revision
       author.showAuthor = { [weak self] in
         guard let self, self.page == tab, self.revision == version, row.flag("hold") else { return }
@@ -352,6 +387,7 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
     }
     let cell = tableView.dequeueReusableCell(withIdentifier: "media", for: path) as! PlayerLibraryCell
     cell.show(row, accent: accent, foreground: foreground)
+    guard tableView === table else { return cell }
     let tab = page, version = revision
     cell.choose = { [weak self] phase, part in
       guard let self, self.page == tab, self.revision == version,
@@ -365,6 +401,7 @@ final class PlayerLibrary: NSObject, UITableViewDataSource, UITableViewDelegate 
     return cell
   }
   func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
+    guard tableView === table, items.indices.contains(path.row) else { return }
     let index = originalIndex(path.row)
     if items[index].flag("enabled") {
       if downloads != nil { update(["library":"download","index":index,"action":"open"]) }

@@ -24,10 +24,13 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
   private var settings: Bool { !compact && options.string("layout") == "settings" }
   private var sliders: Bool { !compact && options.string("layout") == "sliders" }
   private var choices: Bool { !compact && options.string("layout") == "choices" }
-  private var listStyle: Bool { settings || sliders || choices }
+  private var schedule: Bool { !compact && options.string("layout") == "schedule" }
+  private var listStyle: Bool { settings || sliders || choices || schedule }
+  private let countdown = UILabel()
   private let info = UILabel()
   private weak var notice: UILabel?
   private var groupCells = [Int: UITableViewCell]()
+  private var chips = [Int: PlayerOptionChip]()
   private let anchor: CGRect?
   private var menuPadding: UIEdgeInsets {
     switch options.string("anchor") {
@@ -84,6 +87,14 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
         title.isHidden = settings
         let header = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: settings ? 14 : sliders ? 55 : 45))
         if !settings { header.addSubview(title) }
+        if schedule {
+          countdown.text = rows.first(where: { $0.string("placement") == "countdown" })?.string("note")
+          countdown.font = title.font
+          countdown.textColor = title.textColor
+          countdown.textAlignment = .right
+          countdown.adjustsFontSizeToFitWidth = true
+          header.addSubview(countdown)
+        }
         if rows.contains(where: { $0.string("placement") == "titleInfo" }) {
           if let glyph = theme["info"] as? PlayerMap { PlayerIcons.apply(glyph, to: info) }
           info.textColor = theme.color("outline", .secondaryLabel)
@@ -94,7 +105,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
           title.accessibilityHint = "画质说明"
         }
         table.tableHeaderView = header
-        table.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: settings ? 14 : 1))
+        table.tableFooterView = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: (settings || schedule) ? 14 : 1))
       }
       let slide = UIPanGestureRecognizer(target: self, action: #selector(slide(_:)))
       title.isUserInteractionEnabled = true
@@ -127,6 +138,10 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
         box.addSubview(button)
       }
       if options.flag("library") {
+        if options.string("kind") == "rank" {
+          close.isHidden = true
+          title.isHidden = true
+        }
         let browser = PlayerLibrary(options: options, table: table, box: box, update: update)
         browser.finish = { [weak self] reply in self?.finishOnce(reply) }
         library = browser
@@ -191,6 +206,10 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
         title.frame = CGRect(x: 14, y: 0, width: max(1, w - 28 - gap), height: 45)
         info.frame = CGRect(x: title.frame.midX + title.intrinsicContentSize.width / 2 + 8,
                             y: 14.5, width: 16, height: 16)
+        if schedule {
+          let start = min(w - 16, w / 2 + title.intrinsicContentSize.width / 2 + 8)
+          countdown.frame = CGRect(x: start, y: 0, width: max(0, w - 16 - start), height: 45)
+        }
       } else {
         var right = w - 45
         for button in headerActions.reversed() {
@@ -215,6 +234,10 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     guard let request = data["request"] as? Int, request == options["request"] as? Int,
           let row = data["index"] as? Int, rows.indices.contains(row), finish != nil else { return }
     rows[row]["note"] = data.string("note")
+    if rows[row].string("placement") == "countdown" {
+      countdown.text = data.string("note")
+      return
+    }
     let index = IndexPath(row: row, section: 0)
     if let cell = table.cellForRow(at: index) {
       cell.detailTextLabel?.text = data.string("note")
@@ -254,7 +277,25 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     }
     return ["header": Double(table.tableHeaderView?.bounds.height ?? 0),
             "rows": heights, "groups": groupCells.count, "info": info.superview != nil,
-            "close": !close.isHidden, "title": !title.isHidden]
+            "close": !close.isHidden, "title": !title.isHidden,
+            "chips": chips.keys.sorted(), "countdown": countdown.text ?? ""]
+  }
+
+  func tabSample(_ values: PlayerMap) -> PlayerMap? { library?.tabSample(values) }
+
+  func exerciseSchedule() -> PlayerMap {
+    guard schedule, let last = chips.keys.max(), let selected = chips[last],
+          let control = table.visibleCells.compactMap({ $0.accessoryView as? PlayerToggle }).first else { return [:] }
+    selected.sendActions(for: .touchUpInside)
+    selected.sendActions(for: .touchUpInside)
+    control.toggle()
+    let on = control.isOn
+    control.toggle()
+    let restored = control.isOn
+    table.reloadData()
+    table.layoutIfNeeded()
+    return ["selected": chips.keys.filter { rows[$0].flag("value") }.sorted(),
+            "on": on, "restored": restored, "width": Double(control.bounds.width)]
   }
   #endif
 
@@ -296,10 +337,11 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     if !item.string("placement").isEmpty { return 0 }
     if compact { return 35 }
     if !item.string("chipGroup").isEmpty {
-      return path.row > 0 && rows[path.row - 1].string("chipGroup") == item.string("chipGroup") ? 0 : 72
+      if path.row > 0 && rows[path.row - 1].string("chipGroup") == item.string("chipGroup") { return 0 }
+      return settings ? 32 : schedule ? 37 : 72
     }
     if item.flag("slider") { return sliders ? (item["reset"] == nil ? 68 : 80) : 76 }
-    if settings || choices { return item.string("note").isEmpty ? 48 : 64 }
+    if settings || choices || schedule { return item.string("note").isEmpty ? 48 : 64 }
     if item.flag("multiline") { return UITableView.automaticDimension }
     return item.string("note").isEmpty ? 45 : 58
   }
@@ -317,11 +359,12 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let selected = row.flag("selected")
     let foreground: UIColor = compact ? .white : options.color("foreground", .label)
     cell.accessibilityIdentifier = "player.option.\(path.row)"
-    cell.backgroundColor = selected && !choices ? (compact ? UIColor.white.withAlphaComponent(0.10)
+    cell.backgroundColor = selected && !choices && !schedule ? (compact ? UIColor.white.withAlphaComponent(0.10)
                                                  : tint.withAlphaComponent(0.12)) : .clear
-    if compact || choices {
+    if compact || listStyle {
       cell.preservesSuperviewLayoutMargins = false
-      cell.layoutMargins = choices ? UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20) : menuPadding
+      let inset: CGFloat = choices ? 20 : 16
+      cell.layoutMargins = compact ? menuPadding : UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
     }
     cell.accessibilityTraits = selected ? [.button, .selected] : .button
     cell.isUserInteractionEnabled = enabled
@@ -330,7 +373,7 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     cell.textLabel?.font = PlayerIcons.textFont(theme, size: CGFloat(compact ? theme.value("textSize", 13) :
                                                                    theme.value("font14", 14)))
     cell.textLabel?.text = row.string("label")
-    cell.textLabel?.textColor = enabled ? (selected && !compact && !choices ? tint : foreground) : foreground.withAlphaComponent(0.38)
+    cell.textLabel?.textColor = enabled ? (selected && !compact && !choices && !schedule ? tint : foreground) : foreground.withAlphaComponent(0.38)
     cell.textLabel?.numberOfLines = row.flag("multiline") ? 0 : 1
     cell.detailTextLabel?.text = row.string("note")
     cell.detailTextLabel?.textColor = foreground.withAlphaComponent(0.68)
@@ -355,18 +398,20 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     }
     cell.accessoryType = selected && !compact ? .checkmark : (row.flag("detail") ? .disclosureIndicator : .none)
     if !fixed { cell.accessoryView = nil }
-    if choices {
+    if choices || schedule {
       cell.accessoryType = .none
       let trailing = UILabel()
       trailing.textColor = theme.color("variant", foreground)
-      if selected, let glyph = theme["done"] as? PlayerMap, PlayerIcons.apply(glyph, to: trailing) {
+      var glyph = theme["done"] as? PlayerMap ?? [:]
+      if schedule { glyph["size"] = 20 }
+      if selected, PlayerIcons.apply(glyph, to: trailing) {
         trailing.textColor = tint
       } else {
         trailing.text = row.string("trailing")
         trailing.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font12", 12)))
       }
       trailing.sizeToFit()
-      cell.accessoryView = trailing
+      cell.accessoryView = row.flag("toggle") || (trailing.text ?? "").isEmpty ? nil : trailing
     }
     if let actions = row["buttons"] as? [PlayerMap], !actions.isEmpty {
       let bar = UIView(frame: CGRect(x: 0, y: 0, width: CGFloat(actions.count) * 36, height: 36))
@@ -403,10 +448,11 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
           configureCheck(button, row)
           cell.accessoryView = button
         } else if cell.accessoryView == nil {
-          let control = UISwitch()
+          let control = PlayerToggle(on: row.flag("value"), accent: tint, theme: theme,
+                                     scale: schedule ? 0.8 : 1)
           control.tag = path.row
-          control.onTintColor = tint
-          control.isOn = row.flag("value")
+          control.accessibilityLabel = row.string("label")
+          control.isEnabled = enabled
           control.addTarget(self, action: #selector(toggled(_:)), for: .valueChanged)
           cell.accessoryView = control
         }
@@ -444,35 +490,63 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     cell.selectionStyle = .none
     let group = rows[start].string("chipGroup")
     if start > 0 && rows[start - 1].string("chipGroup") == group { return cell }
-    let header = UILabel(frame: CGRect(x: 14, y: 0, width: max(1, cell.bounds.width - 28), height: 20))
-    header.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14)))
-    header.text = group
-    header.textColor = options.color("foreground", .label)
-    header.autoresizingMask = [.flexibleWidth]
-    cell.contentView.addSubview(header)
-    let line = UIScrollView(frame: CGRect(x: 14, y: 20, width: max(1, cell.bounds.width - 28), height: 52))
+    let inset: CGFloat = schedule ? 18 : settings ? 16 : 14
+    let compactLine = settings || schedule
+    let gap: CGFloat = schedule ? 12 : 10
+    let line = UIScrollView(frame: CGRect(x: inset, y: schedule ? 5 : settings ? 0 : 20,
+                                      width: max(1, cell.bounds.width - 2 * inset),
+                                      height: compactLine ? 32 : 52))
     line.autoresizingMask = [.flexibleWidth]
     line.showsHorizontalScrollIndicator = false
     var x: CGFloat = 0
+    if !settings {
+      let header = UILabel()
+      header.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14)))
+      header.text = group
+      header.textColor = options.color("foreground", .label)
+      if schedule {
+        header.sizeToFit()
+        header.frame = CGRect(x: 0, y: 0, width: header.bounds.width, height: 32)
+        x = header.frame.maxX + gap
+        line.addSubview(header)
+      } else {
+        header.frame = CGRect(x: inset, y: 0, width: line.bounds.width, height: 20)
+        header.autoresizingMask = [.flexibleWidth]
+        cell.contentView.addSubview(header)
+      }
+    }
     for index in start..<rows.count {
-      let row = rows[index]
+      var row = rows[index]
       if row.string("chipGroup") != group { break }
-      let chip = UIButton(type: .custom)
-      chip.setTitle(row.string("label"), for: .normal)
+      let chip = PlayerOptionChip(type: .custom)
+      let title = row.string("label")
+      chip.setTitle(compactLine ? " \(title) " : title, for: .normal)
       chip.titleLabel?.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("textSize", 13)))
+      if row["icon"] != nil {
+        let icon = UILabel(frame: CGRect(x: 0, y: 0, width: 13, height: 13))
+        row["size"] = 13
+        if PlayerIcons.apply(row, to: icon) {
+          let image = UIGraphicsImageRenderer(size: icon.bounds.size).image { _ in icon.drawText(in: icon.bounds) }
+          chip.setImage(image.withRenderingMode(.alwaysTemplate), for: .normal)
+        }
+      }
       let width = ceil(chip.intrinsicContentSize.width) + 28
-      chip.frame = CGRect(x: x, y: 10, width: width, height: 32)
+      chip.frame = CGRect(x: x, y: compactLine ? 0 : 10, width: width, height: 32)
       chip.layer.cornerRadius = 16
       chip.layer.borderWidth = 1
       chip.accessibilityIdentifier = "player.option.\(index)"
+      chip.accessibilityLabel = title
+      chip.accessibilityHint = row.string("note")
       chip.isEnabled = row["enabled"] as? Bool != false
+      chip.alpha = chip.isEnabled ? 1 : 0.38
       chip.tag = index
       styleChip(chip)
       chip.addTarget(self, action: #selector(tapChip(_:)), for: .touchUpInside)
       line.addSubview(chip)
-      x += width + 10
+      chips[index] = chip
+      x += width + gap
     }
-    line.contentSize = CGSize(width: max(0, x - 10), height: 52)
+    line.contentSize = CGSize(width: max(0, x - gap), height: line.bounds.height)
     cell.contentView.addSubview(line)
     groupCells[start] = cell
     return cell
@@ -483,14 +557,22 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let fill = theme.color("container", tint.withAlphaComponent(0.25))
     button.layer.borderColor = (selected ? UIColor.clear : fill).cgColor
     button.backgroundColor = selected ? fill : .clear
-    button.setTitleColor(selected ? theme.color("onContainer", tint) :
-                          theme.color("outline", .secondaryLabel), for: .normal)
+    let text = selected ? theme.color("onContainer", tint) : theme.color("outline", .secondaryLabel)
+    button.tintColor = text
+    button.setTitleColor(text, for: .normal)
     button.accessibilityTraits = selected ? [.button, .selected] : .button
   }
 
   @objc private func tapChip(_ button: UIButton) {
     guard !closing, rows.indices.contains(button.tag), rows[button.tag]["enabled"] as? Bool != false else { return }
     let value = !rows[button.tag].flag("value")
+    if schedule {
+      guard value else { return }
+      for (index, chip) in chips where index != button.tag {
+        rows[index]["value"] = false
+        styleChip(chip)
+      }
+    }
     rows[button.tag]["value"] = value
     styleChip(button)
     update(["index": button.tag, "value": value, "ended": true])
@@ -516,7 +598,9 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     update(["index":i, "value":value, "ended":true])
   }
 
-  @objc private func toggled(_ control: UISwitch) {
+  @objc private func toggled(_ control: PlayerToggle) {
+    guard !closing, rows.indices.contains(control.tag) else { return }
+    rows[control.tag]["value"] = control.isOn
     update(["index":control.tag, "value":control.isOn, "ended":true])
   }
 
@@ -532,9 +616,8 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     if choices && row.flag("selected") && !row.flag("allowReselect") { return }
     if let box = tableView.cellForRow(at: path)?.accessoryView as? UIButton {
       check(box)
-    } else if let toggle = tableView.cellForRow(at: path)?.accessoryView as? UISwitch {
-      toggle.setOn(!toggle.isOn, animated: true)
-      toggled(toggle)
+    } else if let toggle = tableView.cellForRow(at: path)?.accessoryView as? PlayerToggle {
+      toggle.toggle()
     } else if !rows[path.row].flag("slider"), rows[path.row].string("chipGroup").isEmpty,
               rows[path.row]["tappable"] as? Bool != false {
       complete(index: path.row)

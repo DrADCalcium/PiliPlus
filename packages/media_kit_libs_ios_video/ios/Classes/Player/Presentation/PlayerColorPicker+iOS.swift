@@ -64,7 +64,7 @@ final class PlayerColorPicker: PlayerModal, UITextFieldDelegate {
     card.clipsToBounds = true
     addSubview(card)
     title.text = "Color Picker"
-    title.font = .systemFont(ofSize: 24)
+    title.font = PlayerIcons.textFont(options, size: CGFloat(options.value("font18", 18)))
     title.textColor = foreground
     title.accessibilityTraits = .header
     let prefix = UILabel()
@@ -138,21 +138,21 @@ final class PlayerColorPicker: PlayerModal, UITextFieldDelegate {
     if safe.intersects(obstruction), obstruction.width > safe.width * 0.6 {
       safe.size.height = max(1, obstruction.minY - safe.minY)
     }
-    let w = max(1, min(560, safe.width - 80)), h = max(1, min(414, safe.height - 48))
+    let w = max(1, min(420, safe.width - 80)), h = max(1, min(406, safe.height - 48))
     card.frame = CGRect(x: safe.midX - w / 2, y: safe.midY - h / 2, width: w, height: h)
-    card.contentSize = CGSize(width: w, height: 414)
-    title.frame = CGRect(x: 24, y: 24, width: max(1, w - 48), height: 32)
-    preview.frame = CGRect(x: 0, y: 72, width: w, height: 100)
-    hex.frame = CGRect(x: (w - 72) / 2, y: 182, width: 72, height: 30)
-    underline.frame = CGRect(x: hex.frame.minX, y: 212, width: 72, height: 1)
+    card.contentSize = CGSize(width: w, height: 406)
+    title.frame = CGRect(x: 24, y: 24, width: max(1, w - 48), height: 24)
+    preview.frame = CGRect(x: 0, y: 64, width: w, height: 100)
+    hex.frame = CGRect(x: (w - 72) / 2, y: 174, width: 72, height: 30)
+    underline.frame = CGRect(x: hex.frame.minX, y: 204, width: 72, height: 1)
     for index in sliders.indices {
-      let y = 213 + CGFloat(index) * 45
+      let y = 205 + CGFloat(index) * 45
       channels[index].frame = CGRect(x: 16, y: y, width: 16, height: 45)
       sliders[index].frame = CGRect(x: 44, y: y, width: max(1, w - 97), height: 45)
       readings[index].frame = CGRect(x: w - 41, y: y, width: 41, height: 45)
     }
-    cancelButton.frame = CGRect(x: w - 144, y: 350, width: 64, height: 48)
-    acceptButton.frame = CGRect(x: w - 80, y: 350, width: 64, height: 48)
+    cancelButton.frame = CGRect(x: w - 144, y: 342, width: 64, height: 48)
+    acceptButton.frame = CGRect(x: w - 80, y: 342, width: 64, height: 48)
   }
 
   #if targetEnvironment(simulator)

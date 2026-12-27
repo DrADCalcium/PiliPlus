@@ -74,9 +74,19 @@ class IosInlineActions {
 
 /// Row actions are deliberately kept on the business side. The native view
 /// only receives an index, never a login, a media URL or a token.
-enum IosMenuPlacement { header, footer, sliderAction, titleInfo }
+enum IosMenuPlacement { header, footer, sliderAction, titleInfo, countdown }
 
-enum IosMenuLayout { standard, settings, sliders, choices }
+enum IosMenuLayout {
+  standard,
+  settings,
+  sliders,
+  choices,
+  schedule,
+  tracks,
+  radio,
+  diagnostics,
+  gain,
+}
 
 List<IosMenuItem> iosLiveMenu({
   required double gain,
@@ -99,6 +109,8 @@ final class IosMenuItem {
     String? note,
     String? trailing,
     bool allowReselect = false,
+    bool keepOpen = false,
+    bool selectable = false,
     IconData? icon,
     bool detail = false,
     bool selected = false,
@@ -121,6 +133,8 @@ final class IosMenuItem {
          'note': ?liveNote?.value ?? note,
          'trailing': ?trailing,
          if (allowReselect) 'allowReselect': true,
+         if (keepOpen) 'keepOpen': true,
+         if (selectable) 'selectable': true,
          'enabled': enabled,
          'selected': selected,
          'detail': detail,
@@ -219,6 +233,7 @@ final class IosMenu {
   }
 
   List<IosMenuItem>? _active;
+  IosMenuLayout _layout = .standard;
   bool get shown => _active != null;
   bool _closed = false;
 
@@ -233,7 +248,11 @@ final class IosMenu {
         i >= current.length) {
       return;
     }
-    if (current[i].data['enabled'] == false) return;
+    if (_layout == .gain || current[i].data['enabled'] == false) return;
+    if (args['phase'] == 'invoke') {
+      if (current[i].data['keepOpen'] == true) current[i].tap?.call();
+      return;
+    }
     current[i].change?.call(args['value'], args['ended'] == true);
   }
 
@@ -252,6 +271,7 @@ final class IosMenu {
     final serial = ++_request;
     _stopWatching();
     _active = items;
+    _layout = layout;
     for (final (index, item) in items.indexed) {
       final note = item.liveNote;
       if (note == null) continue;
@@ -292,7 +312,18 @@ final class IosMenu {
     if (index is! int || index < 0 || index >= items.length) return false;
     final row = items[index];
     if (row.data['enabled'] == false) return false;
-    if (result['phase'] == 'button') {
+    if (layout == IosMenuLayout.gain) {
+      final value = result['value'];
+      if (result['phase'] != 'confirm' ||
+          row.data['slider'] != true ||
+          value is! num ||
+          !value.isFinite ||
+          value < (row.data['min'] as num) ||
+          value > (row.data['max'] as num)) {
+        return false;
+      }
+      row.change?.call(value, true);
+    } else if (result['phase'] == 'button') {
       final id = result['button'];
       if (id is! int || id < 0 || id >= row.buttons.length) return false;
       final button = row.buttons[id];

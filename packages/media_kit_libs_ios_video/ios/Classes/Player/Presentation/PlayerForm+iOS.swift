@@ -5,9 +5,11 @@ import Flutter
 /// Transient input owned by a single inline/fullscreen player. The original
 /// controller keeps drafts and makes the final decision to execute an action.
 final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSource {
-  private let card = UIView()
+  private let card = UIScrollView()
   private let content = UIStackView()
-  private let picker = UIPickerView()
+  private let hours = UIPickerView()
+  private let minutes = UIPickerView()
+  private var sources = [PlayerURLField]()
   private let options: PlayerMap
   private var fields: [UITextField] = []
   private var finish: FlutterResult?
@@ -25,12 +27,15 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
     shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     shield.addTarget(self, action: #selector(cancel), for: .touchUpInside)
     addSubview(shield)
+    card.contentInsetAdjustmentBehavior = .never
     card.layer.cornerRadius = 28
     card.clipsToBounds = true
     card.backgroundColor = options.color("background", .systemBackground)
     addSubview(card)
     content.axis = .vertical
-    content.spacing = 14
+    let rows = options["fields"] as? [PlayerMap] ?? []
+    let urls = !rows.isEmpty && rows.allSatisfy { $0.flag("url") }
+    content.spacing = time ? 0 : urls ? 20 : 14
     card.addSubview(content)
     let color = options.color("foreground", .label)
     let heading = UILabel()
@@ -39,7 +44,7 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
     heading.font = .systemFont(ofSize: 18, weight: .medium)
     heading.textColor = color
     heading.accessibilityTraits = .header
-    content.addArrangedSubview(heading)
+    if !time { content.addArrangedSubview(heading) }
     if !options.string("body").isEmpty {
       let note = UILabel()
       note.numberOfLines = 0
@@ -49,15 +54,37 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
       content.addArrangedSubview(note)
     }
     if time {
-      picker.delegate = self
-      picker.dataSource = self
-      picker.heightAnchor.constraint(equalToConstant: 162).isActive = true
-      content.addArrangedSubview(picker)
-      let minutes = max(0, min(1499, options["minutes"] as? Int ?? 0))
-      picker.selectRow(minutes / 60, inComponent: 0, animated: false)
-      picker.selectRow(minutes % 60, inComponent: 1, animated: false)
+      let columns = UIStackView()
+      columns.alignment = .center
+      columns.heightAnchor.constraint(equalToConstant: 250).isActive = true
+      content.addArrangedSubview(columns)
+      for (picker, unit) in [(hours, "时"), (minutes, "分")] {
+        picker.delegate = self
+        picker.dataSource = self
+        picker.accessibilityLabel = unit
+        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        columns.addArrangedSubview(picker)
+        let label = UILabel()
+        label.text = unit
+        label.font = .systemFont(ofSize: 14)
+        label.textColor = color
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        columns.addArrangedSubview(label)
+        if picker === hours { columns.setCustomSpacing(10, after: label) }
+      }
+      hours.widthAnchor.constraint(equalTo: minutes.widthAnchor).isActive = true
+      let initial = max(0, min(1499, options["minutes"] as? Int ?? 0))
+      hours.selectRow(initial / 60, inComponent: 0, animated: false)
+      minutes.selectRow(initial % 60, inComponent: 0, animated: false)
     }
-    for row in (options["fields"] as? [PlayerMap] ?? []).prefix(4) {
+    for row in rows.prefix(4) {
+      if urls {
+        let source = PlayerURLField(row, options: options)
+        source.resize = { [weak self] in self?.setNeedsLayout() }
+        sources.append(source)
+        content.addArrangedSubview(source)
+        continue
+      }
       let field = UITextField()
       field.accessibilityLabel = row.string("label")
       field.attributedPlaceholder = NSAttributedString(string: row.string("label"),
@@ -85,13 +112,15 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
     actions.spacing = 12
     actions.distribution = .equalSpacing
     actions.addArrangedSubview(UIView())
-    for (text, target) in [("取消", #selector(cancel)), (options["confirm"] as? String ?? "确定", #selector(accept))] {
+    let confirm = options["confirm"] as? String ?? (time ? "确认" : "确定")
+    for (text, target) in [("取消", #selector(cancel)), (confirm, #selector(accept))] {
+      if urls && target == #selector(cancel) { continue }
       let button = UIButton(type: .system)
       button.setTitle(text, for: .normal)
-      button.tintColor = options.color("accent", .systemBlue)
+      button.tintColor = target == #selector(cancel) ? options.color("outline", .secondaryLabel) : options.color("accent", .systemBlue)
       button.addTarget(self, action: target, for: .touchUpInside)
       button.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-      button.heightAnchor.constraint(equalToConstant: 38).isActive = true
+      button.heightAnchor.constraint(equalToConstant: time ? 48 : 38).isActive = true
       actions.addArrangedSubview(button)
     }
     content.addArrangedSubview(actions)
@@ -103,7 +132,7 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
     frame = window.bounds
     autoresizingMask = [.flexibleWidth, .flexibleHeight]
     window.addSubview(self)
-    if !fields.isEmpty {
+    if !fields.isEmpty || !sources.isEmpty {
       keyboard = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
         object: nil, queue: .main) { [weak self] note in
           guard let self, let rect = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
@@ -114,7 +143,8 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
     setNeedsLayout()
     layoutIfNeeded()
     enter(.dialog)
-    UIAccessibility.post(notification: .screenChanged, argument: (fields.first as UIView?) ?? self)
+    let initial: UIView? = time ? hours : ((fields.first as UIView?) ?? sources.first?.editor)
+    UIAccessibility.post(notification: .screenChanged, argument: initial ?? self)
   }
 
   override func layoutSubviews() {
@@ -123,17 +153,20 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
     if area.intersects(obstruction) && obstruction.width >= area.width * 0.65 {
       area.size.height = max(1, obstruction.minY - area.minY)
     }
-    let width = min(max(1, area.width - 30), time ? 320 : 420)
-    let desired = content.systemLayoutSizeFitting(CGSize(width: width - 36, height: 0),
+    let width = min(max(1, area.width - 80), time ? 320 : 420)
+    let inset: CGFloat = time ? 20 : 24
+    let inner = max(1, width - inset * 2)
+    for source in sources { source.measure(width: inner) }
+    let desired = content.systemLayoutSizeFitting(CGSize(width: inner, height: 0),
       withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-    let height = min(bounds.height, max(110, desired.height + 32))
-    let y = max(0, area.midY - height / 2)
-    card.frame = CGRect(x: area.midX - width / 2, y: y, width: width, height: height)
-    content.frame = card.bounds.insetBy(dx: 18, dy: 16)
-    if let current = fields.first(where: { $0.isFirstResponder }) {
-      let obscured = current.convert(current.bounds, to: self).maxY + 6 - area.maxY
-      if obscured > 0 { card.frame.origin.y -= obscured }
-    }
+    let natural = time ? 320 : max(110, desired.height + 44)
+    let height = min(max(1, area.height - (area.height > 160 ? 48 : 0)), natural)
+    card.frame = CGRect(x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height)
+    card.contentSize = CGSize(width: width, height: natural)
+    content.frame = CGRect(x: inset, y: time ? 6 : 24, width: inner, height: desired.height)
+    content.layoutIfNeeded()
+    let active: UIView? = fields.first(where: { $0.isFirstResponder }) ?? sources.first(where: { $0.editor.isFirstResponder })
+    if let active { card.scrollRectToVisible(active.convert(active.bounds, to: card), animated: false) }
   }
 
   @objc private func focusChanged() { setNeedsLayout() }
@@ -141,9 +174,10 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
   override func cancel() { complete(nil) }
 
   @objc private func accept() {
-    guard !fields.contains(where: { $0.markedTextRange != nil }) else { return }
-    var value: PlayerMap = ["fields": fields.map { $0.text ?? "" }]
-    if time { value["minutes"] = picker.selectedRow(inComponent: 0) * 60 + picker.selectedRow(inComponent: 1) }
+    guard !fields.contains(where: { $0.markedTextRange != nil }),
+          !sources.contains(where: { $0.editor.markedTextRange != nil }) else { return }
+    var value: PlayerMap = ["fields": fields.map { $0.text ?? "" } + sources.map { $0.editor.text ?? "" }]
+    if time { value["minutes"] = hours.selectedRow(inComponent: 0) * 60 + minutes.selectedRow(inComponent: 0) }
     complete(value)
   }
   private func complete(_ value: PlayerMap?) {
@@ -155,15 +189,83 @@ final class PlayerForm: PlayerModal, UIPickerViewDelegate, UIPickerViewDataSourc
       finish(value)
     }
   }
-  func numberOfComponents(in pickerView: UIPickerView) -> Int { 2 }
+  func numberOfComponents(in pickerView: UIPickerView) -> Int { 1 }
   func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {
-    component == 0 ? 25 : 60
+    pickerView === hours ? 25 : 60
   }
   func pickerView(_ pickerView: UIPickerView, rowHeightForComponent component: Int) -> CGFloat { 38 }
   func pickerView(_ pickerView: UIPickerView, attributedTitleForRow row: Int,
                   forComponent component: Int) -> NSAttributedString? {
-    NSAttributedString(string: String(format: "%02d", row) + (component == 0 ? " 时" : " 分"),
-      attributes: [.foregroundColor: options.color("foreground", .label)])
+    NSAttributedString(string: String(format: "%02d", row),
+      attributes: [.foregroundColor: options.color("foreground", .label),
+                   .font: PlayerIcons.textFont(options, size: 20), .kern: 0.4])
   }
+}
+
+private final class PlayerURLField: UIView, UITextViewDelegate {
+  let editor = UITextView()
+  var resize: (() -> Void)?
+  private let label = UILabel()
+  private let accent: UIColor
+  private let outline: UIColor
+  private let border = UIView()
+  private lazy var height = heightAnchor.constraint(equalToConstant: 56)
+
+  init(_ row: PlayerMap, options: PlayerMap) {
+    accent = options.color("accent", .systemBlue)
+    outline = options.color("outline", .secondaryLabel)
+    super.init(frame: .zero)
+    height.isActive = true
+    border.layer.cornerRadius = 4
+    border.isUserInteractionEnabled = false
+    addSubview(border)
+    editor.text = row.string("value")
+    editor.textColor = options.color("foreground", .label)
+    editor.accessibilityLabel = row.string("label")
+    editor.keyboardType = .URL
+    editor.delegate = self
+    editor.font = PlayerIcons.textFont(options, size: 16)
+    editor.textContainer.lineFragmentPadding = 0
+    editor.textContainerInset = .zero
+    editor.tintColor = accent
+    editor.backgroundColor = .clear
+    editor.smartDashesType = .no
+    editor.smartQuotesType = .no
+    editor.autocapitalizationType = .none
+    editor.autocorrectionType = .no
+    editor.spellCheckingType = .no
+    addSubview(editor)
+    label.backgroundColor = options.color("background", .systemBackground)
+    label.text = " " + row.string("label") + " "
+    label.font = PlayerIcons.textFont(options, size: 12)
+    label.isAccessibilityElement = false
+    addSubview(label)
+    let tap = UITapGestureRecognizer(target: self, action: #selector(focus))
+    tap.cancelsTouchesInView = false
+    addGestureRecognizer(tap)
+  }
+  required init?(coder: NSCoder) { nil }
+
+  func measure(width: CGFloat) {
+    let heightForText = editor.sizeThatFits(CGSize(width: max(1, width - 24), height: .greatestFiniteMagnitude)).height
+    let maximum = ceil((editor.font?.lineHeight ?? 20) * 3)
+    height.constant = max(56, min(maximum, ceil(heightForText)) + 30)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    border.frame = bounds
+    border.layer.borderWidth = editor.isFirstResponder ? 2 : 1
+    border.layer.borderColor = (editor.isFirstResponder ? accent : outline).cgColor
+    editor.frame = bounds.insetBy(dx: 12, dy: 15)
+    label.textColor = editor.isFirstResponder ? accent : outline
+    label.sizeToFit()
+    label.frame.origin = CGPoint(x: 8, y: -label.bounds.height / 2)
+  }
+
+  @objc private func focus() { editor.becomeFirstResponder() }
+  func textViewDidChange(_ textView: UITextView) { resize?() }
+  func textViewDidBeginEditing(_ textView: UITextView) { setNeedsLayout(); resize?() }
+  func textViewDidEndEditing(_ textView: UITextView) { setNeedsLayout() }
 }
 #endif

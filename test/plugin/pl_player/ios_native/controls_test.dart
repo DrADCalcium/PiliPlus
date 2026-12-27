@@ -531,6 +531,87 @@ void main() {
     },
   );
 
+  test('gain changes commit only after a valid confirmation', () async {
+    final applied = <double>[];
+    Future<bool> gain() => menu.show(
+      '播放器音量',
+      [
+        IosMenuItem.slider(
+          '音量',
+          100,
+          min: 100,
+          max: 300,
+          step: 5,
+          changed: applied.add,
+        ),
+      ],
+      layout: .gain,
+      accent: Colors.pink,
+      background: Colors.white,
+      foreground: Colors.black,
+    );
+    for (final result in [
+      {'index': -1},
+      {'index': 0, 'value': 140.0},
+      {'index': 0, 'value': 305.0, 'phase': 'confirm'},
+      {'index': 0, 'value': double.nan, 'phase': 'confirm'},
+      {'index': 0, 'value': 145.0, 'phase': 'confirm'},
+    ]) {
+      final request = gain();
+      final serial = (calls.last.arguments as Map)['request'];
+      menu.change({
+        'request': serial,
+        'index': 0,
+        'value': 175.0,
+        'ended': true,
+      });
+      expect(applied, isEmpty);
+      replies.last.complete(result);
+      expect(await request, result['value'] == 145.0);
+    }
+    expect(applied, [145.0]);
+  });
+
+  test(
+    'only explicitly persistent diagnostic actions may run in place',
+    () async {
+      final events = <String>[];
+      final pending = menu.show(
+        '播放信息',
+        [
+          IosMenuItem(
+            '复制',
+            placement: .footer,
+            keepOpen: true,
+            tap: () => events.add('复制'),
+          ),
+          IosMenuItem(
+            '已禁用',
+            keepOpen: true,
+            enabled: false,
+            tap: () => events.add('已禁用'),
+          ),
+          IosMenuItem('确定', placement: .footer, tap: () => events.add('关闭')),
+        ],
+        layout: .diagnostics,
+        accent: Colors.pink,
+        background: Colors.white,
+        foreground: Colors.black,
+      );
+      void invoke(int index) =>
+          menu.change({'phase': 'invoke', 'request': 1, 'index': index});
+      for (final index in [0, 1, 2]) {
+        invoke(index);
+      }
+      expect(events, ['复制']);
+      expect(menu.shown, isTrue);
+      replies.single.complete({'index': 2});
+      expect(await pending, isTrue);
+      invoke(0);
+      expect(events, ['复制', '关闭']);
+    },
+  );
+
   test('a stale sheet or a disabled row cannot dispatch an action', () async {
     var tapped = 0;
     final first = open([IosMenuItem('选集', tap: () => tapped++)]);

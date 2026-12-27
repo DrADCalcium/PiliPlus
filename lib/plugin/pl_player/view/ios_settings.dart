@@ -32,6 +32,8 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
     _formOpen = true;
     final result = await _hud.request<Map>('form', {
       'title': title,
+      ..._barTypography,
+      'outline': colorScheme.outline.toARGB32(),
       'fields': ?fields,
       'body': ?body,
       'confirm': ?confirm,
@@ -45,12 +47,13 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
     return _activeHud ? result : null;
   }
 
-  String? _timeRemaining() {
+  String? _timeRemaining({bool header = false}) {
     final timer = shutdownTimerService;
     if (timer.isWaiting) return '当前播放结束后关闭';
     final remaining = timer.deadline?.difference(DateTime.now());
     if (remaining == null || remaining <= Duration.zero) return null;
-    return '剩余 ${DurationUtils.formatDuration(remaining.inSeconds)}';
+    final time = DurationUtils.formatDuration(remaining.inSeconds);
+    return header ? time : '剩余 $time';
   }
 
   Future<void> _iosSettings() async {
@@ -81,6 +84,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
         state.value,
         (value) => state.value = value,
         enabled: reason == null,
+        chipGroup: '画面与播放',
         note: reason,
         icon: horizontal ? Icons.flip : CustomIcons.flip_rotate_90,
       );
@@ -167,12 +171,14 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
             '听视频',
             p.onlyPlayAudio.value,
             _iosOnlyAudio,
+            chipGroup: '画面与播放',
             icon: Icons.headphones,
           ),
         IosMenuItem.toggle(
           '后台播放',
           p.continuePlayInBackground.value,
           (_) => p.setContinuePlayInBackground(),
+          chipGroup: '画面与播放',
           icon: Icons.play_circle_outline,
         ),
         if (!file) ...[
@@ -295,7 +301,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
               detail.queryVideoUrl(fromReset: true);
             },
           ),
-      ]);
+      ], layout: .radio);
     } finally {
       probe.dispose();
     }
@@ -339,7 +345,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
           }
         },
       ),
-    ]);
+    ], layout: .gain);
   }
 
   void _iosTracks() {
@@ -358,7 +364,7 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
             }
           },
         ),
-    ]);
+    ], layout: .tracks);
   }
 
   void _iosAudioQuality() {
@@ -476,19 +482,20 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
       ...ShutdownTimerService.scheduleMinutes,
       duration,
     }.sorted(Comparable.compare);
-    final remaining = ValueNotifier(_timeRemaining());
+    final remaining = ValueNotifier(_timeRemaining(header: true));
     final watch = remaining.value == null
         ? null
-        : Timer.periodic(const Duration(seconds: 1), (_) {
-            remaining.value = _timeRemaining() ?? '已结束';
+        : Timer.periodic(const Duration(seconds: 1), (ticker) {
+            remaining.value = _timeRemaining(header: true);
+            if (remaining.value == null || timer.isWaiting) ticker.cancel();
           });
     try {
       await _sheet('定时关闭', [
+        IosMenuItem('倒计时', placement: .countdown, liveNote: remaining),
         for (final minutes in times)
           IosMenuItem(
             timer.durationLabel(minutes),
             selected: duration == minutes,
-            liveNote: duration == minutes ? remaining : null,
             tap: () => timer.schedule(minutes),
           ),
         IosMenuItem(
@@ -506,23 +513,16 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
             timer.waitUntilCompleted,
             (v) => timer.waitUntilCompleted = v,
           ),
-        IosMenuItem(
-          '倒计时结束',
-          note: timer.exitAfterTimer ? '退出APP' : '暂停视频',
-          detail: true,
-          tap: () => _sheet('倒计时结束', [
-            for (final exit in [false, true])
-              IosMenuItem(
-                exit ? '退出APP' : '暂停视频',
-                selected: timer.exitAfterTimer == exit,
-                tap: () {
-                  timer.exitAfterTimer = exit;
-                  _iosSchedule();
-                },
-              ),
-          ]),
-        ),
-      ]);
+        for (final exit in [false, true])
+          IosMenuItem.toggle(
+            exit ? '退出APP' : '暂停视频',
+            timer.exitAfterTimer == exit,
+            (selected) {
+              if (selected) timer.exitAfterTimer = exit;
+            },
+            chipGroup: '倒计时结束:',
+          ),
+      ], layout: .schedule);
     } finally {
       watch?.cancel();
       remaining.dispose();
@@ -539,24 +539,34 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
     );
     final report = snapshot.structuredReport;
     final range = snapshot.dynamicRange;
-    IosMenuItem info(String title, String value) => IosMenuItem(
-      title,
-      note: value,
-      multiline: true,
-      tap: () => Utils.copyText('$title\n$value', toastText: '已复制脱敏诊断信息'),
-    );
+    IosMenuItem info(String title, String value, {bool selectable = false}) =>
+        IosMenuItem(
+          title,
+          note: value,
+          multiline: true,
+          keepOpen: true,
+          selectable: selectable,
+          tap: () => Utils.copyText('$title\n$value', toastText: '已复制脱敏诊断信息'),
+        );
     await _sheet('播放信息', [
-      if (report != null) info('播放诊断', report),
+      if (report != null) info('播放诊断', report, selectable: true),
       if (range != null && report?.contains(range) != true)
-        info('视频动态范围', range),
+        info('视频动态范围', range, selectable: true),
       for (final row in snapshot.rows) info(row.title, row.value),
       if (snapshot.isEmpty) IosMenuItem('播放器不存在或已释放，暂无可用播放信息', enabled: false),
       IosMenuItem(
         '复制诊断信息',
-        icon: Icons.copy,
+        placement: .footer,
+        keepOpen: true,
         tap: () => Utils.copyText(snapshot.exportText, toastText: '已复制脱敏诊断信息'),
       ),
-      IosMenuItem('保存诊断文件', icon: Icons.save_outlined, tap: snapshot.save),
-    ]);
+      IosMenuItem(
+        '保存诊断文件',
+        placement: .footer,
+        keepOpen: true,
+        tap: snapshot.save,
+      ),
+      IosMenuItem('确定', placement: .footer),
+    ], layout: .diagnostics);
   }
 }

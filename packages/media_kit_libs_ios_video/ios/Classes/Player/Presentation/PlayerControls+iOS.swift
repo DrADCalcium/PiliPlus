@@ -64,6 +64,7 @@ final class PlayerControls: UIView {
   private var previewHeight: CGFloat = 81
   private var listeners = [NSObjectProtocol]()
   private(set) var panel: PlayerPanel?
+  private var dialog: PlayerChoiceDialog?
   private var form: PlayerForm?
   private var composer: PlayerComposer?
   private var coins: PlayerCoins?
@@ -107,6 +108,7 @@ final class PlayerControls: UIView {
 
   func closePanels() {
     panel?.tearDown()
+    dialog?.tearDown()
     form?.tearDown()
     composer?.tearDown()
     coins?.tearDown()
@@ -230,7 +232,7 @@ final class PlayerControls: UIView {
     gestures.cancel()
     endSkip(commit: false)
     if seeking { seek("cancel", 0) }
-    for button in social.buttons.values { button.triple(false, tint: accent) }
+    social.buttons["like"]?.cancelTriple()
   }
 
   override func didMoveToWindow() {
@@ -360,6 +362,9 @@ final class PlayerControls: UIView {
   }
 
   func configure(_ data: PlayerMap) {
+    if !data.flag("social") || !data.flag("visible") || data.flag("lock") {
+      social.buttons["like"]?.cancelTriple()
+    }
     config = data
     let run: (String,String) -> Void = { [weak self] in self?.action($0, $1) }
     navigation.configure(data["top"] as? PlayerMap ?? [:], action: run)
@@ -384,9 +389,9 @@ final class PlayerControls: UIView {
 
   func action(_ id: String, _ phase: String) {
     if id == "like" && phase != "tap" {
-      for button in social.buttons.values where ["like","coin","favorite"].contains(button.id) {
-        button.triple(phase == "hold", tint: accent)
-      }
+      let buttons = ["like", "coin", "favorite"].compactMap { social.buttons[$0] }
+      let done = buttons.count == 3 && buttons.allSatisfy { $0.selectedAction }
+      for button in buttons { button.triple(phase == "hold" && !done, tint: accent) }
     }
     emit("action", ["id":id,"phase":phase])
   }
@@ -450,13 +455,17 @@ final class PlayerControls: UIView {
       updateTime()
     case "emotes": composer?.receive(values)
     case "libraryUpdate": panel?.refreshLibrary(values)
-    case "panelNote": panel?.changeNote(values)
+    case "panelNote":
+      panel?.changeNote(values)
+      dialog?.changeNote(values)
     case "thumbnail": thumbnail(values)
     case "dmMenu": showMessage(values)
     case "dmClose": if !dismissMessage() { canvas.resume() }
     #if targetEnvironment(simulator)
     case "playFrames": return FlutterStandardTypedData(bytes: PlayerPlayGlyph.referenceFrames())
-    case "panelLayout": return panel?.layoutSample
+    case "panelLayout": return panel?.layoutSample ?? dialog?.layoutSample()
+    case "scheduleSample": return panel?.exerciseSchedule()
+    case "tabSample": return panel?.tabSample(values)
     case "composerLayout": return composer?.layoutSample()
     case "coinPages": return coins?.pageSample()
     case "motionState":
@@ -478,7 +487,7 @@ final class PlayerControls: UIView {
         "hints": visibleHints.count, "speedY": Double(speedHint.frame.minY),
         "speedHeight": Double(speedHint.bounds.height), "volumeHeight": Double(volumeHint.bounds.height),
         "brightnessHeight": Double(brightnessHint.bounds.height),
-        "panel": panel != nil
+        "panel": panel != nil || dialog != nil
       ] as PlayerMap
     case "dismissPanel":
       panel?.cancel()
@@ -511,12 +520,22 @@ final class PlayerControls: UIView {
     let button = transport.buttons[key] ?? navigation.buttons[key] ?? social.buttons[key]
     let panelId = options["request"] as? Int ?? -1
     let anchor: UIView? = key == "posterMore" ? poster?.more : key == "superChat" ? superChat : button
+    let update: (PlayerMap) -> Void = { [weak self] data in
+      var change = data
+      change["request"] = panelId
+      self?.emit("panelChange", change)
+    }
+    if let kind = PlayerChoiceDialog.Kind(rawValue: options.string("layout")), !options.flag("popup") {
+      let entry = PlayerChoiceDialog(kind: kind, options: options, update: update) { [weak self] value in
+        self?.dialog = nil
+        result(value)
+      }
+      dialog = entry
+      entry.present(in: window)
+      return
+    }
     let sheet = PlayerPanel(options: options, anchor: anchor.map { $0.convert($0.bounds, to: window) },
-      update: { [weak self] data in
-        var change = data
-        change["request"] = panelId
-        self?.emit("panelChange", change)
-      }, result: { [weak self] value in
+      update: update, result: { [weak self] value in
         self?.panel = nil
         result(value)
       })

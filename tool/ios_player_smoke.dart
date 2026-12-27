@@ -62,7 +62,9 @@ Future<void> main() async {
       }
     }
 
-    await exercise(testPoster(record), 15);
+    // The first UIKit view and picture rasterizer are cold on a newly
+    // booted simulator. Include the specific stage in any timeout report.
+    await exercise(testPoster(record), 45);
     await exercise(testDanmakuLayout(record), 30);
     await exercise(testHUD(record), 30);
     await exercise(testNative(clip.path, record), 80);
@@ -132,6 +134,8 @@ Future<void> main() async {
 }
 
 Future<void> testPoster(void Function(String) record) async {
+  final elapsed = Stopwatch()..start();
+  void stage(String name) => record('Poster $name at ${elapsed.elapsedMilliseconds} ms');
   final ready = Completer<int>();
   runApp(Directionality(
     key: const ValueKey('manual-start'),
@@ -147,8 +151,12 @@ Future<void> testPoster(void Function(String) record) async {
       ),
     )),
   ));
-  final view = MethodChannel('piliplus/player-hud/${await ready.future}');
-  final icon = await RenderPlay.posterArtwork;
+  stage('waiting for UIKit');
+  final id = await ready.future.timeout(const Duration(seconds: 25));
+  final view = MethodChannel('piliplus/player-hud/$id');
+  stage('view ready, rasterizing original artwork');
+  final icon = await RenderPlay.posterArtwork.timeout(const Duration(seconds: 25));
+  stage('artwork ready');
   if (icon == null) throw StateError('Missing poster icon');
   await view.invokeMethod('poster', {
     'back': {'id': 'posterBack', 'label': '返回'},
@@ -156,6 +164,7 @@ Future<void> testPoster(void Function(String) record) async {
     'menu': {'id': 'posterMore', 'label': '更多'},
   });
   await view.invokeMethod('posterIcon', {'data': icon});
+  stage('icon attached');
   final cover = await rootBundle.load('assets/images/loading.png');
   await view.invokeMethod('posterCover', {
     'data': cover.buffer.asUint8List(cover.offsetInBytes, cover.lengthInBytes),
@@ -168,6 +177,7 @@ Future<void> testPoster(void Function(String) record) async {
     if (i == 59) throw StateError('No artwork before manual playback');
     await Future<void>.delayed(const Duration(milliseconds: 50));
   }
+  stage('cover attached, opening menu');
   final menu = view.invokeMapMethod('panel', {
     'popup': true,
     'anchor': 'posterMore',
@@ -175,7 +185,10 @@ Future<void> testPoster(void Function(String) record) async {
   });
   await Future<void>.delayed(const Duration(milliseconds: 90));
   await view.invokeMethod('closePanel');
-  if ((await menu)?['index'] != -1) throw StateError('Unintended poster action');
+  if ((await menu.timeout(const Duration(seconds: 5)))?['index'] != -1) {
+    throw StateError('Unintended poster action');
+  }
+  stage('menu cancelled');
   record('Standalone poster, original artwork and menu cancellation OK');
 }
 
@@ -554,6 +567,8 @@ Future<void> testPlayerMotion(
   final settings = await panelSample('settings', [
     {'label': '播放器设置', 'note': '详细说明'},
     {'label': '字幕设置', 'detail': true},
+    for (final title in ['左右翻转', '上下翻转', '听视频', '后台播放'])
+      {'label': title, 'toggle': true, 'chipGroup': '画面与播放'},
   ]);
   final choices = await panelSample('choices', [
     {'label': '说明', 'placement': 'titleInfo'},
@@ -571,14 +586,64 @@ Future<void> testPlayerMotion(
     final sizes = sample['rows'] as List;
     return sample['header'] == height && sample['close'] == false &&
         sizes.length == rows.length &&
-        rows.indexed.every((entry) => sizes[entry.$1] == entry.$2);
+        // UITableView reports CGFloat(Float.ulpOfOne) for collapsed rows.
+        rows.indexed.every((entry) => entry.$2 == 0
+            ? (sizes[entry.$1] as num).abs() < 0.00001
+            : sizes[entry.$1] == entry.$2);
   }
-  if (settings['title'] != false || !matches(settings, 14, [64, 48]) ||
+  if (settings['title'] != false || !matches(settings, 14, [64, 48, 32, 0, 0, 0]) ||
+      (settings['chips'] as List).join(',') != '2,3,4,5' ||
       choices['info'] != true || !matches(choices, 45, [0, 48, 48]) ||
       sliders['groups'] != 2 || !matches(sliders, 55, [0, 80, 72, 0, 72])) {
     throw StateError('Unexpected sheet geometry $settings $choices $sliders');
   }
   record('Swift settings, quality and grouped danmaku panel geometry OK');
+
+  final timer = channel.invokeMapMethod('panel', {
+    'request': 769, 'title': '定时关闭', 'layout': 'schedule',
+    'rows': [
+      {'label': '倒计时', 'placement': 'countdown', 'note': '03:32'},
+      {'label': '额外等待视频播放完毕', 'toggle': true, 'value': false},
+      {'label': '暂停视频', 'toggle': true, 'value': true, 'chipGroup': '倒计时结束:'},
+      {'label': '退出APP', 'toggle': true, 'value': false, 'chipGroup': '倒计时结束:'},
+    ],
+  });
+  await Future<void>.delayed(const Duration(milliseconds: 100));
+  await channel.invokeMethod('panelNote', {'request': 769, 'index': 0, 'note': '03:31'});
+  final header = (await channel.invokeMapMethod('panelLayout'))!;
+  final option = (await channel.invokeMapMethod('scheduleSample'))!;
+  await channel.invokeMethod('closePanel');
+  if ((await timer)?['index'] != -1 || !matches(header, 45, [0, 48, 37, 0]) ||
+      header['countdown'] != '03:31' || (option['selected'] as List).single != 3 ||
+      option['on'] != true || option['restored'] != false || (option['width'] - 41.6).abs() > 0.01) {
+    throw StateError('Schedule selection mismatch $header $option');
+  }
+  record('Swift schedule countdown, exclusive selection and switch reversal OK');
+
+  final gain = await panelSample('gain', [
+    {'label': '音量', 'slider': true, 'min': 100, 'max': 300, 'step': 5, 'value': 100, 'unit': '%'},
+  ]);
+  final report = await panelSample('diagnostics', [
+    {'label': '播放诊断', 'note': 'HDR 10-bit\nAVPlayer', 'selectable': true},
+    {'label': '复制', 'placement': 'footer', 'keepOpen': true},
+    {'label': '保存', 'placement': 'footer', 'keepOpen': true},
+    {'label': '确定', 'placement': 'footer'},
+  ]);
+  final tracks = await panelSample('tracks', [
+    {'label': '音轨 1', 'note': '中文', 'selected': true},
+    {'label': '音轨 2', 'note': '英文'},
+  ]);
+  final cdn = await panelSample('radio', [
+    {'label': 'CDN 1', 'note': '待测速', 'selected': true},
+  ]);
+  if ([gain, report, tracks, cdn].any((s) => s['centered'] != true ||
+          s['clipped'] != false || s['width'] > 420) ||
+      gain['preview'] != '145%' || gain['actions'] != 2 ||
+      report['items'] != 1 || report['actions'] != 3 || tracks['items'] != 2 ||
+      cdn['note'] != '待测速' || cdn['width'] > 320) {
+    throw StateError('Unexpected native dialog $gain $report $tracks $cdn');
+  }
+  record('Swift gain, system tracks, CDN and diagnostic dialog geometry OK');
 }
 
 Future<void> testHUD(void Function(String) record) async {
@@ -903,12 +968,31 @@ Future<void> testHUD(void Function(String) record) async {
               {'title': 'P1'}, {'title': 'P2', 'current': true},
             ],
           },
-          {'title': '下一集', 'duration': '2:00', 'enabled': true},
+          for (var i = 0; i < 14; i++)
+            {'title': '下一集 $i', 'duration': '2:00', 'enabled': true},
         ],
       },
     ],
   });
   await Future<void>.delayed(const Duration(milliseconds: 150));
+  Future<Map> tabAt(int page) async {
+    for (var attempt = 0; attempt < 30; attempt++) {
+      final sample = await overlay.invokeMapMethod('tabSample');
+      if (sample?['page'] == page) return sample!;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    throw StateError('Page did not settle on tab $page');
+  }
+  final initialTab = await tabAt(1);
+  await overlay.invokeMethod('tabSample', {'offset': 104.0, 'page': 0});
+  final emptyTab = await tabAt(0);
+  await overlay.invokeMethod('tabSample', {'page': 1});
+  final restoredTab = await tabAt(1);
+  if (initialTab['height'] != 48 || emptyTab['items'] != 0 ||
+      restoredTab['items'] != 15 || (restoredTab['offset'] - 104).abs() > 0.5) {
+    throw StateError('Episode tab did not restore position $initialTab $emptyTab $restoredTab');
+  }
+  record('Swift elastic tab paging and independent episode offsets OK');
   await overlay.invokeMethod('closePanel');
   if ((await library)?['index'] != -1) {
     throw StateError('Stale library selection after dismissal');
@@ -955,9 +1039,12 @@ Future<void> testHUD(void Function(String) record) async {
   await overlay.invokeMethod('closePanel');
   if ((await notes)?['index'] != -1) throw StateError('Notes cancellation');
   final firstTab = Completer<Map>();
+  final sections = <int>[];
   overlay.setMethodCallHandler((call) async {
-    if (call.method == 'panelChange' && !firstTab.isCompleted) {
-      firstTab.complete(call.arguments as Map);
+    if (call.method == 'panelChange') {
+      final event = call.arguments as Map;
+      if (event['library'] == 'section') sections.add(event['index'] as int);
+      if (!firstTab.isCompleted) firstTab.complete(event);
     }
     return null;
   });
@@ -975,6 +1062,13 @@ Future<void> testHUD(void Function(String) record) async {
     'tab': {'title': '在线', 'items': [author]},
   });
   await Future<void>.delayed(const Duration(milliseconds: 120));
+  await overlay.invokeMethod('tabSample', {'page': 1});
+  final daily = await tabAt(1);
+  await overlay.invokeMethod('tabSample', {'page': 0});
+  final viewers = await tabAt(0);
+  if (daily['height'] != 45 || viewers['items'] != 1 || sections.join(',') != '0,1') {
+    throw StateError('Live rank tab failed to preserve section state $daily $viewers $sections');
+  }
   await overlay.invokeMethod('closePanel');
   if ((await rank)?['index'] != -1) throw StateError('Rank cancellation');
   overlay.setMethodCallHandler(null);

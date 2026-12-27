@@ -498,6 +498,9 @@ extension _IosPlayerActions on _PLVideoPlayerState {
       theme: {
         ..._barTypography,
         'outline': colorScheme.outline.toARGB32(),
+        'onPrimary': colorScheme.onPrimary.toARGB32(),
+        'onPrimaryContainer': colorScheme.onPrimaryContainer.toARGB32(),
+        'track': colorScheme.surfaceContainerHighest.toARGB32(),
         'variant': colorScheme.onSurfaceVariant.toARGB32(),
         'container': colorScheme.secondaryContainer.toARGB32(),
         'onContainer': colorScheme.onSecondaryContainer.toARGB32(),
@@ -505,6 +508,7 @@ extension _IosPlayerActions on _PLVideoPlayerState {
         'refresh': iosGlyph(Icons.refresh, size: 24),
         'done': iosGlyph(Icons.done, size: 24),
         'info': iosGlyph(Icons.info_outline, size: 16),
+        'font18': MediaQuery.textScalerOf(context).scale(18),
         'font14': MediaQuery.textScalerOf(context).scale(14),
         'font12': MediaQuery.textScalerOf(context).scale(12),
       },
