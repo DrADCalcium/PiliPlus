@@ -235,10 +235,12 @@ extension _IosControlBinding on _PLVideoPlayerState {
 
   PlayerFields get _barTypography {
     final scaler = MediaQuery.textScalerOf(context);
-    final family = Theme.of(context).textTheme.bodyMedium?.fontFamily;
+    final style = Theme.of(context).textTheme.bodyMedium;
+    final family = style?.fontFamily;
     return {
       if (family != null)
         'textFamily': family.contains('/') ? '@custom' : family,
+      'textWeight': (style?.fontWeight?.value ?? 400) ~/ 100 - 1,
       'textSize': scaler.scale(13),
     };
   }
@@ -260,6 +262,8 @@ extension _IosControlBinding on _PLVideoPlayerState {
       double size = 20,
     ]) => iosButton(id, label, icon: icon, width: width, size: size);
     String title = '', subtitle = '';
+    List<String>? liveDetails;
+    int? audienceIndex;
     if (live) {
       final controller = _liveHeader.liveController;
       title = controller.title.value;
@@ -271,12 +275,17 @@ extension _IosControlBinding on _PLVideoPlayerState {
                 liveTime * 1000,
                 DateTime.now().millisecondsSinceEpoch,
               );
-        subtitle = [
-          ?_liveHeader.upName,
-          ?controller.watchedShow.value,
-          if (controller.onlineCount.value case final online?) '高能观众($online)',
-          if (liveTime != null) elapsed.isEmpty ? '刚刚开播' : '开播$elapsed',
-        ].join('   ');
+        // The live header has three persistent widget slots. Empty ones
+        // still participate in Row.spacing, only the audience opens rank.
+        final online = controller.onlineCount.value;
+        final name = _liveHeader.upName;
+        liveDetails = [
+          ?name,
+          controller.watchedShow.value ?? '',
+          online == null ? '' : '高能观众($online)',
+          liveTime == null ? '' : (elapsed.isEmpty ? '刚刚开播' : '开播$elapsed'),
+        ];
+        if (online != null) audienceIndex = name == null ? 1 : 2;
       }
     } else if (detail != null &&
         (full || (!detail.horizontalScreen && !portrait))) {
@@ -298,10 +307,14 @@ extension _IosControlBinding on _PLVideoPlayerState {
       'subtitleSize': MediaQuery.textScalerOf(context).scale(live ? 12 : 11),
       'title': title,
       'subtitle': subtitle,
+      'lineHeight': DefaultTextStyle.of(context).style.height ?? 1.43,
       'live': live,
       'portrait': portrait,
-      if (live && full && _liveHeader.liveController.onlineCount.value != null)
+      'liveDetails': ?liveDetails,
+      if (audienceIndex != null) ...{
         'subtitleAction': 'audience',
+        'subtitleIndex': audienceIndex,
+      },
       'left': [
         if (!live || full) button('back', '返回', FontAwesomeIcons.arrowLeft, 15),
         if (!live && (!full || !portrait))
@@ -329,7 +342,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
           ),
           button(
             'background',
-            '后台播放',
+            p.continuePlayInBackground.value ? '关闭后台播放' : '后台播放',
             p.continuePlayInBackground.value
                 ? Icons.play_circle
                 : Icons.play_circle_outline,
@@ -339,7 +352,7 @@ extension _IosControlBinding on _PLVideoPlayerState {
           if (p.hasEngine)
             iosButton(
               'liveMore',
-              '更多',
+              MaterialLocalizations.of(context).showMenuTooltip,
               icon: Icons.more_horiz,
               width: 30,
               size: 18,

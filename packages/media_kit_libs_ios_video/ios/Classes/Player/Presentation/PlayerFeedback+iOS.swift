@@ -1,6 +1,93 @@
 #if os(iOS)
 import UIKit
 
+/// A single tooltip per player. The original Tooltip paints in the window
+/// overlay, so an inline player's lower controls can display it below the video.
+final class PlayerTooltip {
+  private let label = UILabel()
+  private weak var source: UIView?
+  private var dismissal: DispatchWorkItem?
+  private var serial = 0
+  var font: UIFont = .systemFont(ofSize: 14)
+
+  init() {
+    label.isUserInteractionEnabled = false
+    label.isAccessibilityElement = false
+    label.textColor = .white
+    label.textAlignment = .center
+    label.numberOfLines = 0
+    label.backgroundColor = UIColor(piliARGB: 0xe6616161)
+    label.layer.cornerRadius = 4
+    label.clipsToBounds = true
+  }
+
+  func show(_ button: UIView) {
+    guard let window = button.window, let text = button.accessibilityLabel, !text.isEmpty else { return }
+    dismiss()
+    source = button
+    label.font = font
+    label.text = text
+    let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: window)
+    let size = label.sizeThatFits(CGSize(width: max(1, window.bounds.width - 52),
+                                        height: .greatestFiniteMagnitude))
+    let box = CGSize(width: ceil(size.width) + 32, height: max(32, ceil(size.height) + 8))
+    let origin = PlayerBarGeometry.tooltipOrigin(in: window.bounds.size, size: box, anchor: center)
+    label.frame = CGRect(origin: origin, size: box)
+    window.addSubview(label)
+    guard !UIAccessibility.isReduceMotionEnabled else { return }
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = 0
+    fade.toValue = 1
+    fade.duration = 0.15
+    fade.timingFunction = .init(controlPoints: 0.4, 0, 0.2, 1)
+    label.layer.add(fade, forKey: "tooltip")
+  }
+
+  func scheduleDismissal(_ button: UIView, hover: Bool) {
+    guard source === button else { return }
+    dismissal?.cancel()
+    let token = serial
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.serial == token else { return }
+      if UIAccessibility.isReduceMotionEnabled { self.dismiss(); return }
+      let fade = CABasicAnimation(keyPath: "opacity")
+      fade.fromValue = self.label.layer.presentation()?.opacity ?? 1
+      fade.toValue = 0
+      fade.duration = 0.075
+      fade.timingFunction = .init(controlPoints: 0.8, 0, 0.6, 1)
+      fade.fillMode = .forwards
+      fade.isRemovedOnCompletion = false
+      CATransaction.begin()
+      CATransaction.setCompletionBlock { [weak self] in
+        guard let self, self.serial == token else { return }
+        self.dismiss()
+      }
+      self.label.layer.add(fade, forKey: "tooltip")
+      CATransaction.commit()
+    }
+    dismissal = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + (hover ? 0.1 : 1.5), execute: work)
+  }
+
+  func dismiss(from button: UIView? = nil) {
+    if let button, source !== button { return }
+    guard label.superview != nil else { return }
+    serial &+= 1
+    dismissal?.cancel()
+    dismissal = nil
+    source = nil
+    label.layer.removeAnimation(forKey: "tooltip")
+    label.removeFromSuperview()
+  }
+
+  #if targetEnvironment(simulator)
+  var sample: PlayerMap {
+    ["label": label.superview == nil ? "" : label.text ?? "", "height": Double(label.bounds.height),
+     "passThrough": !label.isUserInteractionEnabled, "window": label.superview is UIWindow]
+  }
+  #endif
+}
+
 /// Mirrors the independent AnimatedOpacity children in PLVideoPlayer. The
 /// labels stay mounted until the fade completes, including a reversed drag.
 final class PlayerFeedback: UIView {

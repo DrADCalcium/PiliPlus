@@ -56,6 +56,10 @@ Future<void> main() async {
     Future<void> exercise(Future<void> test, int seconds) async {
       try {
         await test.timeout(Duration(seconds: seconds));
+      } on TimeoutException {
+        // A timed-out Future cannot cancel its platform view callbacks.
+        // Don't replace the app under a test that is still running.
+        rethrow;
       } catch (error, stack) {
         record('Test error $error\n$stack');
         errors.add(error);
@@ -66,7 +70,12 @@ Future<void> main() async {
     // booted simulator. Include the specific stage in any timeout report.
     await exercise(testPoster(record), 45);
     await exercise(testDanmakuLayout(record), 30);
-    await exercise(testHUD(record), 30);
+    // The HUD now mounts more than a dozen modal views. Include cold
+    // simulator rasterization in its budget and log each completed stage.
+    final hudClock = Stopwatch()..start();
+    await exercise(testHUD((line) {
+      record('HUD ${hudClock.elapsedMilliseconds} ms  $line');
+    }), 120);
     await exercise(testNative(clip.path, record), 80);
     await exercise(testListening(clip.path, record), 30);
     await exercise(testSystem(docs, record), 60);
@@ -476,6 +485,18 @@ Future<void> testPlayerMotion(
       initial['from'] != 0 || initial['to'] != 0) {
     throw StateError('Progress geometry or initial icon $initial');
   }
+  Future<Map> tooltip(String id, {bool end = false}) async =>
+      (await channel.invokeMapMethod('tooltipSample', {'id': id, 'end': end, 'hover': true}))!;
+  final direct = await tooltip('playOrPause');
+  final back = await tooltip('back');
+  await tooltip('back', end: true);
+  await tooltip('speed');
+  await Future<void>.delayed(const Duration(milliseconds: 240));
+  final speed = await tooltip('');
+  if (direct['window'] == true || back['label'] != '返回' || back['height'] < 32 ||
+      speed['label'] != '倍速' || speed['passThrough'] != true || speed['window'] != true) {
+    throw StateError('Tooltip ownership or replacement $direct $back $speed');
+  }
   final transport = menu['bottom'] as Map;
   await channel.invokeMethod('controls', {
     ...menu,
@@ -500,6 +521,10 @@ Future<void> testPlayerMotion(
     throw StateError('Interrupted play animation $reverse');
   }
   await channel.invokeMethod('controls', {...menu, 'visible': false});
+  if ((await tooltip(''))['window'] != false) {
+    throw StateError('Tooltip was retained by hidden controls');
+  }
+  record('Swift tooltip ownership, placement and cleanup OK');
   await Future<void>.delayed(const Duration(milliseconds: 25));
   await channel.invokeMethod('controls', menu);
   await Future<void>.delayed(const Duration(milliseconds: 180));
@@ -1167,13 +1192,17 @@ Future<void> testHUD(void Function(String) record) async {
   }
   await overlay.invokeMethod('superChat', {});
   record('Swift live card PNG and stale callback rejection OK');
-  await overlay.invokeMethod('controls', {
+  final liveHeader = {
+    'title': '直播间很长很长很长很长很长很长的标题，用来检查按钮的位置',
+    'live': true,
+    'liveDetails': ['主播', '12人', '高能观众(5)', '刚刚开播'],
+    'subtitleIndex': 2,
+    'subtitleAction': 'audience',
+    'right': [{...play, 'id': 'liveMore', 'width': 30.0}],
+  };
+  final liveMenu = {
     'visible': true, 'live': true, 'removeSafeArea': true, 'thin': 'alwaysShow',
-    'top': {
-      'title': '直播间很长很长很长很长很长很长的标题，用来检查按钮的位置',
-      'live': true,
-      'right': [{...play, 'id': 'liveMore', 'width': 30.0}],
-    },
+    'top': liveHeader,
     'bottom': {
       'liveBottom': true,
       'left': [play],
@@ -1182,7 +1211,28 @@ Future<void> testHUD(void Function(String) record) async {
         {...play, 'id': 'dmToggle', 'width': 34.0},
       ],
     },
+  };
+  await overlay.invokeMethod('controls', liveMenu);
+  Future<Map> heading() async => (await overlay.invokeMapMethod('titleSample'))!;
+  final heading1 = await heading();
+  await overlay.invokeMethod('controls', {
+    ...liveMenu,
+    'top': {...liveHeader, 'liveDetails': ['主播', '123人', '高能观众(50)', '刚刚开播']},
   });
+  final heading2 = await heading();
+  await overlay.invokeMethod('controls', {...liveMenu, 'visible': false});
+  final muted = await heading();
+  await overlay.invokeMethod('controls', liveMenu);
+  final resumed = await heading();
+  for (final header in [heading1, heading2, resumed]) {
+    final gaps = header['gaps'] as List;
+    if (header['height'] != 37 || gaps.length != 3 || gaps.any((g) => g != 10) ||
+        header['target'] != 2 || header['scrolling'] != true || header['epoch'] <= 0 ||
+        header['epoch'] != heading1['epoch'] || muted['scrolling'] != false) {
+      throw StateError('Live title or audience hit area mismatch $header $muted');
+    }
+  }
+  record('Swift live metadata spacing, rank hit area and marquee continuity OK');
   final live = await overlay.invokeMapMethod('diagnostics');
   final frames = live?['frames'] as Map?;
   bool frame(String key, double x, double width, double height) {

@@ -9,6 +9,7 @@ final class PlayerControls: UIView {
   let canvas: OverlayCanvas
   let viewport: Int
   let progress = PlayerScrubber()
+  let tooltip = PlayerTooltip()
   private let thinProgress = PlayerScrubber()
   private var barMotion: PlayerTransition?
   private var barGeneration = 0
@@ -159,6 +160,7 @@ final class PlayerControls: UIView {
     super.init(frame: .zero)
     backgroundColor = .clear
     clipsToBounds = true
+    for bar in [navigation, transport, lockBar, screenshot] { bar.tooltip = tooltip }
     for (view, gradient) in [(top, topFade), (bottom, bottomFade)] {
       view.layer.addSublayer(gradient)
       let fade = UIColor(piliARGB: 0xBF000000).cgColor
@@ -229,6 +231,7 @@ final class PlayerControls: UIView {
   }
 
   func interrupt() {
+    tooltip.dismiss()
     gestures.cancel()
     endSkip(commit: false)
     if seeking { seek("cancel", 0) }
@@ -272,6 +275,7 @@ final class PlayerControls: UIView {
                                                      trend: progress.hasTrend)
     let heightsChanged = top.bounds.height != topHeight || bottom.bounds.height != bottomHeight
     if lastSize != bounds.size || lastInsets != inset {
+      tooltip.dismiss()
       lastSize = bounds.size
       lastInsets = inset
       _ = dismissMessage()
@@ -365,7 +369,9 @@ final class PlayerControls: UIView {
     if !data.flag("social") || !data.flag("visible") || data.flag("lock") {
       social.buttons["like"]?.cancelTriple()
     }
+    if !data.flag("visible") || data.flag("lock") != config.flag("lock") { tooltip.dismiss() }
     config = data
+    tooltip.font = PlayerIcons.textFont(data["top"] as? PlayerMap ?? [:], size: CGFloat(data.value("restoreFont", 14)))
     let run: (String,String) -> Void = { [weak self] in self?.action($0, $1) }
     navigation.configure(data["top"] as? PlayerMap ?? [:], action: run)
     social.configure(data["extra"] as? PlayerMap ?? [:], action: run)
@@ -462,6 +468,14 @@ final class PlayerControls: UIView {
     case "dmMenu": showMessage(values)
     case "dmClose": if !dismissMessage() { canvas.resume() }
     #if targetEnvironment(simulator)
+    case "titleSample":
+      layoutIfNeeded()
+      return navigation.titleSample
+    case "tooltipSample":
+      let key = values.string("id")
+      let button = navigation.buttons[key] ?? transport.buttons[key]
+      button?.updateTooltip(values.flag("end") ? .ended : .began, hover: values.flag("hover"))
+      return tooltip.sample
     case "playFrames": return FlutterStandardTypedData(bytes: PlayerPlayGlyph.referenceFrames())
     case "panelLayout": return panel?.layoutSample ?? dialog?.layoutSample()
     case "scheduleSample": return panel?.exerciseSchedule()

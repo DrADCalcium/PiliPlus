@@ -3,6 +3,20 @@ import Foundation
 import CoreGraphics
 #endif
 
+/// Line boxes in HeaderControl and LiveHeaderControl. The live title
+/// explicitly uses height 1, the other Text widgets inherit bodyMedium.
+struct PlayerTitleMetrics: Equatable {
+  let title: CGFloat
+  let detail: CGFloat
+  let gap: CGFloat
+
+  init(live: Bool, titleSize: CGFloat, detailSize: CGFloat, lineHeight: CGFloat = 1.43) {
+    title = (titleSize * (live ? 1 : lineHeight)).rounded()
+    detail = (detailSize * lineHeight).rounded()
+    gap = live ? 5 : 0
+  }
+}
+
 /// The two sides scale as one unit only when their intrinsic widths collide.
 /// A title takes just the remaining space and never pushes the actions away.
 struct PlayerBarGeometry {
@@ -18,6 +32,18 @@ struct PlayerBarGeometry {
     scale = combined == 0 ? 1 : min(1, room / combined)
     title = titled ? max(0, room - combined) : 0
     right = room - trailing * scale
+  }
+
+  /// Same anchor and screen margins as Material's positionDependentBox.
+  static func tooltipOrigin(in bounds: CGSize, size: CGSize, anchor: CGPoint) -> CGPoint {
+    let margin: CGFloat = 10, gap: CGFloat = 24
+    let below = anchor.y + gap + size.height <= bounds.height - margin
+    let above = anchor.y - gap - size.height >= margin
+    let y = below || !above ? min(anchor.y + gap, bounds.height - margin) :
+                              max(anchor.y - gap - size.height, margin)
+    let free = bounds.width - size.width
+    let x = free <= 2 * margin ? free / 2 : min(free - margin, max(margin, anchor.x - size.width / 2))
+    return CGPoint(x: x, y: y)
   }
 
   /// BottomControl has 12 pt padding, a 34 pt transport row, a 7 pt

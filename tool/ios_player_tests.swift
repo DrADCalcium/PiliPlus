@@ -95,6 +95,22 @@ struct PlayerTests {
     precondition(lowered.offset(at: 0.15) == 0)
     let dragged = PlayerCaptionInset(130, replacing: lowered, now: 0.09)
     precondition(abs(dragged.initialOffset - 100) < 0.0001)
+    // Reference values measured with MaterialApp + PlayerBar and MarqueeText.
+    for (factor, vod, live) in [(1.0, 63, 63), (1.25, 73, 71), (1.5, 82, 80)] {
+      let scale = CGFloat(factor)
+      let main = PlayerTitleMetrics(live: false, titleSize: 16 * scale, detailSize: 11 * scale)
+      let room = PlayerTitleMetrics(live: true, titleSize: 15 * scale, detailSize: 12 * scale)
+      precondition(24 + main.title + main.gap + main.detail == CGFloat(vod))
+      precondition(26 + room.title + room.gap + room.detail == CGFloat(live))
+    }
+    let tooltipWindow = CGSize(width: 390, height: 844)
+    let tooltipSize = CGSize(width: 74, height: 32)
+    precondition(PlayerBarGeometry.tooltipOrigin(in: tooltipWindow, size: tooltipSize,
+      anchor: CGPoint(x: 21, y: 29)) == CGPoint(x: 10, y: 53))
+    precondition(PlayerBarGeometry.tooltipOrigin(in: tooltipWindow, size: tooltipSize,
+      anchor: CGPoint(x: 369, y: 816)) == CGPoint(x: 306, y: 760))
+    precondition(PlayerBarGeometry.tooltipOrigin(in: tooltipWindow, size: tooltipSize,
+      anchor: CGPoint(x: 195, y: 227)) == CGPoint(x: 158, y: 251))
     let area = PlayerSliderScale(minimum: 0.1, maximum: 1, step: 0.1, discrete: true)
     precondition(area.tickCount(width: 137) == 0 && area.tickCount(width: 138) == 10)
     precondition(abs(area.snapped(0.32) - 0.3) < 0.0001 && area.snapped(-1) == 0.1)

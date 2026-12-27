@@ -50,6 +50,7 @@ final class PlayerGestures: NSObject, UIGestureRecognizerDelegate {
 
   func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
     guard let host = surface else { return false }
+    host.tooltip.dismiss()
     var node = touch.view
     while let view = node, view !== host {
       if view is UIControl || view is UIScrollView || view === host.panel { return false }

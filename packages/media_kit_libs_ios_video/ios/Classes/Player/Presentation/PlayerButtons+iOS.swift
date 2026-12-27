@@ -58,8 +58,8 @@ enum PlayerIcons {
     if family == "@custom", let face = customFace {
       return CTFontCreateWithGraphicsFont(face, size, nil, nil) as UIFont
     }
-    if !family.isEmpty, let font = UIFont(name: family, size: size) { return font }
-    return .systemFont(ofSize: size)
+    if !family.isEmpty, !family.hasPrefix(".SF"), let font = UIFont(name: family, size: size) { return font }
+    return .playerFont(size, weight: fields["textWeight"] as? Int ?? 3)
   }
 
   @discardableResult
@@ -86,6 +86,7 @@ final class PlayerButton: UIControl {
   private let progress = CAShapeLayer()
   private let action: (String, String) -> Void
   private var hold: UILongPressGestureRecognizer?
+  private weak var tooltip: PlayerTooltip?
   private var pressed = false
   private(set) var itemWidth: CGFloat = 0
   private(set) var loadedIcon = false
@@ -95,7 +96,7 @@ final class PlayerButton: UIControl {
   private var ink: PlayerInk?
   private(set) var playGlyph: PlayerPlayGlyph?
 
-  init(_ item: PlayerMap, action: @escaping (String, String) -> Void) {
+  init(_ item: PlayerMap, tooltip: PlayerTooltip? = nil, action: @escaping (String, String) -> Void) {
     id = item.string("id")
     self.action = action
     super.init(frame: .zero)
@@ -123,6 +124,13 @@ final class PlayerButton: UIControl {
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(holding(_:)))
         addGestureRecognizer(hold)
         self.hold = hold
+      } else if let tooltip, !["playOrPause", "time", "clock"].contains(id) {
+        self.tooltip = tooltip
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(tooltipGesture(_:)))
+        press.minimumPressDuration = 0.5
+        press.allowableMovement = 18
+        addGestureRecognizer(press)
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(tooltipGesture(_:))))
       }
     }
     configure(item)
@@ -133,6 +141,7 @@ final class PlayerButton: UIControl {
 
   func configure(_ value: PlayerMap) {
     guard !(item as NSDictionary).isEqual(to: value) else { return }
+    if item.string("label") != value.string("label") { tooltip?.dismiss(from: self) }
     item = value
     hold?.minimumPressDuration = item.value("hold", 0.5)
     accessibilityLabel = item.string("label")
@@ -214,7 +223,24 @@ final class PlayerButton: UIControl {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil && id == "like" { cancelTriple() }
+    if window == nil {
+      tooltip?.dismiss(from: self)
+      if id == "like" { cancelTriple() }
+    }
+  }
+
+  @objc private func tooltipGesture(_ gesture: UIGestureRecognizer) {
+    updateTooltip(gesture.state, hover: gesture is UIHoverGestureRecognizer)
+  }
+
+  func updateTooltip(_ state: UIGestureRecognizer.State, hover: Bool) {
+    switch state {
+    case .began:
+      if isEnabled { tooltip?.show(self) }
+    case .ended: tooltip?.scheduleDismissal(self, hover: hover)
+    case .cancelled: tooltip?.dismiss(from: self)
+    default: break
+    }
   }
 
   @objc private func tap() { if !pressed && isEnabled { action(id, "tap") } }
@@ -265,12 +291,15 @@ final class PlayerButton: UIControl {
 }
 
 final class PlayerBar: UIView {
+  weak var tooltip: PlayerTooltip?
   private let leading = UIView()
   private let trailing = UIView()
   private let titleBox = UIView()
   private let title = UILabel()
   private let repeatTitle = UILabel()
-  private let subline = UILabel()
+  private var details = [UILabel]()
+  private var actionIndex: Int?
+  private var marqueeStart: CFTimeInterval?
   private let subtitleAction = UIButton(type: .custom)
   private var subtitleHandler: (() -> Void)?
   @objc private func openSubtitleAction() { subtitleHandler?() }
@@ -280,12 +309,10 @@ final class PlayerBar: UIView {
   private var layoutKey = CGSize.zero
   private var titlePadding: CGFloat = 10
   private var titleMotion = false
-  private var titleGap: CGFloat = 0
-  private var titleHeight: CGFloat { (title.font.pointSize * 1.4).rounded() }
-  private var subtitleHeight: CGFloat { (subline.font.pointSize * 1.4).rounded() }
+  private var metrics = PlayerTitleMetrics(live: false, titleSize: 16, detailSize: 11)
   var textHeight: CGFloat {
-    guard title.text?.isEmpty == false else { return 0 }
-    return titleHeight + (subline.text?.isEmpty == false ? subtitleHeight + titleGap : 0)
+    let heading = title.text?.isEmpty == false ? metrics.title : 0
+    return heading + (details.isEmpty ? 0 : metrics.detail + metrics.gap)
   }
 
   func updateClock(_ time: String, battery: String?) {
@@ -325,14 +352,13 @@ final class PlayerBar: UIView {
     addSubview(trailing)
     addSubview(titleBox)
     titleBox.clipsToBounds = true
-    for label in [title, repeatTitle, subline] {
+    for label in [title, repeatTitle] {
       label.textColor = .white
       titleBox.addSubview(label)
     }
     title.font = .systemFont(ofSize: 16)
     repeatTitle.font = title.font
     repeatTitle.isAccessibilityElement = false
-    subline.font = .systemFont(ofSize: 11)
     subtitleAction.addTarget(self, action: #selector(openSubtitleAction), for: .touchUpInside)
     titleBox.addSubview(subtitleAction)
   }
@@ -354,6 +380,7 @@ final class PlayerBar: UIView {
         let id = raw.string("id")
         if raw["text"] != nil && id != "time" {
           raw["textFamily"] = value.string("textFamily")
+          raw["textWeight"] = value["textWeight"]
           raw["size"] = value["textSize"] ?? raw["size"]
         }
         let transport = value.flag("transport")
@@ -367,7 +394,7 @@ final class PlayerBar: UIView {
           existing.configure(raw)
           button = existing
         } else {
-          button = PlayerButton(raw, action: action)
+          button = PlayerButton(raw, tooltip: tooltip, action: action)
         }
         if beforeActions && button.id != "clock" {
           x += 10
@@ -388,23 +415,57 @@ final class PlayerBar: UIView {
     previous.values.forEach { $0.removeFromSuperview() }
     let titleFont = PlayerIcons.textFont(value, size: CGFloat(value.value("titleSize", live ? 15 : 16)))
     let detailFont = PlayerIcons.textFont(value, size: CGFloat(value.value("subtitleSize", live ? 12 : 11)))
-    let gap: CGFloat = live ? 5 : 0
-    let needsLayout = oldWidths != (leadingWidth, trailingWidth, titlePadding) || gap != titleGap
-      || title.text != value.string("title") || title.font != titleFont || subline.font != detailFont
-      || (subline.text?.isEmpty ?? true) != value.string("subtitle").isEmpty
-    titleGap = gap
+    let text = value.string("title")
+    let subtitle = value.string("subtitle")
+    let parts = value["liveDetails"] as? [String] ?? (subtitle.isEmpty ? [] : [subtitle])
+    let nextMetrics = PlayerTitleMetrics(live: live, titleSize: titleFont.pointSize, detailSize: detailFont.pointSize,
+                                         lineHeight: CGFloat(value.value("lineHeight", 1.43)))
+    let changed = title.text != text || title.font != titleFont
+    let needsLayout = changed || oldWidths != (leadingWidth, trailingWidth, titlePadding)
+      || metrics != nextMetrics || parts.isEmpty != details.isEmpty
+    metrics = nextMetrics
+    if changed { marqueeStart = nil }
     title.font = titleFont
     repeatTitle.font = title.font
-    subline.font = detailFont
+    title.text = text
+    while details.count > parts.count { details.removeLast().removeFromSuperview() }
+    while details.count < parts.count {
+      let label = UILabel()
+      label.textColor = .white
+      titleBox.insertSubview(label, belowSubview: subtitleAction)
+      details.append(label)
+    }
     let key = value.string("subtitleAction")
-    subtitleAction.isHidden = key.isEmpty
+    actionIndex = key.isEmpty ? nil : value["subtitleIndex"] as? Int
+    subtitleAction.isHidden = true
+    subtitleAction.accessibilityLabel = nil
     subtitleHandler = { action(key, "tap") }
-    subtitleAction.accessibilityLabel = value.string("subtitle")
-    title.text = value.string("title")
-    subline.text = value.string("subtitle")
+    for (index, label) in details.enumerated() {
+      label.text = parts[index]
+      label.font = detailFont
+      label.isAccessibilityElement = actionIndex != index
+    }
     if needsLayout {
       layoutKey = .zero
       setNeedsLayout()
+    } else {
+      // Audience counts change more often than the title. Preserve its ticker.
+      layoutDetails()
+    }
+  }
+
+  private func layoutDetails() {
+    let y = (titleBox.bounds.height + textHeight) / 2 - metrics.detail
+    var x: CGFloat = 0
+    for (index, label) in details.enumerated() {
+      let width = max(0, min(titleBox.bounds.width - x, ceil(label.intrinsicContentSize.width)))
+      label.frame = CGRect(x: x, y: y, width: width, height: metrics.detail)
+      if index == actionIndex {
+        subtitleAction.frame = label.frame
+        subtitleAction.isHidden = width == 0
+        subtitleAction.accessibilityLabel = label.text
+      }
+      x += width + 10
     }
   }
 
@@ -424,30 +485,51 @@ final class PlayerBar: UIView {
     position(leading, 0, leadingWidth)
     position(trailing, layout.right, trailingWidth)
     titleBox.frame = CGRect(x: leadingWidth * scale, y: 0, width: max(0, layout.title - titlePadding), height: bounds.height)
-    let extra = subline.text?.isEmpty == false
-    title.layer.removeAllAnimations()
-    repeatTitle.layer.removeAllAnimations()
+    title.layer.removeAnimation(forKey: "scroll")
+    repeatTitle.layer.removeAnimation(forKey: "scroll")
     repeatTitle.isHidden = true
     let textWidth = ceil(title.intrinsicContentSize.width)
     let top = (titleBox.bounds.height - textHeight) / 2
-    title.frame = CGRect(x: 0, y: top, width: max(0, textWidth), height: titleHeight)
-    subline.frame = CGRect(x: 0, y: top + titleHeight + titleGap,
-                           width: titleBox.bounds.width, height: extra ? subtitleHeight : 0)
-    subtitleAction.frame = subline.frame
-    if titleMotion && hasTitle && titleBox.bounds.width > 0 && textWidth > titleBox.bounds.width &&
-        !UIAccessibility.isReduceMotionEnabled {
-      let motion = CABasicAnimation(keyPath: "transform.translation.x")
-      motion.fromValue = 0
-      motion.toValue = -(textWidth + 30)
-      motion.duration = Double(textWidth + 30) / 30
-      motion.repeatCount = .infinity
-      motion.timingFunction = .init(name: .linear)
-      repeatTitle.text = title.text
-      repeatTitle.frame = title.frame.offsetBy(dx: textWidth + 30, dy: 0)
-      repeatTitle.isHidden = false
-      title.layer.add(motion, forKey: "scroll")
-      repeatTitle.layer.add(motion, forKey: "scroll")
+    title.frame = CGRect(x: 0, y: top, width: max(0, textWidth), height: metrics.title)
+    layoutDetails()
+    guard hasTitle, titleBox.bounds.width > 0, textWidth > titleBox.bounds.width,
+          !UIAccessibility.isReduceMotionEnabled else {
+      marqueeStart = nil
+      return
     }
+    // Flutter mutes the ticker with the bars hidden, but the elapsed
+    // time still advances. No ticking or implicit motion while offstage.
+    let now = title.layer.convertTime(CACurrentMediaTime(), from: nil)
+    let start = marqueeStart ?? now
+    let period = Double(textWidth + 30) / 30
+    if !titleMotion {
+      title.frame.origin.x = -CGFloat((now - start).truncatingRemainder(dividingBy: period) * 30)
+    }
+    repeatTitle.text = title.text
+    repeatTitle.frame = title.frame.offsetBy(dx: textWidth + 30, dy: 0)
+    repeatTitle.isHidden = false
+    guard titleMotion else { return }
+    marqueeStart = start
+    let motion = CABasicAnimation(keyPath: "transform.translation.x")
+    motion.fromValue = 0
+    motion.toValue = -(textWidth + 30)
+    motion.duration = period
+    motion.beginTime = start
+    motion.repeatCount = .infinity
+    motion.timingFunction = .init(name: .linear)
+    title.layer.add(motion, forKey: "scroll")
+    repeatTitle.layer.add(motion, forKey: "scroll")
   }
+
+  #if targetEnvironment(simulator)
+  var titleSample: PlayerMap {
+    layoutIfNeeded()
+    let gaps = zip(details, details.dropFirst()).map { Double($1.frame.minX - $0.frame.maxX) }
+    let target = details.firstIndex { $0.frame == subtitleAction.frame && !subtitleAction.isHidden }
+    return ["height": Double(textHeight), "gaps": gaps,
+            "target": target ?? -1, "epoch": marqueeStart ?? 0,
+            "scrolling": title.layer.animation(forKey: "scroll") != nil]
+  }
+  #endif
 }
 #endif
