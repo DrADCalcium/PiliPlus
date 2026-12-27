@@ -19,7 +19,12 @@ final class PlayerCaptions: UIView {
   private var reported: CGRect?
   var hasText: Bool { last?.isEmpty == false }
   var draggable = false
-  var textFrame: CGRect { label.frame }
+  private var inset: PlayerCaptionInset?
+  private var layoutSize: CGSize = .zero
+  private var layerTime: Double { label.layer.convertTime(CACurrentMediaTime(), from: nil) }
+  var textFrame: CGRect {
+    label.frame.offsetBy(dx: 0, dy: inset?.offset(at: layerTime) ?? 0)
+  }
 
   init() {
     super.init(frame: .zero)
@@ -33,6 +38,7 @@ final class PlayerCaptions: UIView {
 
   func configure(_ method: String, _ args: [String: Any]) {
     if method == "cues" {
+      resetInset()
       external = args["external"] as? Bool == true
       let delay = cues.delay
       cues = SubtitleTimeline(args["cues"] as? [[Any]] ?? [])
@@ -72,10 +78,48 @@ final class PlayerCaptions: UIView {
           attributes[.strokeWidth] = -CGFloat(stroke.doubleValue) * 100 / max(1, size)
         }
         label.attributedText = NSAttributedString(string: text, attributes: attributes)
-      } else { label.attributedText = nil }
+      } else {
+        resetInset()
+        label.attributedText = nil
+      }
       setNeedsLayout()
     }
     return enabled && external ? match.next : nil
+  }
+
+  private func resetInset() {
+    inset = nil
+    label.layer.removeAnimation(forKey: "inset")
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { resetInset() }
+  }
+
+  private func positionSubtitle() {
+    // A new cue, resize or attachment starts at its destination. Animate
+    // vertical padding only, never the text bounds or the overlay canvas.
+    if layoutSize != bounds.size {
+      layoutSize = bounds.size
+      resetInset()
+    }
+    guard hasText, window != nil, !UIAccessibility.isReduceMotionEnabled else {
+      if inset != nil { resetInset() }
+      return
+    }
+    guard inset?.target != bottom else { return }
+    let next = PlayerCaptionInset(bottom, replacing: inset, now: layerTime)
+    inset = next
+    label.layer.removeAnimation(forKey: "inset")
+    guard next.initialOffset != 0 else { return }
+    let motion = CABasicAnimation(keyPath: "transform.translation.y")
+    motion.fromValue = next.initialOffset
+    motion.toValue = 0
+    motion.duration = PlayerCaptionInset.duration
+    motion.beginTime = next.start
+    motion.timingFunction = .init(name: .linear)
+    label.layer.add(motion, forKey: "inset")
   }
 
   override func layoutSubviews() {
@@ -85,12 +129,25 @@ final class PlayerCaptions: UIView {
     let width = min(available, ceil(size.width))
     label.frame = CGRect(x: (bounds.width - width) / 2, y: bounds.height - bottom - ceil(size.height),
                          width: width, height: ceil(size.height))
+    positionSubtitle()
     let frame = draggable && hasText ? label.frame : nil
     if reported != frame { reported = frame; onFrame?(frame) }
   }
 
+  #if targetEnvironment(simulator)
+  var insetSample: [String: Any] {
+    layoutIfNeeded()
+    return ["bottom": Double(bounds.height - label.frame.maxY),
+            "shown": Double(bounds.height - textFrame.maxY),
+            "offset": Double(inset?.initialOffset ?? 0),
+            "center": [Double(textFrame.midX), Double(textFrame.midY)],
+            "duration": label.layer.animation(forKey: "inset")?.duration ?? 0,
+            "visible": hasText]
+  }
+  #endif
+
   func beginDrag(_ point: CGPoint) -> Bool {
-    guard draggable && hasText && label.frame.contains(point) else { return false }
+    guard draggable && hasText && textFrame.contains(point) else { return false }
     dragStart = bottom
     return true
   }

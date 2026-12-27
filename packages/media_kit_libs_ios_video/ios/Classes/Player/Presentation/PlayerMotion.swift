@@ -83,6 +83,25 @@ struct PlayerTransition {
   }
 }
 
+/// FlutterSubtitleView uses an AnimatedContainer. Every new target gets
+/// 100 ms, including a reversal while a margin change is still in flight.
+struct PlayerCaptionInset {
+  static let duration = 0.100
+  let target: CGFloat
+  let initialOffset: CGFloat
+  let start: Double
+
+  init(_ target: CGFloat, replacing previous: PlayerCaptionInset?, now: Double) {
+    self.target = target
+    start = now
+    initialOffset = previous.map { target - $0.target + $0.offset(at: now) } ?? 0
+  }
+
+  func offset(at now: Double) -> CGFloat {
+    initialOffset * CGFloat(max(0, min(1, 1 - (now - start) / Self.duration)))
+  }
+}
+
 /// The width, height, surface and each row of a Material popup have
 /// separate intervals on the same linear controller.
 struct PlayerPopupFrame {

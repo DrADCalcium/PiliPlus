@@ -626,6 +626,34 @@ void main() {
     expect(tapped, 0);
     expect(menu.shown, isFalse);
   });
+  test('slider captions, discrete indicators and continuous updates are independent', () {
+    final values = <double>[];
+    final time = IosMenuItem.slider(
+      '滚动弹幕时长',
+      7,
+      min: 1,
+      max: 50,
+      step: 1,
+      unit: ' 秒',
+      indicatorUnit: '',
+      changed: values.add,
+    );
+    final line = IosMenuItem.slider(
+      '弹幕行高',
+      1.6,
+      min: 1,
+      max: 3,
+      step: 0.1,
+      discrete: false,
+      changed: values.add,
+    );
+    expect(time.data['unit'], ' 秒');
+    expect(time.data['indicatorUnit'], isEmpty);
+    expect(time.data.containsKey('discrete'), isFalse);
+    expect(line.data['discrete'], isFalse);
+    line.change!(1.8, false);
+    expect(values, [1.8]);
+  });
   test(
     'the correct slider commits once and a long press only calls hold',
     () async {

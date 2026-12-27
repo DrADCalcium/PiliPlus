@@ -48,6 +48,32 @@ struct PlayerBarGeometry {
   }
 }
 
+/// A discrete Slider only paints ticks when their centres are at least
+/// three diameters apart. The custom track is 3 pt, the theme tick is 5 pt.
+struct PlayerSliderScale {
+  let minimum: Double
+  let maximum: Double
+  let step: Double
+  let discrete: Bool
+
+  func snapped(_ value: Double) -> Double {
+    let result = step > 0 ? minimum + ((value - minimum) / step).rounded() * step : value
+    return max(minimum, min(result, maximum))
+  }
+
+  func fraction(_ value: Double) -> CGFloat {
+    guard maximum > minimum else { return 0 }
+    return CGFloat(min(1, max(0, (value - minimum) / (maximum - minimum))))
+  }
+
+  func tickCount(width: CGFloat) -> Int {
+    guard discrete, step > 0, maximum > minimum else { return 0 }
+    let divisions = ((maximum - minimum) / step).rounded()
+    guard divisions > 0, divisions * 15 <= Double(width - 3) else { return 0 }
+    return Int(divisions) + 1
+  }
+}
+
 struct PlayerGesture {
   enum Pan { case horizontal, brightness, volume, fullScreen }
   enum Tap { case center, left, right }

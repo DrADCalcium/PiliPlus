@@ -174,6 +174,7 @@ final class OverlayCanvas: UIView {
     #if targetEnvironment(simulator)
     // Inspect what Core Animation is actually displaying, not just the layout
     // model. Keep this off the device playback path and omit message text.
+    case "captionInset": return captions.insetSample
     case "danmakuFrames":
       return [
         "width": plane.presentation()?.bounds.width ?? 0,

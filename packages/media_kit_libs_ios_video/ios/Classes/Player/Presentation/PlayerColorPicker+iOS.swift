@@ -1,15 +1,13 @@
 #if os(iOS)
 import UIKit
 
-/// Retain UIControl tracking, VoiceOver and keyboard adjustments, using the
-/// same track and thumb sizes as MSliderTrackShape and SlideColorPicker.
+/// Material handle used by the RGB editor and the gain dialog.
 final class PlayerSlider: UISlider {
-  private let thickness: CGFloat
+  private let thickness: CGFloat = 10
 
-  init(_ accent: UIColor, inactive: UIColor, rgb: Bool = false) {
-    thickness = rgb ? 10 : 3
+  init(_ accent: UIColor, inactive: UIColor) {
     super.init(frame: .zero)
-    let thumb = rgb ? CGSize(width: 4, height: 25) : CGSize(width: 12, height: 12)
+    let thumb = CGSize(width: 4, height: 25)
     let style = UIGraphicsImageRenderer(size: thumb).image { _ in
       accent.setFill()
       UIBezierPath(roundedRect: CGRect(origin: .zero, size: thumb), cornerRadius: thumb.width / 2).fill()
@@ -93,7 +91,7 @@ final class PlayerColorPicker: PlayerModal, UITextFieldDelegate {
         label.textColor = foreground
         card.addSubview(label)
       }
-      let slider = PlayerSlider(accent, inactive: inactive, rgb: true)
+      let slider = PlayerSlider(accent, inactive: inactive)
       slider.tag = index
       slider.maximumValue = 255
       slider.accessibilityLabel = name

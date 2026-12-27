@@ -577,7 +577,12 @@ Future<void> testPlayerMotion(
   ]);
   final sliders = await panelSample('sliders', [
     {'label': '管理', 'placement': 'sliderAction'},
-    {'label': '透明度', 'slider': true, 'value': 0.5, 'reset': 0.8},
+    {'label': '云屏蔽', 'slider': true, 'min': 0, 'max': 5, 'step': 1,
+      'value': 3, 'digits': 0, 'unit': ' 级', 'indicatorUnit': ''},
+    {'label': '透明度', 'slider': true, 'value': 0.5, 'reset': 0.8,
+      'step': 0.01, 'factor': 100, 'unit': '%'},
+    {'label': '弹幕行高', 'slider': true, 'min': 1, 'max': 3, 'value': 1.6, 'reset': 1.6,
+      'step': 0.1, 'discrete': false},
     for (final label in ['顶部', '底部'])
       {'label': label, 'toggle': true, 'chipGroup': '按类型屏蔽'},
     {'label': '描边', 'toggle': true, 'chipGroup': '其他'},
@@ -594,10 +599,18 @@ Future<void> testPlayerMotion(
   if (settings['title'] != false || !matches(settings, 14, [64, 48, 32, 0, 0, 0]) ||
       (settings['chips'] as List).join(',') != '2,3,4,5' ||
       choices['info'] != true || !matches(choices, 45, [0, 48, 48]) ||
-      sliders['groups'] != 2 || !matches(sliders, 55, [0, 80, 72, 0, 72])) {
+      sliders['groups'] != 2 || !matches(sliders, 55, [0, 64, 68, 68, 72, 0, 72])) {
     throw StateError('Unexpected sheet geometry $settings $choices $sliders');
   }
-  record('Swift settings, quality and grouped danmaku panel geometry OK');
+  final indicators = sliders['indicators'] as List;
+  if (indicators.length != 3 ||
+      !indicators.any((s) => s['text'] == '3' && s['ticks'] == 6 && s['hidden'] == false) ||
+      !indicators.any((s) => s['text'] == '50.0%' && s['ticks'] == 0 && s['hidden'] == false) ||
+      !indicators.any((s) => s['text'] == '1.6' && s['ticks'] == 0 && s['hidden'] == true) ||
+      indicators.any((s) => s['diameter'] != 48 || s['track'] != 3 || s['fill'] != 5)) {
+    throw StateError('Slider overlays diverged $indicators');
+  }
+  record('Swift settings, quality, slider indicators and grouped danmaku geometry OK');
 
   final timer = channel.invokeMapMethod('panel', {
     'request': 769, 'title': '定时关闭', 'layout': 'schedule',
@@ -646,6 +659,45 @@ Future<void> testPlayerMotion(
   record('Swift gain, system tracks, CDN and diagnostic dialog geometry OK');
 }
 
+Future<void> testCaptionMotion(MethodChannel overlay) async {
+  Future<Map> sample() async =>
+      (await overlay.invokeMapMethod('captionInset'))!;
+  final initial = await sample();
+  await overlay.invokeMethod('subtitle', {
+    'visible': true,
+    'drag': true,
+    'font': 16.0,
+    'bottom': 70.0,
+  });
+  final lift = await sample();
+  // A slow host can finish the animation between the two method calls.
+  if (initial['bottom'] != 0 || initial['offset'] != 0 ||
+      lift['bottom'] != 70 || lift['offset'] != 70 ||
+      (lift['duration'] != 0.1 && lift['shown'] != 70)) {
+    throw StateError('Subtitle inset transition $initial -> $lift');
+  }
+  await Future<void>.delayed(const Duration(milliseconds: 140));
+  final settled = await sample();
+  final center = settled['center'] as List;
+  if (settled['shown'] != 70 ||
+      await overlay.invokeMethod<bool>('captionBegin', {
+        'x': center[0], 'y': center[1],
+      }) != true) {
+    throw StateError('Subtitle hit test failed $settled');
+  }
+  await overlay.invokeMethod('captionMove', {'dy': 40.0});
+  final move = await sample();
+  await overlay.invokeMethod('captionEnd', {'cancel': true});
+  final cancel = await sample();
+  await Future<void>.delayed(const Duration(milliseconds: 140));
+  final restored = await sample();
+  if (move['bottom'] != 30 || move['offset'] != -40 ||
+      cancel['bottom'] != 70 || restored['shown'] != 70 ||
+      restored['visible'] != true) {
+    throw StateError('Subtitle drag and cancel $move -> $cancel -> $restored');
+  }
+}
+
 Future<void> testHUD(void Function(String) record) async {
   final reference = await referencePlayFrames();
   final ready = Completer<int>();
@@ -667,6 +719,21 @@ Future<void> testHUD(void Function(String) record) async {
     ),
   );
   final overlay = MethodChannel('piliplus/player-hud/${await ready.future}');
+  // Subscribe before the first panel, just like IosPresentation. Otherwise
+  // Flutter can deliver its buffered timer toggle as the first rank request.
+  final firstTab = Completer<Map>();
+  final sections = <int>[];
+  final timerChanges = <Map>[];
+  overlay.setMethodCallHandler((call) async {
+    if (call.method != 'panelChange') return null;
+    final event = call.arguments as Map;
+    if (event['request'] == 769) timerChanges.add(event);
+    if (event['library'] == 'section') {
+      sections.add(event['index'] as int);
+      if (!firstTab.isCompleted) firstTab.complete(event);
+    }
+    return null;
+  });
   await WidgetsBinding.instance.endOfFrame;
   // Flutter creates a zero-size UIKit view before the compositor's first
   // layout. Wait for a real window and bounds, not a fixed startup delay.
@@ -725,11 +792,15 @@ Future<void> testHUD(void Function(String) record) async {
   final hit = await overlay.invokeMapMethod('hit', {'x': 160.0, 'y': 16.0});
   if (hit?['id'] != 1) throw StateError('No hit on centered fixed comment');
   await overlay.invokeMethod('resumeMessage');
+  await testCaptionMotion(overlay);
+  record('Swift subtitle lift, drag and cancel OK');
   await overlay.invokeMethod('sync', {'media': 2.0, 'rate': 0.0});
   await overlay.invokeMethod('clear', {'epoch': 2});
   final end = await overlay.invokeMapMethod('stats');
-  if (end?['caption'] != false || end?['visible'] != 0) {
-    throw StateError('Overlay still visible');
+  final hidden = await overlay.invokeMapMethod('captionInset');
+  if (end?['caption'] != false || end?['visible'] != 0 ||
+      hidden?['offset'] != 0 || hidden?['duration'] != 0) {
+    throw StateError('Overlay still visible $end $hidden');
   }
   record('Swift captions, deduplication, hit and seek OK');
   // Many unique strings in a single occupied lane must not cause one
@@ -821,6 +892,12 @@ Future<void> testHUD(void Function(String) record) async {
     throw StateError('Native controls unavailable $result');
   }
   await testPlayerMotion(overlay, reference, menu, play, record);
+  if (timerChanges.map((e) => e['index']).join(',') != '3,1,1' ||
+      timerChanges.map((e) => e['value']).join(',') != 'true,true,false' ||
+      timerChanges.any((e) => e['ended'] != true)) {
+    throw StateError('Unexpected schedule callbacks $timerChanges');
+  }
+  record('Swift schedule selection and switch callbacks OK');
   await overlay.invokeMethod('prompts', {
     'revision': 1,
     'choices': [
@@ -1038,16 +1115,6 @@ Future<void> testHUD(void Function(String) record) async {
   await Future<void>.delayed(const Duration(milliseconds: 120));
   await overlay.invokeMethod('closePanel');
   if ((await notes)?['index'] != -1) throw StateError('Notes cancellation');
-  final firstTab = Completer<Map>();
-  final sections = <int>[];
-  overlay.setMethodCallHandler((call) async {
-    if (call.method == 'panelChange') {
-      final event = call.arguments as Map;
-      if (event['library'] == 'section') sections.add(event['index'] as int);
-      if (!firstTab.isCompleted) firstTab.complete(event);
-    }
-    return null;
-  });
   final rank = overlay.invokeMapMethod('panel', {
     'request': 13, 'title': '贡献榜', 'library': true, 'kind': 'rank', 'lazy': true,
     'tabs': [{'title': '在线', 'items': []}, {'title': '日榜', 'items': []}],
@@ -1055,7 +1122,7 @@ Future<void> testHUD(void Function(String) record) async {
   final request = await firstTab.future.timeout(const Duration(seconds: 5));
   if (request['library'] != 'section' || request['request'] != 13 ||
       request['index'] != 0 || request['sectionVersion'] != 0) {
-    throw StateError('Invalid rank request');
+    throw StateError('Invalid rank request $request');
   }
   await overlay.invokeMethod('libraryUpdate', {
     'request': 13, 'section': 0, 'sectionVersion': 1,

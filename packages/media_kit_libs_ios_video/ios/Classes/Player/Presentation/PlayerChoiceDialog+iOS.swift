@@ -50,7 +50,7 @@ final class PlayerChoiceDialog: PlayerModal {
     card.addSubview(body)
 
     if kind == .gain, let row = rows.first {
-      let control = PlayerSlider(accent, inactive: theme.color("container", .systemGray4), rgb: true)
+      let control = PlayerSlider(accent, inactive: theme.color("container", .systemGray4))
       control.minimumValue = Float(row.value("min", 100))
       control.maximumValue = Float(row.value("max", 300))
       control.value = Float(row.value("value", 100))

@@ -275,7 +275,10 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
     let heights = rows.indices.map { index in
       Double(table.rectForRow(at: IndexPath(row: index, section: 0)).height)
     }
-    return ["header": Double(table.tableHeaderView?.bounds.height ?? 0),
+    let indicators = table.visibleCells.compactMap { cell in
+      (cell.contentView.viewWithTag(9001) as? PanelSlider)?.indicatorSample()
+    }
+    return ["header": Double(table.tableHeaderView?.bounds.height ?? 0), "indicators": indicators,
             "rows": heights, "groups": groupCells.count, "info": info.superview != nil,
             "close": !close.isHidden, "title": !title.isHidden,
             "chips": chips.keys.sorted(), "countdown": countdown.text ?? ""]
@@ -340,7 +343,10 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
       if path.row > 0 && rows[path.row - 1].string("chipGroup") == item.string("chipGroup") { return 0 }
       return settings ? 32 : schedule ? 37 : 72
     }
-    if item.flag("slider") { return sliders ? (item["reset"] == nil ? 68 : 80) : 76 }
+    if item.flag("slider") {
+      // 16 + 12 + 16 pt slider band under a text row or a 24 pt reset button.
+      return sliders ? (item["reset"] == nil ? 64 : 68) : 76
+    }
     if settings || choices || schedule { return item.string("note").isEmpty ? 48 : 64 }
     if item.flag("multiline") { return UITableView.automaticDimension }
     return item.string("note").isEmpty ? 45 : 58
@@ -627,24 +633,21 @@ final class PlayerPanel: UIView, UITableViewDelegate, UITableViewDataSource {
 
 private final class PanelSlider: UIView {
   private let name = UILabel()
-  private let control: PlayerSlider
+  private let control: PlayerSettingSlider
   private let reset = UIButton(type: .system)
   private let data: PlayerMap
   var changed: ((Double,Bool) -> Void)?
 
   init(_ row: PlayerMap, foreground: UIColor, accent: UIColor, theme: PlayerMap) {
     data = row
-    control = PlayerSlider(accent, inactive: theme.color("inactive", foreground.withAlphaComponent(0.12)))
+    control = PlayerSettingSlider(row, accent: accent, theme: theme)
     super.init(frame: .zero)
     name.font = PlayerIcons.textFont(theme, size: CGFloat(theme.value("font14", 14)))
     name.textColor = foreground
-    control.minimumValue = Float(row.value("min"))
-    control.maximumValue = Float(row.value("max",1))
-    control.value = Float(row.value("value"))
-    control.accessibilityLabel = row.string("label")
-    control.minimumTrackTintColor = accent
-    control.addTarget(self, action: #selector(slid), for: .valueChanged)
-    control.addTarget(self, action: #selector(done), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+    control.changed = { [weak self] value, ended in
+      self?.label()
+      self?.changed?(value, ended)
+    }
     let icon = UILabel()
     if let glyph = theme["refresh"] as? PlayerMap, PlayerIcons.apply(glyph, to: icon) {
       reset.titleLabel?.font = icon.font
@@ -680,30 +683,29 @@ private final class PanelSlider: UIView {
     super.layoutSubviews()
     let w = bounds.width
     let link = min(ceil(action?.intrinsicContentSize.width ?? 0), w * 0.42)
-    let height: CGFloat = reset.isHidden ? 24 : 36
+    let height: CGFloat = reset.isHidden ? 20 : 24
     name.frame = CGRect(x: 14, y: 0, width: max(0, w - 28 - link - (reset.isHidden ? 0 : 32)), height: height)
     name.adjustsFontSizeToFitWidth = true
     action?.frame = CGRect(x: w - 14 - link, y: 0, width: link, height: height)
-    reset.frame = CGRect(x: w - 38, y: 6, width: 24, height: 24)
+    reset.frame = CGRect(x: w - 38, y: 0, width: 24, height: 24)
     control.frame = CGRect(x: 20, y: height, width: max(0, w - 40), height: max(1, bounds.height - height))
   }
 
   private func label() {
     let digits = max(0, min(3, data["digits"] as? Int ?? 1))
-    let value = String(format: "%.*f", digits, Double(control.value) * data.value("factor",1))
-    name.text = data.string("label") + "  " + value + data.string("unit")
+    let value = String(format: "%.*f", digits, control.value * data.value("factor", 1))
+    let unit = data.string("unit")
+    name.text = data.string("label") + " " + value + unit + data.string("suffix")
+    control.describe(value + unit, indicator: value + (data["indicatorUnit"] as? String ?? unit))
   }
-  @objc private func defaults() { control.value = Float(data.value("reset")); done() }
-  @objc private func slid() { report(false) }
-  @objc private func done() { report(true) }
-  private func report(_ ended: Bool) {
-    let step = data.value("step")
-    let base = data.value("min")
-    var value = Double(control.value)
-    if step > 0 { value = base + ((value - base) / step).rounded() * step }
-    control.value = Float(value)
-    label()
-    changed?(value,ended)
+
+  @objc private func defaults() { control.setValue(data.value("reset"), ended: true) }
+
+  #if targetEnvironment(simulator)
+  func indicatorSample() -> PlayerMap {
+    layoutIfNeeded()
+    return control.indicatorSample()
   }
+  #endif
 }
 #endif
