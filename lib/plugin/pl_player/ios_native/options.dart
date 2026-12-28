@@ -2,7 +2,15 @@ import 'dart:io';
 
 /// Each stage is opt-in. An unknown value, a normal release or a different
 /// platform always uses the original player. Never store comparisons in Hive.
-enum IosPlayerStage { legacy, hdr, transport, engines, overlays, native }
+enum IosPlayerStage {
+  legacy,
+  hdr,
+  transport,
+  engines,
+  overlays,
+  native,
+  flutter,
+}
 
 final class IosPlayerOptions {
   const IosPlayerOptions(
@@ -60,10 +68,21 @@ final class IosPlayerOptions {
 
   final bool cache, systemSdr;
 
+  /// Compare Flutter and UIKit on the same playback routes. The earlier
+  /// incremental stages retain their existing rollback behaviour.
+  bool get reuseFlutterControls => stage == IosPlayerStage.flutter;
+  bool get separatePlayerGain => reuseFlutterControls || useControls;
+  bool get allowSystemCapture => reuseFlutterControls || useControls;
   bool get preferSystemSdr =>
-      systemSdr && includeSdr && useSwiftDash && useControls;
+      systemSdr &&
+      includeSdr &&
+      useSwiftDash &&
+      (reuseFlutterControls || useControls);
   bool get preferCachedHdr =>
-      stage == IosPlayerStage.native && useSwiftDash && includeSdr && cache;
+      (reuseFlutterControls || stage == IosPlayerStage.native) &&
+      useSwiftDash &&
+      includeSdr &&
+      cache;
 
   bool get enabled => stage != IosPlayerStage.legacy;
   bool get preferSystemHdr => enabled && system;
@@ -73,7 +92,8 @@ final class IosPlayerOptions {
       swiftTransport;
   bool get useNativeMpv => stage.index >= IosPlayerStage.engines.index && mpv;
   bool get useOverlays =>
-      stage.index >= IosPlayerStage.overlays.index && danmaku;
+      (stage == IosPlayerStage.overlays || stage == IosPlayerStage.native) &&
+      danmaku;
   bool get useControls =>
       stage == IosPlayerStage.native && controls && useOverlays;
   bool get nativeGeometry => stage.index >= IosPlayerStage.engines.index;

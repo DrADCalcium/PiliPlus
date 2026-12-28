@@ -9,6 +9,7 @@ import 'package:PiliPlus/pages/setting/models/play_settings.dart'
     show showPlayerVolumeDialog;
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/common_btn.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart'
     show shutdownTimerService;
@@ -269,6 +270,9 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                     onTap: () => HeaderControlState.showPlayerInfo(
                       context,
                       player: player,
+                      controller: IosPlayerOptions.current.reuseFlutterControls
+                          ? plPlayerController
+                          : null,
                     ),
                   ),
                   if (PlatformUtils.isMobile)
@@ -279,16 +283,23 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                         children: [
                           const Icon(Icons.volume_up, size: 17),
                           Text(
-                            '播放器音量: ${player.getProperty('volume').subLength(3)}%',
+                            IosPlayerOptions.current.reuseFlutterControls
+                                ? '播放器音量: ${plPlayerController.iosPlayerGain.toStringAsFixed(0)}%'
+                                : '播放器音量: ${player.getProperty('volume').subLength(3)}%',
                             style: const TextStyle(fontSize: 14),
                           ),
                         ],
                       ),
-                      onTap: () => showPlayerVolumeDialog(
-                        context,
-                        () {},
-                        onChanged: player.setVolume,
-                      ),
+                      onTap: () => IosPlayerOptions.current.reuseFlutterControls
+                          ? HeaderControlState.showIosGainDialog(
+                              context,
+                              plPlayerController,
+                            )
+                          : showPlayerVolumeDialog(
+                              context,
+                              () {},
+                              onChanged: player.setVolume,
+                            ),
                     ),
                 ],
               ),

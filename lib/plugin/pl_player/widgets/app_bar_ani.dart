@@ -1,6 +1,58 @@
 import 'package:PiliPlus/common/widgets/view_safe_area.dart';
 import 'package:material_ui/material_ui.dart';
 
+/// The original pair of sliding bars, shared by the player and the iOS
+/// playback test host. Clip the translated children at the video bounds.
+class PlayerControlBars extends StatelessWidget {
+  const PlayerControlBars({
+    super.key,
+    required this.controller,
+    required this.isFullScreen,
+    required this.removeSafeArea,
+    required this.header,
+    required this.bottom,
+  });
+
+  static const duration = Duration(milliseconds: 100);
+
+  final AnimationController controller;
+  final bool isFullScreen;
+  final bool removeSafeArea;
+  final Widget header;
+  final Widget bottom;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      top: -1,
+      bottom: -1,
+      child: ClipRect(
+        child: RepaintBoundary(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              AppBarAni(
+                isTop: true,
+                controller: controller,
+                isFullScreen: isFullScreen,
+                removeSafeArea: removeSafeArea,
+                child: header,
+              ),
+              AppBarAni(
+                isTop: false,
+                controller: controller,
+                isFullScreen: isFullScreen,
+                removeSafeArea: removeSafeArea,
+                child: bottom,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class AppBarAni extends StatelessWidget {
   const AppBarAni({
     super.key,

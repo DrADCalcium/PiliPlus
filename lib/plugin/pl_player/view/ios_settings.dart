@@ -268,17 +268,13 @@ extension _IosPlayerSettings on _PLVideoPlayerState {
     final player = p.videoPlayerController;
     final detail = videoDetailController;
     if (player == null && p.systemSession == null) return;
-    final position = p.currentPosition;
-    final playing = p.enginePlaying;
-    p.onlyPlayAudio.value = value;
     if (player == null ||
         detail.reopenForAudioMode ||
         !value && player.state.tracks.video.length <= 2) {
       _nativeMenu?.close();
-      detail
-        ..playedTime = position
-        ..playerInit(autoplay: playing);
+      detail.reopenIosAudioMode(value);
     } else {
+      p.onlyPlayAudio.value = value;
       player.setProperty('file-local-options/vid', value ? 'no' : 'auto');
     }
   }

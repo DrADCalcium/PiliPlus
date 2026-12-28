@@ -492,9 +492,15 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
 
     _transformationController = TransformationController();
 
+    // A native host can be replaced while the controls are visible. The
+    // stream only delivers subsequent changes, so restore its current value.
+    final restoreControls = IosPlayerOptions.current.reuseFlutterControls &&
+        plPlayerController.showControls.value &&
+        !plPlayerController.controlsLock.value;
     _animationController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 100),
+      duration: PlayerControlBars.duration,
+      value: restoreControls ? 1 : 0,
     );
     videoController = plPlayerController.videoController;
     _initIosPresentation();
@@ -505,6 +511,18 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     if (videoController is IosVideoOutput) {
       _iosGeometry.addListener(_onIosGeometryChanged);
       _onIosGeometryChanged();
+    }
+    if (IosPlayerOptions.current.reuseFlutterControls) {
+      if (plPlayerController.iosViewport case final viewport?) {
+        showRestoreScaleBtn.value = viewport.adjusted;
+      }
+      if (restoreControls) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && plPlayerController.showControls.value) {
+            _onControlChanged(true);
+          }
+        });
+      }
     }
 
     if (PlatformUtils.isMobile) {
@@ -2278,51 +2296,31 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         ),
 
         // 头部、底部控制条
-        Positioned.fill(
-          top: -1,
-          bottom: -1,
-          child: ClipRect(
-            child: RepaintBoundary(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  AppBarAni(
-                    isTop: true,
-                    controller: _animationController,
-                    isFullScreen: isFullScreen,
-                    removeSafeArea: plPlayerController.removeSafeArea,
-                    child: plPlayerController.isDesktopPip
-                        ? GestureDetector(
-                            behavior: HitTestBehavior.translucent,
-                            onPanStart: (_) => WindowController.instance.window
-                                ?.startDragging(),
-                            child: widget.headerControl,
-                          )
-                        : widget.headerControl,
-                  ),
-                  AppBarAni(
-                    isTop: false,
-                    controller: _animationController,
-                    isFullScreen: isFullScreen,
-                    removeSafeArea: plPlayerController.removeSafeArea,
-                    child:
-                        widget.bottomControl ??
-                        BottomControl(
-                          maxWidth: maxWidth,
-                          isFullScreen: isFullScreen,
-                          animCtr: _animationController,
-                          controller: plPlayerController,
-                          videoDetailController: videoDetailController,
-                          buildBottomControl: () => buildBottomControl(
-                            videoDetailController,
-                            maxWidth > maxHeight,
-                          ),
-                        ),
-                  ),
-                ],
+        PlayerControlBars(
+          controller: _animationController,
+          isFullScreen: isFullScreen,
+          removeSafeArea: plPlayerController.removeSafeArea,
+          header: plPlayerController.isDesktopPip
+              ? GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onPanStart: (_) =>
+                      WindowController.instance.window?.startDragging(),
+                  child: widget.headerControl,
+                )
+              : widget.headerControl,
+          bottom:
+              widget.bottomControl ??
+              BottomControl(
+                maxWidth: maxWidth,
+                isFullScreen: isFullScreen,
+                animCtr: _animationController,
+                controller: plPlayerController,
+                videoDetailController: videoDetailController,
+                buildBottomControl: () => buildBottomControl(
+                  videoDetailController,
+                  maxWidth > maxHeight,
+                ),
               ),
-            ),
-          ),
         ),
 
         // Positioned(

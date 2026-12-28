@@ -301,8 +301,13 @@ class _LiveRoomPageState extends State<LiveRoomPage>
             fit: StackFit.expand,
             children: [
               PLVideoPlayer(
-                key: plPlayerController.iosPresentationEngine == null ? null :
-                    ValueKey(plPlayerController.iosPresentationEngine),
+                // PLVideoPlayer holds its output for the lifetime of its state.
+                // Rebind a new Swift mpv host after reconnect or audio-only mode.
+                key: IosPlayerOptions.current.reuseFlutterControls
+                    ? ObjectKey(plPlayerController.videoController)
+                    : plPlayerController.iosPresentationEngine == null
+                    ? null
+                    : ValueKey(plPlayerController.iosPresentationEngine),
                 maxWidth: width,
                 maxHeight: height,
                 fill: fill,

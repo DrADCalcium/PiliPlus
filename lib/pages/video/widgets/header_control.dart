@@ -23,7 +23,7 @@ import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart'
-    show showPlayerVolumeDialog;
+    show kMaxVolume, kMinVolume, showPlayerVolumeDialog, showVolumeDialog;
 import 'package:PiliPlus/pages/setting/widgets/popup_item.dart';
 import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -35,6 +35,7 @@ import 'package:PiliPlus/pages/video/introduction/ugc/widgets/menu_row.dart';
 import 'package:PiliPlus/pages/video/widgets/header_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/ios_display.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/windows_geometry.dart';
@@ -543,16 +544,30 @@ class HeaderControlState extends State<HeaderControl>
                     Builder(
                       builder: (context) {
                         final bounds = plPlayerController.backendBounds;
+                        final flutter =
+                            IosPlayerOptions.current.reuseFlutterControls;
+                        final gain = flutter
+                            ? plPlayerController.iosPlayerGain
+                            : Pref.playerVolume;
                         return ListTile(
                           dense: true,
                           leading: const Icon(Icons.volume_up, size: 20),
                           title: const Text('播放器音量'),
                           subtitle: Text(
-                            bounds.isAvPlayer
+                            bounds.isAvPlayer && !flutter
                                 ? '系统播放器上限 100%，不支持增益叠加'
-                                : '当前: ${Pref.playerVolume.toStringAsFixed(0)}%',
+                                : '当前: ${gain.toStringAsFixed(0)}%',
                           ),
                           onTap: () {
+                            if (flutter) {
+                              showIosGainDialog(
+                                context,
+                                plPlayerController,
+                                detail: videoDetailCtr,
+                                onApplied: () => setState(() {}),
+                              );
+                              return;
+                            }
                             if (bounds.isAvPlayer) {
                               SmartDialog.showToast(bounds.gainLimitHint);
                               return;
@@ -639,6 +654,13 @@ class HeaderControlState extends State<HeaderControl>
                             return ActionRowLineItem(
                               iconData: Icons.headphones,
                               onTap: () {
+                                if (IosPlayerOptions.current.reuseFlutterControls &&
+                                    (plPlayerController.systemSession != null ||
+                                        videoDetailCtr.reopenForAudioMode)) {
+                                  Get.back();
+                                  videoDetailCtr.reopenIosAudioMode(!onlyPlayAudio);
+                                  return;
+                                }
                                 final player =
                                     plPlayerController.videoPlayerController;
                                 // 系统播放器没有 mpv 轨道切换接口，明确说明而不是静默忽略。
@@ -863,6 +885,49 @@ class HeaderControlState extends State<HeaderControl>
             ),
         ],
       ),
+    );
+  }
+
+  /// Use the original slider, but save the gain only after the engine has
+  /// accepted it. A system session may need to reopen the same track on mpv.
+  static Future<void> showIosGainDialog(
+    BuildContext context,
+    PlPlayerController player, {
+    VideoDetailController? detail,
+    VoidCallback? onApplied,
+  }) {
+    final session = player.playbackSessionId;
+    final content = detail?.cid.value;
+    return showVolumeDialog(
+      context,
+      title: const Text('播放器音量'),
+      value: player.iosPlayerGain.clamp(kMinVolume, kMaxVolume).toDouble(),
+      onChanged: (value) async {
+        if (!context.mounted ||
+            session != player.playbackSessionId ||
+            detail?.isClosed == true ||
+            content != detail?.cid.value) {
+          return;
+        }
+        if (detail != null && player.systemSession != null && value > 100) {
+          Get.back();
+        }
+        try {
+          final applied = detail == null
+              ? await player.applyIosGain(value)
+              : await detail.setIosPlayerGain(value);
+          if (applied) {
+            if (context.mounted) onApplied?.call();
+            return;
+          }
+        } on Object {
+          // Keep the previous setting when the backend rejects the change.
+        }
+        if (detail?.isClosed != true && content == detail?.cid.value &&
+            (detail != null || session == player.playbackSessionId)) {
+          SmartDialog.showToast('当前轨道无法应用增益，已保留原设置');
+        }
+      },
     );
   }
 

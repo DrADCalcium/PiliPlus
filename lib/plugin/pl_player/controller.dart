@@ -112,7 +112,9 @@ typedef IosPipRestoreConfirm =
     Future<bool> Function(SystemPlayerSession system, int requestId);
 typedef IosPipEnterFromEdr = Future<bool> Function({required bool autoEnter});
 
-class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
+class PlPlayerController
+    with BlockConfigMixin, AudioNormalizationMixin
+    implements PlayPauseController {
   Player? _videoPlayerController;
   VideoController? _videoController;
 
@@ -1579,6 +1581,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _system?.state.duration ??
       _videoPlayerController?.state.duration ??
       Duration.zero;
+  @override
   bool get enginePlaying =>
       !_isIosEdrPrerolling &&
       (_system?.state.playing ?? _videoPlayerController?.state.playing ?? false);
@@ -5730,7 +5733,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// Only acknowledge an applied setting on the same item. A concurrent
   /// source change must not persist an old slider event into the new video.
   Future<bool> applyIosGain(double percent) async {
-    if (!IosPlayerOptions.current.useControls || !percent.isFinite ||
+    if (!IosPlayerOptions.current.separatePlayerGain || !percent.isFinite ||
         percent < 100 || percent > 300) {
       return false;
     }
@@ -5804,7 +5807,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (this.volume.value != target) {
       this.volume.value = target;
       try {
-        if (_system case final system? when !IosPlayerOptions.current.useControls) {
+        if (_system case final system? when !IosPlayerOptions.current.separatePlayerGain) {
           // Legacy AVPlayer uses the item's volume for this gesture.
           await system.setVolume(target);
         } else if (PlatformUtils.isDesktop) {
@@ -5905,6 +5908,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   // 双击播放、暂停
+  @override
   Future<void> onDoubleTapCenter() async {
     if (!hasEngine) return;
     if (!isLive && isCompleted) {
@@ -6090,11 +6094,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// For player UI controls that must follow any engine, including a local
   /// verification session. Never use it for page side effects.
+  @override
   void addEngineStatusListener(ValueChanged<PlayerStatus> listener) {
     if (_playerCount == 0) return;
     _engineStatusListeners.add(listener);
   }
 
+  @override
   void removeEngineStatusListener(ValueChanged<PlayerStatus> listener) =>
       _engineStatusListeners.remove(listener);
 
@@ -6360,9 +6366,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final session = _session;
     ui.Image? frame;
     try {
-      frame = controller is WindowsOutput
-          ? await controller.capture()
-          : await videoPlayerController?.screenshot();
+      if (_system case final system?) {
+        frame = await system.screenshotImage();
+      } else {
+        frame = controller is WindowsOutput
+            ? await controller.capture()
+            : await videoPlayerController?.screenshot();
+      }
     } catch (_) {
       frame = null;
     }

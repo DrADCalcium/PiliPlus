@@ -2942,6 +2942,23 @@ class VideoDetailController extends GetxController
           (firstVideo.id == VideoQuality.dolbyVision.code ||
               firstVideo.id == VideoQuality.hdr.code));
 
+  /// Both control surfaces must reopen AVPlayer as a headless mpv session.
+  /// Keep the selected tracks so switching back can restore the same video.
+  void reopenIosAudioMode(bool audioOnly) {
+    final player = plPlayerController;
+    if (isClosed ||
+        !_pageShown ||
+        _isControlledVerification ||
+        !player.hasEngine ||
+        player.onlyPlayAudio.value == audioOnly) {
+      return;
+    }
+    final playing = player.enginePlaying;
+    defaultST = playedTime = player.currentPosition;
+    player.onlyPlayAudio.value = audioOnly;
+    unawaited(playerInit(autoplay: playing));
+  }
+
   Future<bool> updatePlayer() async {
     if (_isControlledVerification) {
       SmartDialog.showToast('请先退出验证');
@@ -4441,8 +4458,12 @@ class VideoDetailController extends GetxController
 
   Future<bool> setIosPlayerGain(double percent) async {
     final p = plPlayerController;
-    if (isClosed || !IosPlayerOptions.current.useControls || _isControlledVerification ||
-        !percent.isFinite || percent < 100 || percent > 300) {
+    if (isClosed ||
+        !IosPlayerOptions.current.separatePlayerGain ||
+        _isControlledVerification ||
+        !percent.isFinite ||
+        percent < 100 ||
+        percent > 300) {
       return false;
     }
     final system = p.systemFor(videoPlayerKey);

@@ -14,6 +14,8 @@ def prepare(host: Path) -> None:
     language = packages["PiliPlus"]["languageVersion"]
     source = root / "lib/plugin/pl_player"
     modules = [
+        "widgets/app_bar_ani.dart", "widgets/common_btn.dart",
+        "widgets/play_pause_btn.dart", "models/play_status.dart",
         "ios_native/foreground_recovery.dart",
         "ios_native/mpv_player.dart", "ios_native/player_wire.dart", "ios_native/options.dart",
         "ios_native/playback_route.dart", "ios_native/presentation.dart", "output/subtitle_clock.dart",
@@ -30,13 +32,16 @@ def prepare(host: Path) -> None:
         dart = dart.replace("package:PiliPlus/plugin/pl_player/", "package:player_smoke/")
         dart = dart.replace("package:PiliPlus/common/widgets/svg/play_icon.dart",
                             "package:player_smoke/play_icon.dart")
-        dart = dart.replace("package:material_ui/material_ui.dart", "package:flutter/material.dart")
+        dart = dart.replace("package:PiliPlus/common/widgets/view_safe_area.dart",
+                            "package:player_smoke/view_safe_area.dart")
         target.write_text(dart, encoding="utf-8")
 
     if host.resolve() == root:
         raise ValueError("Use a separate simulator target directory")
     copy_dart(root / "tool/ios_player_smoke.dart", host / "lib/main.dart")
+    copy_dart(root / "tool/ios_player_flutter_controls.dart", host / "lib/ios_player_flutter_controls.dart")
     copy_dart(root / "lib/common/widgets/svg/play_icon.dart", host / "lib/play_icon.dart")
+    copy_dart(root / "lib/common/widgets/view_safe_area.dart", host / "lib/view_safe_area.dart")
     for name in modules:
         copy_dart(source / name, host / "lib" / name)
     (host / "ios").mkdir(exist_ok=True)
@@ -46,7 +51,7 @@ def prepare(host: Path) -> None:
     for path in ("assets/images/loading.webp", "assets/images/loading.png"):
         shutil.copyfile(root / path, host / path)
     deps = {"flutter": {"sdk": "flutter"}}
-    for name in ("media_kit", "media_kit_video", "media_kit_native_event_loop", "media_kit_libs_ios_video"):
+    for name in ("material_ui", "media_kit", "media_kit_video", "media_kit_native_event_loop", "media_kit_libs_ios_video"):
         uri = urljoin(config.as_uri(), packages[name]["rootUri"])
         deps[name] = {"path": url2pathname(urlparse(uri).path)}
     spec = {

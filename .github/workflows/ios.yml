@@ -22,8 +22,8 @@ on:
       player:
         description: Internal iOS player stage (never used by tagged builds)
         type: choice
-        options: [legacy, hdr, transport, engines, overlays, native]
-        default: legacy
+        options: [legacy, hdr, transport, engines, overlays, native, flutter]
+        default: flutter
       simulator:
         description: Check SDR, audio and separate video players in the iOS Simulator
         type: boolean
@@ -115,3 +115,5 @@ jobs:
           flutter-version-file: pubspec.yaml
       - run: flutter pub get --enforce-lockfile
       - run: bash tool/ios_player_smoke.sh
+        env:
+          PLAYER_STAGE: ${{ inputs.player == 'flutter' && 'flutter' || 'native' }}

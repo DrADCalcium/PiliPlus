@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart' show AnimatedIcon, AnimatedIcons, Icons;
+import 'package:material_ui/material_ui.dart' show AnimatedIcon, AnimatedIcons, Icons;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -15,12 +15,16 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:PiliPlus/common/widgets/svg/play_icon.dart' show RenderPlay;
 import 'package:PiliPlus/plugin/pl_player/ios_native/foreground_recovery.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/presentation.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/sdr_output.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
+import 'ios_player_flutter_controls.dart';
+
+final _flutter = IosPlayerOptions.current.reuseFlutterControls;
 
 Future<void> main() async {
   stdout.writeln('Starting Dart player test');
@@ -67,16 +71,27 @@ Future<void> main() async {
       }
     }
 
-    // The first UIKit view and picture rasterizer are cold on a newly
-    // booted simulator. Include the specific stage in any timeout report.
-    await exercise(testPoster(record), 45);
-    await exercise(testDanmakuLayout(record), 30);
-    // The HUD now mounts more than a dozen modal views. Include cold
-    // simulator rasterization in its budget and log each completed stage.
-    final hudClock = Stopwatch()..start();
-    await exercise(testHUD((line) {
-      record('HUD ${hudClock.elapsedMilliseconds} ms  $line');
-    }), 120);
+    final options = IosPlayerOptions.current;
+    if (options.stage.name != const String.fromEnvironment('PILI_IOS_PLAYER')) {
+      throw StateError('Unexpected iOS player stage: ${options.stage.name}');
+    }
+    if (_flutter) {
+      if (options.useControls || options.useOverlays ||
+          !options.useNativeMpv || !options.preferSystemSdr ||
+          !options.preferCachedHdr || !options.preferSystemHdr) {
+        throw StateError('Invalid Flutter UI or native routing');
+      }
+      record('Flutter controls selected, AVPlayer + Swift mpv, no native HUD');
+    } else {
+      // The first UIKit view and picture rasterizer are cold on a newly
+      // booted simulator. Include the specific stage in any timeout report.
+      await exercise(testPoster(record), 45);
+      await exercise(testDanmakuLayout(record), 30);
+      final hudClock = Stopwatch()..start();
+      await exercise(testHUD((line) {
+        record('HUD ${hudClock.elapsedMilliseconds} ms  $line');
+      }), 120);
+    }
     await exercise(testNative(clip.path, record), 80);
     await exercise(testListening(clip.path, record), 30);
     await exercise(testSystem(docs, record), 60);
@@ -1355,11 +1370,8 @@ Future<void> testSystem(String docs, void Function(String) record) async {
     // FFmpeg reference for the moving testsrc2 block, centered at (150,84).
     // At 25 fps frame 4 is cyan and frame 20 red (also true at +/-2 frames).
     Future<void> checkFrame({required bool red}) async {
-      final png = await session.screenshot();
-      if (png == null) throw StateError('No AVPlayer screenshot at ${state.position}');
-      final codec = await ui.instantiateImageCodec(png);
-      final image = (await codec.getNextFrame()).image;
-      codec.dispose();
+      final image = await session.screenshotImage();
+      if (image == null) throw StateError('No AVPlayer screenshot at ${state.position}');
       try {
         final data = await image.toByteData();
         if (data == null || image.width != 160 || image.height != 96) {
@@ -1508,7 +1520,7 @@ Future<void> testSystem(String docs, void Function(String) record) async {
   }
 }
 
-// Replace the real AVPlayer and its HUD while the first route stays mounted.
+// Replace the real AVPlayer and its controls while the first route stays mounted.
 // The returning page reuses its logical owner but must get a fresh engine,
 // frame, viewport and controls, with the previous position and play intent.
 Future<void> testRouteReturn(String docs, void Function(String) record) async {
@@ -1583,7 +1595,7 @@ Future<void> testRouteReturn(String docs, void Function(String) record) async {
         await video.playAndCheck();
       }
       record('AVPlayer route return ${playing ? "playing" : "paused"} at '
-          '${saved.inMilliseconds}ms, frame, HUD and playback OK');
+          '${saved.inMilliseconds}ms, frame, ${_flutter ? "Flutter controls" : "HUD"} and playback OK');
     }
   } finally {
     route.dispose();
@@ -1599,6 +1611,7 @@ class _RoutePlayer {
       : session = SystemPlayerSession.create(input, owner);
 
   final SystemPlayerSession session;
+  final controls = GlobalKey<SmokeControlsState>();
   late final hud = IosPresentation(
     engine: session.id,
     viewport: session.viewport!.id,
@@ -1617,7 +1630,16 @@ class _RoutePlayer {
     height: 192,
     child: Stack(fit: StackFit.expand, children: [
       session.buildView(),
-      hud.buildView(size: const Size(320, 192)),
+      if (_flutter)
+        SmokeControls(
+          key: controls,
+          playing: () => session.state.playing,
+          changes: session.changes.map((_) => session.state.playing),
+          play: session.play,
+          pause: session.pause,
+        )
+      else
+        hud.buildView(size: const Size(320, 192)),
     ]),
   ));
 
@@ -1627,26 +1649,36 @@ class _RoutePlayer {
     final state = session.state;
     for (var i = 0; i < 80; ++i) {
       final layer = await session.evidence();
-      final buttons = await hud.request<Map>('diagnostics');
-      final canvas = await hud.request<Map>('stats');
       if (layer['boundLayers'] == 1 && layer['activeViews'] == 1 &&
           state.itemReady && state.layerReady && !state.playing &&
-          (state.position - position).abs().inMilliseconds < 220 &&
-          canvas?['attached'] == true && buttons?['visible'] == true &&
-          (buttons?['controls'] as List?)?.contains('play') == true &&
-          buttons?['restore'] == false) {
-        return;
+          (state.position - position).abs().inMilliseconds < 220) {
+        if (_flutter) {
+          await controls.currentState!.checkMotion();
+          return;
+        }
+        final buttons = await hud.request<Map>('diagnostics');
+        final canvas = await hud.request<Map>('stats');
+        if (canvas?['attached'] == true && buttons?['visible'] == true &&
+            (buttons?['controls'] as List?)?.contains('play') == true &&
+            buttons?['restore'] == false) {
+          return;
+        }
       }
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
     throw StateError('Route layer, controls or position missing at $position '
         '(actual ${state.position}, ${await session.evidence()}, '
-        '${await hud.request<Map>("diagnostics")})');
+        '${_flutter ? controls.currentState : await hud.request<Map>("diagnostics")})');
   }
 
   Future<void> playAndCheck() async {
     final target = session.state.position + const Duration(milliseconds: 200);
-    await session.play();
+    if (_flutter) {
+      await controls.currentState!.onDoubleTapCenter();
+      await controls.currentState!.checkPlaying(true);
+    } else {
+      await session.play();
+    }
     bool advanced() => session.state.playing && session.state.position >= target;
     if (!advanced()) {
       await session.changes.firstWhere((_) => advanced())
@@ -1655,7 +1687,7 @@ class _RoutePlayer {
   }
 
   Future<void> close() {
-    hud.dispose();
+    if (!_flutter) hud.dispose();
     return session.release();
   }
 }
@@ -1727,6 +1759,8 @@ Future<void> testNative(String clip, void Function(String) record) async {
   );
   try {
     final output = IosSdrOutput(player);
+    final controls = GlobalKey<SmokeControlsState>();
+    final captions = GlobalKey<SubtitleViewState>();
     final hud = Completer<int>();
     void mount(int order) => runApp(
       Directionality(
@@ -1737,7 +1771,21 @@ Future<void> testNative(String clip, void Function(String) record) async {
             width: 320, height: 192,
             child: Stack(fit: StackFit.expand, children: [
               output.buildView(),
-              if (order == 2)
+              if (order == 2 && _flutter)
+                SubtitleView(
+                  key: captions,
+                  controller: output,
+                  configuration: const SubtitleViewConfiguration(),
+                ),
+              if (order == 2 && _flutter)
+                SmokeControls(
+                  key: controls,
+                  playing: () => player.state.playing,
+                  changes: player.stream.playing,
+                  play: () => player.play(),
+                  pause: () => player.pause(),
+                )
+              else if (order == 2)
                 UiKitView(
                   viewType: 'piliplus/player-hud',
                   creationParams: {'engine': player.handle, 'controls': true},
@@ -1797,32 +1845,57 @@ Future<void> testNative(String clip, void Function(String) record) async {
     }
     mount(2);
     await WidgetsBinding.instance.endOfFrame;
-    final overlay = MethodChannel('piliplus/player-hud/${await hud.future}');
-    await overlay.invokeMethod('sync', {'media': 0.0, 'rate': 1.0});
-    final restored = await overlay.invokeMapMethod('stats');
-    if (restored?['rate'] != 0 ||
-        ((restored?['media'] as num? ?? 0) - 1.3).abs() > 0.1) {
-      throw StateError('Paused HUD did not recover the native clock');
+    MethodChannel? overlay;
+    if (_flutter) {
+      await controls.currentState!.checkMotion();
+      if ((player.state.position.inMilliseconds - 1300).abs() > 100) {
+        throw StateError('Flutter controls lost the paused seek position');
+      }
+      await player.setSubtitleTrack(SubtitleTrack(
+        'memory://WEBVTT\n\n00:00:00.000 --> 00:00:03.900\nFlutter subtitle\n',
+        'test', 'en', uri: true,
+      ));
+      await controls.currentState!.onDoubleTapCenter();
+    } else {
+      overlay = MethodChannel('piliplus/player-hud/${await hud.future}');
+      await overlay.invokeMethod('sync', {'media': 0.0, 'rate': 1.0});
+      final restored = await overlay.invokeMapMethod('stats');
+      if (restored?['rate'] != 0 ||
+          ((restored?['media'] as num? ?? 0) - 1.3).abs() > 0.1) {
+        throw StateError('Paused HUD did not recover the native clock');
+      }
+      record('Reattached overlay retained paused seek despite stale Flutter time');
+      await player.play();
     }
-    record('Reattached overlay retained paused seek despite stale Flutter time');
-    await player.play();
     await player.stream.position
         .firstWhere((v) => v.inMilliseconds > 1600)
         .timeout(const Duration(seconds: 10));
-    await player.pause();
+    if (_flutter) {
+      await controls.currentState!.checkPlaying(true);
+      await controls.currentState!.onDoubleTapCenter();
+      await controls.currentState!.checkPlaying(false);
+      if (!captions.currentState!.subtitle.toString().contains('Flutter subtitle')) {
+        throw StateError('Missing Flutter subtitle after Swift mpv reattachment');
+      }
+      record('Flutter controls over Swift mpv: slide, paused seek, play/pause and subtitles OK');
+    } else {
+      await player.pause();
+    }
     final stats = await player.performance();
     if (stats?['seekCount'] != 1 || (stats?['seekMs'] as List?)?.length != 1) {
       throw StateError('Missing Swift mpv restart timing');
     }
-    final preview = overlay.invokeMethod<Uint8List>('screenshot', {'border': 0xff000000});
-    for (var i = 0; i < 50; i++) {
-      if ((await overlay.invokeMapMethod('diagnostics'))?['screenshot'] == true) break;
-      if (i == 49) throw StateError('Missing native screenshot preview');
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+    if (overlay != null) {
+      final preview = overlay.invokeMethod<Uint8List>('screenshot', {'border': 0xff000000});
+      for (var i = 0; i < 50; i++) {
+        if ((await overlay.invokeMapMethod('diagnostics'))?['screenshot'] == true) break;
+        if (i == 49) throw StateError('Missing native screenshot preview');
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+      await overlay.invokeMethod('closePanel');
+      if ((await preview)?.isEmpty != true) throw StateError('Preview not cancelled');
+      record('Swift screenshot preview and cancellation without saving OK');
     }
-    await overlay.invokeMethod('closePanel');
-    if ((await preview)?.isEmpty != true) throw StateError('Preview not cancelled');
-    record('Swift screenshot preview and cancellation without saving OK');
     final image = await player.screenshot();
     if (image == null || image.width != 160 || image.height != 96) {
       throw StateError('No native screenshot');

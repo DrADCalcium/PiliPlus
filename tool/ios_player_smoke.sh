@@ -7,7 +7,7 @@ flutter create --no-pub --empty --platforms=ios --project-name player_smoke "$ho
 python3 tool/prepare_ios_player_smoke.py "$host"
 cd "$host"
 flutter pub get --offline
-flutter build ios --debug --simulator --no-pub --dart-define=PILI_IOS_PLAYER=native
+flutter build ios --debug --simulator --no-pub --dart-define="PILI_IOS_PLAYER=${PLAYER_STAGE:-native}"
 device=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 devices = json.load(sys.stdin)["devices"]

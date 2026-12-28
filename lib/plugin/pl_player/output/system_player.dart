@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/foreground_recovery.dart';
@@ -77,7 +78,7 @@ final class SystemPlayerSession {
 
   double? get _captureRate {
     final manifest = input;
-    return IosPlayerOptions.current.useControls &&
+    return IosPlayerOptions.current.allowSystemCapture &&
             manifest is RegisteredManifestSystemInput
         ? manifest.sdrCaptureRate
         : null;
@@ -90,6 +91,22 @@ final class SystemPlayerSession {
     final serial = _seekSerial;
     final bytes = await _call<Uint8List>('screenshot');
     return !_released && serial == _seekSerial ? bytes : null;
+  }
+
+  /// Decode only on a user capture, keeping AVPlayerLayer as the video path.
+  Future<ui.Image?> screenshotImage() async {
+    final serial = _seekSerial;
+    final bytes = await screenshot();
+    if (bytes == null || bytes.isEmpty) return null;
+    final codec = await ui.instantiateImageCodec(bytes);
+    try {
+      final image = (await codec.getNextFrame()).image;
+      if (!_released && serial == _seekSerial) return image;
+      image.dispose();
+      return null;
+    } finally {
+      codec.dispose();
+    }
   }
 
   Future<void> _mount(int view) async {
