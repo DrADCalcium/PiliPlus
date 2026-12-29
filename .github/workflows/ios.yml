@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       simulator:
-        description: Check AVPlayer video, audio, speed changes and Flutter controls on iOS
+        description: Test full app cold launch, AVPlayer playback and Flutter controls on iOS
         type: boolean
         default: false
 
@@ -55,9 +55,10 @@ jobs:
           xcrun swiftc -swift-version 5 $(cat tool/ios_player_core.txt) tool/ios_player_tests.swift -o "$RUNNER_TEMP/player-tests"
           "$RUNNER_TEMP/player-tests"
 
-      - name: Test iOS player adapter
+      - name: Test startup diagnostics and iOS player adapter
         run: >-
           flutter test --no-pub
+          test/app_startup_test.dart
           test/plugin/pl_player
           test/pages/video
           test/pages/live_room
@@ -86,6 +87,28 @@ jobs:
           archive: false
           name: iOS-release
           path: PiliPlus_ios_*.ipa
+
+  startup:
+    if: inputs.simulator
+    name: iOS full app cold launch
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || '' }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+      - name: Prepare the same app sources as the IPA
+        shell: pwsh
+        run: |
+          lib/scripts/build.ps1
+          lib/scripts/patch.ps1 iOS
+      - name: Test two launches of Runner from lib/main.dart
+        run: bash tool/ios_app_startup.sh
 
   simulator:
     if: inputs.simulator

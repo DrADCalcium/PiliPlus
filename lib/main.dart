@@ -92,9 +92,22 @@ Future<void> _initAppPath() async {
   appSupportDirPath = (await getApplicationSupportDirectory()).path;
 }
 
+Map<String, String> startupLogParameters({required bool useMediaKit}) => {
+  'Build Time': DateFormatUtils.format(
+    BuildConfig.buildTime,
+    format: DateFormatUtils.longFormatDs,
+  ),
+  'Commit Hash': BuildConfig.commitHash,
+  // Reading apiVersion opens libmpv, which the iOS app does not ship.
+  if (useMediaKit)
+    'MPV Api Version':
+        '${NativePlayer.apiVersion >> 16}.${NativePlayer.apiVersion & 0xFFFF}',
+};
+
 void main() async {
   ScaledWidgetsFlutterBinding.ensureInitialized();
-  if (!Platform.isIOS) MediaKit.ensureInitialized();
+  final useMediaKit = !Platform.isIOS;
+  if (useMediaKit) MediaKit.ensureInitialized();
   await _initAppPath();
   try {
     await GStorage.init();
@@ -196,16 +209,7 @@ void main() async {
   }
 
   if (Pref.enableLog) {
-    // 异常捕获 logo记录
-    final customParameters = {
-      'Build Time': DateFormatUtils.format(
-        BuildConfig.buildTime,
-        format: DateFormatUtils.longFormatDs,
-      ),
-      'Commit Hash': BuildConfig.commitHash,
-      'MPV Api Version':
-          '${NativePlayer.apiVersion >> 16}.${NativePlayer.apiVersion & 0xFFFF}',
-    };
+    final customParameters = startupLogParameters(useMediaKit: useMediaKit);
     final fileHandler = await JsonFileHandler.init();
 
     Catcher2(
