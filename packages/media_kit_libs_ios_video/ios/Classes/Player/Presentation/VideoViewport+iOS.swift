@@ -105,17 +105,18 @@ final class VideoViewport: UIView {
     guard animate else { return }
     // Matrix4Tween affects only the picture. Keep drawable dimensions,
     // captions, danmaku and the HUD untouched during the 255 ms return.
+    let duration: CFTimeInterval = 0.255
     let move = CABasicAnimation(keyPath: "position")
     move.fromValue = NSValue(cgPoint: position)
     move.toValue = NSValue(cgPoint: layer.position)
     let scale = CABasicAnimation(keyPath: "transform")
     scale.fromValue = NSValue(caTransform3D: transform)
     scale.toValue = NSValue(caTransform3D: layer.transform)
-    move.duration = PlayerMotion.restore
-    scale.duration = PlayerMotion.restore
+    move.duration = duration
+    scale.duration = duration
     let group = CAAnimationGroup()
     group.animations = [move, scale]
-    group.duration = PlayerMotion.restore
+    group.duration = duration
     group.timingFunction = .init(controlPoints: 0, 0, 0.58, 1)
     layer.add(group, forKey: "restore")
   }

@@ -8,7 +8,6 @@ enum PlayerMotion {
   static let hint = 0.150
   static let skipIn = 0.500
   static let skipSubmit = 0.400
-  static let restore = 0.255
   static let panel = 0.350
   static let popup = 0.300
   static let dialog = 0.150

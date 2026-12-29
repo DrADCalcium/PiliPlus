@@ -60,7 +60,7 @@ SPEC CHECKSUMS:
   media_kit_native_event_loop: 5fba1a849a6c87a34985f1e178a0de5bd444a0cf
   media_kit_video: 1746e198cb697d1ffb734b1d05ec429d1fcd1474
   OrderedSet: e539b66b644ff081c73a262d24ad552a69be3a94
-  piliplus_avplayer: ac0c5e9efa0c15879e4874e0608ddd9645bdea2c
+  piliplus_avplayer: d4b85ff24cb337f7acc7db1241e2bca571bd0016
 
 PODFILE CHECKSUM: a9d0d1f65b2b442eb9f86352de863e6ec9d7c80f
 

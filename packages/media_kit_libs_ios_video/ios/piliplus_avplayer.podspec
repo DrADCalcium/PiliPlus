@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
     'Classes/Player/Bridge/*.swift',
     'Classes/Player/Transport/*.swift',
     'Classes/Player/Engines/{PlaybackBuffer,PlayerTiming}.swift',
-    'Classes/Player/Presentation/{VideoGeometry,VideoViewport+iOS,PlayerMotion}.swift'
+    'Classes/Player/Presentation/{VideoGeometry,VideoViewport+iOS}.swift'
   ]
   s.dependency 'Flutter'
   s.frameworks = 'AVFoundation', 'AVKit', 'CoreImage'
