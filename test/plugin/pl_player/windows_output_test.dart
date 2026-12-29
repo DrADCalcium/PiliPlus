@@ -65,6 +65,13 @@ void main() {
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  test('display query tolerates a missing host channel', () async {
+    expect(await queryDisplay(), {'hdrActive': true});
+    expect(calls.single.method, 'display');
+    messenger.setMockMethodCallHandler(channel, null);
+    expect(await queryDisplay(), isEmpty);
+  });
+
   _Player profile5() {
     final player = _Player();
     player.fields.addAll({

@@ -12,17 +12,16 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 const _channel = MethodChannel('piliplus/windows_hdr');
 
+// WindowsOutput already owns a native window. Query its channel directly so
+// display changes and initial checks use the same source of HDR information.
 Future<Map<String, dynamic>> queryDisplay() async {
-  if (Platform.isWindows) {
-    try {
-      return await _channel.invokeMapMethod<String, dynamic>('display') ?? {};
-    } on PlatformException {
-      return {};
-    } on MissingPluginException {
-      return {};
-    }
+  try {
+    return await _channel.invokeMapMethod<String, dynamic>('display') ?? {};
+  } on PlatformException {
+    return {};
+  } on MissingPluginException {
+    return {};
   }
-  return {};
 }
 
 /// Supplies the existing subtitle widget with its Player without allocating
