@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +16,8 @@ void main() {
   final changes = <String>[];
   late bool acceptRate;
   late bool failOpen;
+  final seeks = <Completer<bool>>[];
+  final restores = <Completer<bool>>[];
 
   Future<void> event(
     String name, [
@@ -42,6 +46,7 @@ void main() {
       ),
       Object(),
     );
+    addTearDown(session.release);
     session.changes.listen(changes.add);
     final view = session.buildView();
     if (audio) {
@@ -57,6 +62,8 @@ void main() {
     changes.clear();
     acceptRate = true;
     failOpen = false;
+    seeks.clear();
+    restores.clear();
     messenger
       ..setMockMethodCallHandler(events, (_) async => null)
       ..setMockMethodCallHandler(channel, (call) async {
@@ -67,6 +74,10 @@ void main() {
               throw PlatformException(code: 'bad', message: 'private');
             }
             await event('ready', {'duration': 60000, 'position': 750});
+          case 'seek' when seeks.isNotEmpty:
+            return seeks.removeAt(0).future;
+          case 'pipRestoreResult':
+            return restores.removeAt(0).future;
           case 'rate':
             return acceptRate;
           case 'play':
@@ -81,12 +92,271 @@ void main() {
       });
   });
 
-  tearDown(() async {
-    await session.release();
+  tearDown(() {
     messenger
       ..setMockMethodCallHandler(events, null)
       ..setMockMethodCallHandler(channel, null);
   });
+
+  test(
+    'live renewal and quality changes use the latest request of the same page',
+    () {
+      final owner = Object();
+      final intent = SystemPlayIntent(owner, 7, true);
+      expect(intent.forOwner(owner), isTrue);
+      intent.command(7, false);
+      expect(intent.forOwner(owner), isFalse);
+      expect(intent.forOwner(Object()), isNull);
+      final next = SystemPlayIntent(owner, 8, intent.forOwner(owner)!)
+        ..command(7, true);
+      expect(next.requested, isFalse);
+      next
+        ..pipChanged(8, playing: true, interrupted: false)
+        ..pipChanged(8, playing: false, interrupted: true);
+      expect(next.forOwner(owner), isTrue);
+      next.pipChanged(8, playing: false, interrupted: false);
+      expect(next.forOwner(owner), isFalse);
+    },
+  );
+
+  test('audio interruption takes precedence over PiP and background audio', () {
+    for (final visible in [true, false]) {
+      for (final allow in [true, false]) {
+        for (final pip in [true, false]) {
+          SystemPlayGate check(bool interrupted) => SystemPlayGate.check(
+            interrupted: interrupted,
+            visible: visible,
+            allowBackground: allow,
+            pipHolding: pip,
+          );
+          expect(check(true), SystemPlayGate.interrupted);
+          expect(
+            check(false),
+            visible || allow || pip
+                ? SystemPlayGate.play
+                : SystemPlayGate.background,
+          );
+        }
+      }
+    }
+  });
+
+  group('AVPlayer control seeks', () {
+    const target = Duration(milliseconds: 12500);
+    final published = <Duration>[];
+    late int revision;
+    late bool current;
+
+    setUp(() {
+      create(audio: true);
+      published.clear();
+      current = true;
+      revision = 0;
+    });
+
+    Future<void> seek(Duration to, {bool resume = true}) =>
+        session.seekFromControls(
+          to,
+          current: () => current,
+          intentRevision: () => revision,
+          publish: published.add,
+          resume: resume ? session.play : null,
+        );
+
+    test(
+      'pause wins during replay, but the new position is published',
+      () async {
+        await session.open();
+        await event('completed');
+        final ack = Completer<bool>();
+        seeks.add(ack);
+        final pending = seek(Duration.zero);
+        ++revision;
+        await session.pause();
+        ack.complete(true);
+        await pending;
+        expect(published, [Duration.zero]);
+        expect(session.state.completed, isFalse);
+        expect(calls.map((call) => call.method), ['open', 'seek', 'pause']);
+        await seek(target, resume: false);
+        expect(published, [Duration.zero, target]);
+        expect(session.state.playing, isFalse);
+      },
+    );
+
+    test('cancelled replay and replaced item never publish or play', () async {
+      await session.open();
+      await event('completed');
+      seeks.add(Completer<bool>()..complete(false));
+      await seek(Duration.zero);
+      expect(session.state.completed, isTrue);
+      final ack = Completer<bool>();
+      seeks.add(ack);
+      final pending = seek(target);
+      current = false;
+      ack.complete(true);
+      await pending;
+      expect(published, isEmpty);
+      expect(calls.map((call) => call.method), isNot(contains('play')));
+    });
+
+    test('periodic positions from before a seek cannot repopulate subtitles or danmaku', () async {
+      await session.open();
+      final ack = Completer<bool>();
+      seeks.add(ack);
+      final old = session.state.position;
+      final pending = seek(target, resume: false);
+      await event('position', {'position': 5300});
+      expect(session.state.position, old);
+      ack.complete(true);
+      await pending;
+      expect(session.state.position, target);
+      await event('position', {'position': 12800});
+      expect(session.state.position, const Duration(milliseconds: 12800));
+    });
+
+    test('only the latest seek may play even with reversed replies', () async {
+      await session.open();
+      final old = Completer<bool>();
+      seeks.add(old);
+      final pending = seek(Duration.zero);
+      await seek(target);
+      old.complete(true);
+      await pending;
+      expect(published, [target]);
+      expect(session.state.position, target);
+      expect(calls.map((call) => call.method), [
+        'open',
+        'seek',
+        'seek',
+        'play',
+      ]);
+    });
+
+    testWidgets(
+      'slow seek survives 5s, lost reply expires without fatal error',
+      (tester) async {
+        await session.open();
+        final slow = Completer<bool>();
+        seeks.add(slow);
+        final pending = seek(target);
+        await tester.pump(const Duration(seconds: 6));
+        expect(session.ready, isTrue);
+        slow.complete(true);
+        await pending;
+        expect(published, [target]);
+        await session.pause();
+        final lost = Completer<bool>();
+        seeks.add(lost);
+        final expired = seek(Duration.zero);
+        await tester.pump(const Duration(seconds: 31));
+        await expired;
+        lost.complete(true);
+        await tester.pump();
+        expect(session.ready, isTrue);
+        expect(session.state.failureKind, isNull);
+        expect(session.state.playing, isFalse);
+        expect(published, [target]);
+      },
+    );
+
+    test('release cancels a pending seek before the native reply', () async {
+      await session.open();
+      final ack = Completer<bool>();
+      seeks.add(ack);
+      final pending = seek(target);
+      await session.release();
+      await pending;
+      ack.complete(true);
+      expect(published, isEmpty);
+      expect(calls.map((call) => call.method), ['open', 'seek', 'release']);
+    });
+
+    test('a late seek success cannot revive a failed item', () async {
+      await session.open();
+      final ack = Completer<bool>();
+      seeks.add(ack);
+      final pending = seek(target);
+      await event('error', {'message': 'item failed'});
+      ack.complete(true);
+      await pending;
+      expect(changes.last, 'error');
+      expect(session.state.position.inMilliseconds, 750);
+      expect(published, isEmpty);
+      expect(calls.map((call) => call.method), isNot(contains('play')));
+    });
+
+    test('explicit seek failure is reported without blaming DASH', () async {
+      await session.open();
+      final ack = Completer<bool>();
+      seeks.add(ack);
+      final pending = seek(target);
+      ack.completeError(PlatformException(code: 'failed', message: 'private'));
+      await pending;
+      expect(changes.last, 'error');
+      expect(session.state.error, '系统播放器定位失败');
+      expect(session.state.failureKind, isNull);
+      expect(published, isEmpty);
+    });
+  });
+
+  test(
+    'PiP timeout retires the id, pauses this stop only, and ignores late UI',
+    () async {
+      create();
+      final opened = session.open();
+      await Future<void>.delayed(Duration.zero);
+      await event('layer', {'readyForDisplay': true});
+      await opened;
+      await event('pip', {'active': true, 'state': 'active'});
+      await event('pipRestore', {'requestId': 1});
+      await event('pip', {'state': 'idle', 'closed': false});
+      expect(session.state.pipRestoreRequestId, isNull);
+      expect(session.state.pipClosed, isTrue);
+      expect(await session.confirmPipRestore(1, restored: true), isFalse);
+      expect(
+        calls.map((call) => call.method),
+        isNot(contains('pipRestoreResult')),
+      );
+      await event('pip', {'active': true, 'state': 'active'});
+      await event('pip', {'state': 'idle', 'closed': false});
+      expect(session.state.pipClosed, isFalse);
+    },
+  );
+
+  test(
+    'PiP rejection stays closed and old replies cannot clear a new id',
+    () async {
+      create();
+      final opened = session.open();
+      await Future<void>.delayed(Duration.zero);
+      await event('layer', {'readyForDisplay': true});
+      await opened;
+      for (final (restored, accepted) in [
+        (true, false),
+        (false, true),
+        (true, true),
+      ]) {
+        await event('pip', {'active': true, 'state': 'active'});
+        await event('pipRestore', {'requestId': 1});
+        final old = Completer<bool>();
+        restores.add(old);
+        final first = session.confirmPipRestore(1, restored: true);
+        await event('pipRestore', {'requestId': 2});
+        old.complete(false);
+        await first;
+        expect(session.state.pipRestoreRequestId, 2);
+        restores.add(Completer<bool>()..complete(accepted));
+        expect(
+          await session.confirmPipRestore(2, restored: restored),
+          accepted,
+        );
+        expect(session.state.pipRestoreRequestId, isNull);
+        await event('pip', {'state': 'idle', 'closed': false});
+        expect(session.state.pipClosed, !(restored && accepted));
+      }
+    },
+  );
 
   test('audio opens headless, retains pause and rate across play', () async {
     create(audio: true);
@@ -157,9 +427,12 @@ void main() {
       await event('layer', {'readyForDisplay': false});
       expect(session.ready, isFalse);
       expect((await session.playbackHealth()).ready, isFalse);
+      await event('buffer', {'buffer': 8200});
       await event('layer', {'readyForDisplay': true});
       await pending;
       expect(session.ready, isTrue);
+      expect(session.state.buffer.inMilliseconds, 8200);
+      expect(session.state.position.inMilliseconds, 750);
       await event('duration', {'duration': 89000});
       await event('buffering', {'buffering': true});
       await event('buffer', {'buffer': 2000});

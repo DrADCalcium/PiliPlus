@@ -22,6 +22,7 @@ String _addressPhaseLabel(RecoveryAddressPhase phase) => switch (phase) {
 /// 统一播放报告中的回退原因分类。
 enum PlaybackFallbackReason {
   sourceUnavailable('片源不可用', 'sourceUnavailable'),
+  invalidContainer('封装或分片校验失败', 'invalidContainer'),
   profileUnsupported('Profile 或格式不受支持', 'profileUnsupported'),
   surfaceRejected('画面宿主或图层被拒绝', 'surfaceRejected'),
   outputTimeout('画面输出启动超时', 'outputTimeout'),
@@ -130,6 +131,7 @@ final class PlaybackReportContext {
   PlaybackReportContext({
     required this.sessionId,
     this.requestedQuality,
+    this.selectedQuality,
   }) : _openWatch = Stopwatch()..start();
 
   static const int maxFailedAttempts = 8;
@@ -137,6 +139,8 @@ final class PlaybackReportContext {
 
   final int sessionId;
   final int? requestedQuality;
+  /// Selection at open time, before AVPlayer has decoded or displayed a frame.
+  final int? selectedQuality;
   final Stopwatch _openWatch;
   int? _openDurationMs;
   int _attemptSequence = 0;

@@ -209,6 +209,7 @@ final class _SampleEntryInfo {
     required this.audioObjectType,
     this.av1,
     this.ec3,
+    this.pixelAspect,
     required this.lengthSize,
     required this.rawBytes,
   });
@@ -236,6 +237,7 @@ final class _SampleEntryInfo {
   final int? audioObjectType;
   final _Av1Config? av1;
   final _Ec3Config? ec3;
+  final (int, int)? pixelAspect;
   final int lengthSize;
   final Uint8List rawBytes;
 }
@@ -248,6 +250,7 @@ final class _TrakInfo {
     required this.mdhd,
     required this.handler,
     required this.entry,
+    required this.editMediaTime,
   });
 
   final _Box box;
@@ -256,6 +259,7 @@ final class _TrakInfo {
   final _MdhdInfo mdhd;
   final String handler;
   final _SampleEntryInfo entry;
+  final int? editMediaTime;
 }
 
 final class _MoovInfo {
@@ -277,6 +281,7 @@ final class _MoovInfo {
 final class _InitInfo {
   const _InitInfo({
     required this.initBytes,
+    required this.editMediaTime,
     required this.trackId,
     required this.timescale,
     required this.handler,
@@ -313,6 +318,7 @@ final class _InitInfo {
   });
 
   final Uint8List initBytes;
+  final int? editMediaTime;
   final int trackId;
   final int timescale;
   final String handler;
@@ -366,6 +372,7 @@ final class _InitInfo {
       sampleEntry: sampleEntry,
       initNormalizations: initNormalizations,
       sidxEarliestPresentationTime: earliestPresentationTime,
+      editMediaTime: editMediaTime,
       supplementalCodecAttribute: supplementalCodecAttribute,
       dolbyLevel: dolbyLevel,
       rpuPresentFlag: rpuPresentFlag,
@@ -464,7 +471,8 @@ _InitInfo _parseInit(
     if (entryWidth != null &&
         tkhdWidth != null &&
         tkhdWidth != 0 &&
-        entryWidth != tkhdWidth) {
+        entryWidth != tkhdWidth &&
+        !_matchesDisplayWidth(entryWidth, tkhdWidth, entry.pixelAspect)) {
       throw const Fmp4Exception('轨道宽度与样本条目冲突');
     }
     if (entryHeight != null &&
@@ -508,12 +516,23 @@ _InitInfo _parseInit(
   if (patches.isNotEmpty) {
     normalizations.add('清零初始化段时长');
   }
-  final hasChanges = ftyp.addIso6 || moov.mvexBeforeTrak || patches.isNotEmpty;
+  final metadata = moov.children.where((box) => box.type == 'udta');
+  if (metadata.isNotEmpty) {
+    normalizations.add('移除影片用户元数据');
+  }
+  final hasChanges = normalizations.isNotEmpty;
   Uint8List normalized;
   if (!hasChanges) {
     normalized = Uint8List.fromList(bytes);
   } else {
     final work = Uint8List.fromList(bytes);
+    // Keep byte offsets and the original CDN identity intact. AVPlayer only
+    // receives this copy, never the contents of opaque user metadata.
+    for (final box in metadata) {
+      work
+        ..setRange(box.start + 4, box.start + 8, 'free'.codeUnits)
+        ..fillRange(box.payloadStart, box.end, 0);
+    }
     for (final patch in patches) {
       _writeZero(work, patch.offset, patch.size);
     }
@@ -576,6 +595,7 @@ _InitInfo _parseInit(
   );
   final info = _InitInfo(
     initBytes: normalized,
+    editMediaTime: moov.trak.editMediaTime,
     trackId: moov.trak.trackId,
     timescale: moov.trak.mdhd.timescale,
     handler: moov.trak.handler,
@@ -626,6 +646,7 @@ _InitInfo _parseInit(
         reparsed.videoRange != info.videoRange ||
         reparsed.dolbyProfile != info.dolbyProfile ||
         reparsed.compatibilityId != info.compatibilityId ||
+        reparsed.editMediaTime != info.editMediaTime ||
         reparsed.width != info.width ||
         reparsed.height != info.height ||
         !_bytesEqual(reparsed.sampleEntryBytes, info.sampleEntryBytes)) {
@@ -756,6 +777,7 @@ _MoovInfo _parseMoov(
         }
         mvex = _parseMvex(reader, box);
         break;
+      case 'udta':
       case 'free':
       case 'skip':
         break;
@@ -830,6 +852,7 @@ _TrakInfo _parseTrak(
 }) {
   _Box? tkhdBox;
   _Box? mdiaBox;
+  _Box? edtsBox;
   var cursor = trakBox.payloadStart;
   var boxCount = 0;
   while (cursor < trakBox.end) {
@@ -853,7 +876,10 @@ _TrakInfo _parseTrak(
         mdiaBox = box;
         break;
       case 'edts':
-        _validateEmptyEdts(reader, box);
+        if (edtsBox != null) {
+          throw const Fmp4Exception('轨道包含多个编辑列表');
+        }
+        edtsBox = box;
         break;
       case 'free':
       case 'skip':
@@ -926,6 +952,7 @@ _TrakInfo _parseTrak(
   }
   return _TrakInfo(
     box: trakBox,
+    editMediaTime: edtsBox == null ? null : _parseEdit(reader, edtsBox),
     trackId: tkhd.trackId,
     tkhd: tkhd,
     mdhd: mdhd,
@@ -934,33 +961,47 @@ _TrakInfo _parseTrak(
   );
 }
 
-void _validateEmptyEdts(_ByteReader reader, _Box box) {
-  var cursor = box.payloadStart;
-  while (cursor < box.end) {
-    final child = _readBox(reader, cursor, box.end);
-    if (child.type != 'elst') {
-      throw const Fmp4Exception('编辑列表包含不支持的子盒子');
-    }
-    if (child.payloadSize < 8) {
-      throw const Fmp4Exception('编辑列表长度无效');
-    }
-    final full = reader.u32(child.payloadStart, child.end);
-    final version = full >> 24;
-    if (version != 0 && version != 1) {
-      throw const Fmp4Exception('编辑列表版本无效');
-    }
-    final count = reader.u32(child.payloadStart + 4, child.end);
-    if (count != 0) {
-      throw const Fmp4Exception('不支持带时间偏移的编辑列表');
-    }
-    if (child.payloadSize != 8) {
-      throw const Fmp4Exception('编辑列表长度无效');
-    }
-    cursor = child.end;
+// tkhd stores display dimensions (truncated to pixels here), while stsd and
+// the DASH representation describe the coded raster.
+bool _matchesDisplayWidth(int coded, int display, (int, int)? aspect) {
+  if (aspect == null) return false;
+  final (horizontal, vertical) = aspect;
+  final scaled = coded * horizontal;
+  return display == scaled ~/ vertical ||
+      display == (scaled + vertical ~/ 2) ~/ vertical;
+}
+
+// Only a single, open-ended, unit-rate edit can compensate for B-frame
+// reordering. inspectFmp4 verifies the offset against the first fragment.
+int? _parseEdit(_ByteReader reader, _Box box) {
+  if (box.payloadSize == 0) return null;
+  final child = _readBox(reader, box.payloadStart, box.end);
+  if (child.type != 'elst' || child.end != box.end || child.payloadSize < 8) {
+    throw const Fmp4Exception('编辑列表结构无效');
   }
-  if (cursor != box.end) {
+  final p = child.payloadStart;
+  final full = reader.u32(p, child.end);
+  if (full != 0 && full != 0x01000000) {
+    throw const Fmp4Exception('编辑列表版本或标志无效');
+  }
+  final count = reader.u32(p + 4, child.end);
+  if (count == 0 && child.payloadSize == 8) return null;
+  final width = full == 0 ? 4 : 8;
+  if (count != 1 || child.payloadSize != 12 + 2 * width) {
     throw const Fmp4Exception('编辑列表长度无效');
   }
+  final duration = width == 4
+      ? reader.u32(p + 8, child.end)
+      : reader.u64(p + 8, child.end);
+  final mediaTime = width == 4
+      ? reader.i32(p + 12, child.end)
+      : reader.u64(p + 16, child.end);
+  if (duration != 0 ||
+      mediaTime < 0 ||
+      reader.u32(child.end - 4, child.end) != 0x10000) {
+    throw const Fmp4Exception('不支持裁剪、空白或变速编辑');
+  }
+  return mediaTime;
 }
 
 _TkhdInfo _parseTkhd(_ByteReader reader, _Box box) {
@@ -1062,6 +1103,7 @@ String _parseHdlr(_ByteReader reader, _Box box) {
 _MvexInfo _parseMvex(_ByteReader reader, _Box box) {
   _TrexInfo? trex;
   _MehdInfo? mehd;
+  int? trepTrackId;
   var cursor = box.payloadStart;
   var boxCount = 0;
   while (cursor < box.end) {
@@ -1084,6 +1126,14 @@ _MvexInfo _parseMvex(_ByteReader reader, _Box box) {
         }
         mehd = _parseMehd(reader, child);
         break;
+      case 'trep':
+        if (trepTrackId != null ||
+            child.payloadSize != 8 ||
+            reader.u32(child.payloadStart, child.end) != 0) {
+          throw const Fmp4Exception('分片轨道属性配置无效');
+        }
+        trepTrackId = reader.u32(child.payloadStart + 4, child.end);
+        break;
       case 'free':
       case 'skip':
         break;
@@ -1094,6 +1144,9 @@ _MvexInfo _parseMvex(_ByteReader reader, _Box box) {
   }
   if (trex == null) {
     throw const Fmp4Exception('初始化段缺少默认分片配置');
+  }
+  if (trepTrackId != null && trepTrackId != trex.trackId) {
+    throw const Fmp4Exception('分片轨道属性编号不匹配');
   }
   return _MvexInfo(trex: trex, mehd: mehd);
 }
@@ -1408,6 +1461,7 @@ _SampleEntryInfo _parseVideoEntry(
   _DvConfig? dvConfig;
   _ColorInfo? colr;
   var progressiveField = false;
+  (int, int)? pixelAspect;
   var cursor = p + 78;
   var boxCount = 0;
   while (cursor < entryBox.end) {
@@ -1482,9 +1536,15 @@ _SampleEntryInfo _parseVideoEntry(
         progressiveField = true;
         break;
       case 'pasp':
-        if (child.payloadSize != 8) {
-          throw const Fmp4Exception('像素宽高比配置长度无效');
+        if (pixelAspect != null || child.payloadSize != 8) {
+          throw const Fmp4Exception('像素宽高比配置重复或长度无效');
         }
+        final horizontal = reader.u32(child.payloadStart, child.end);
+        final vertical = reader.u32(child.payloadStart + 4, child.end);
+        if (horizontal == 0 || vertical == 0) {
+          throw const Fmp4Exception('像素宽高比无效');
+        }
+        pixelAspect = (horizontal, vertical);
         break;
       case 'btrt':
         if (child.payloadSize != 12) {
@@ -1612,6 +1672,7 @@ _SampleEntryInfo _parseVideoEntry(
       type: type,
       width: width,
       height: height,
+      pixelAspect: pixelAspect,
       codec: codec,
       supplementalCodec: supplemental,
       videoRange: range,
@@ -1640,6 +1701,7 @@ _SampleEntryInfo _parseVideoEntry(
       type: type,
       width: width,
       height: height,
+      pixelAspect: pixelAspect,
       codec: _hevcCodecString(type, hevc),
       supplementalCodec: null,
       videoRange: _videoRangeFromTransfer(mergedColor?.transfer),
@@ -1666,6 +1728,7 @@ _SampleEntryInfo _parseVideoEntry(
     type: type,
     width: width,
     height: height,
+    pixelAspect: pixelAspect,
     av1: av1,
     codec: av1?.codec(mergedColor) ?? _avcCodecString(type, avcConfig!),
     supplementalCodec: null,

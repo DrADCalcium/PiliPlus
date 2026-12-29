@@ -2,66 +2,110 @@ import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:audio_session/audio_session.dart';
 
-class AudioSessionHandler {
-  late AudioSession _session;
-  bool _shouldResume = false;
+/// Interruption replies can arrive after a page change or a second interruption.
+/// A video owner includes its session number. Audio pages register a bound
+/// callback, so a replacement page cannot inherit the old one's resume.
+final class AudioInterruptionState {
+  Object? _paused;
+  (Object, double)? _ducked;
 
-  Future<bool> setActive(bool active) {
-    return _session.setActive(active);
+  void rememberPause(Object? owner) => _paused = owner;
+
+  bool takePause(Object? owner) {
+    final previous = _paused;
+    _paused = null;
+    return previous != null && previous == owner;
   }
+
+  double? duck(Object owner, double volume) {
+    if (_ducked?.$1 == owner) return null;
+    _ducked = (owner, volume);
+    return volume * 0.5;
+  }
+
+  double? restore(Object? owner, double? volume) {
+    final previous = _ducked;
+    _ducked = null;
+    if (previous == null ||
+        previous.$1 != owner ||
+        previous.$2 * 0.5 != volume) {
+      return null;
+    }
+    return previous.$2;
+  }
+}
+
+class AudioSessionHandler {
+  final Future<AudioSession> _session = AudioSession.instance;
+  final _interruption = AudioInterruptionState();
+
+  Future<bool> setActive(bool active) async {
+    return (await _session).setActive(active);
+  }
+
+  void cancelResume() => _interruption.rememberPause(null);
 
   AudioSessionHandler() {
     initSession();
   }
 
   Future<void> initSession() async {
-    _session = await AudioSession.instance;
-    _session.configure(const AudioSessionConfiguration.music());
+    final session = await _session;
+    session.configure(const AudioSessionConfiguration.music());
 
-    _session.interruptionEventStream.listen(_onInterrupted);
+    session.interruptionEventStream.listen(_onInterrupted);
 
     // 耳机拔出暂停
-    _session.becomingNoisyEventStream.listen((_) {
+    session.becomingNoisyEventStream.listen((_) {
+      cancelResume();
       videoPlayerServiceHandler?.onPause?.call() ??
           PlPlayerController.pauseIfExists();
     });
   }
 
   void _onInterrupted(AudioInterruptionEvent event) {
+    final player = PlPlayerController.instance;
+    final video = player == null ? null : (player, player.playbackSessionId);
+    final audio = videoPlayerServiceHandler;
     if (event.begin) {
-      final player = PlPlayerController.instance;
       switch (event.type) {
         case .duck:
-          if (player != null && player.playerStatus.isPlaying) {
-            player.setVolume(player.volume.value * 0.5, showIndicator: false);
+          if (player != null &&
+              video != null &&
+              player.playerStatus.isPlaying) {
+            final target = _interruption.duck(video, player.volume.value);
+            if (target != null) player.setVolume(target, showIndicator: false);
           }
         case .pause:
         case .unknown:
-          final isAudioPlaying = videoPlayerServiceHandler?.isPlaying;
+          cancelResume();
+          final isAudioPlaying = audio?.isPlaying;
           if (isAudioPlaying != null) {
             if (isAudioPlaying()) {
-              _shouldResume = true;
-              videoPlayerServiceHandler?.onPause?.call();
+              final resume = audio?.onPlay;
+              audio?.onPause?.call();
+              _interruption.rememberPause(resume);
             }
           } else if (player != null && player.playerStatus.isPlaying) {
-            _shouldResume = true;
+            _interruption.rememberPause(video);
             player.pause(isInterrupt: true);
           }
       }
     } else {
       switch (event.type) {
         case .duck:
-          final player = PlPlayerController.instance;
-          player?.setVolume(player.volume.value * 2, showIndicator: false);
+          final target = _interruption.restore(video, player?.volume.value);
+          if (target != null) player?.setVolume(target, showIndicator: false);
         case .pause:
-          if (_shouldResume) {
-            _shouldResume = false;
-            final resumed = videoPlayerServiceHandler?.onPlay?.call();
-            if (resumed == null) {
-              PlPlayerController.instance?.resumeAfterInterruption();
-            }
+          final resume = audio?.onPlay;
+          if (!_interruption.takePause(resume ?? video)) return;
+          if (resume != null) {
+            resume();
+          } else {
+            player?.resumeAfterInterruption();
           }
         case .unknown:
+          cancelResume();
       }
     }
   }

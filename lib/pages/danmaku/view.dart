@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:PiliPlus/grpc/bilibili/community/service/dm/v1.pb.dart';
 import 'package:PiliPlus/pages/danmaku/controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
+import 'package:PiliPlus/pages/danmaku/playback_cursor.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
@@ -45,8 +46,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
   DanmakuController<DanmakuExtra>? _controller;
   StreamSubscription<bool>? _bufferingSubscription;
   IosDanmaku? _native;
-  int latestAddedPosition = -1;
-  int _lastSeekGeneration = -1;
+  final _cursor = DanmakuPlaybackCursor();
 
   @override
   void initState() {
@@ -114,10 +114,12 @@ class _PlDanmakuState extends State<PlDanmaku> {
     if (_controller == null ||
         playerController.isVerificationSession ||
         !playerController.enableShowDanmaku.value) {
+      _cursor.reset();
       return;
     }
 
     if (!playerController.showDanmaku && !widget.isPipMode) {
+      _cursor.reset();
       return;
     }
 
@@ -129,18 +131,16 @@ class _PlDanmakuState extends State<PlDanmaku> {
       _nativeWindow(position);
       return;
     }
-    if (_lastSeekGeneration != playerController.seekGeneration) {
-      _lastSeekGeneration = playerController.seekGeneration;
-      latestAddedPosition = -1;
-    }
+    _cursor.advance(
+      milliseconds: position.inMilliseconds,
+      session: playerController.playbackSessionId,
+      seek: playerController.seekGeneration,
+      fillGaps: playerController.systemSession != null,
+      emit: _emitBucket,
+    );
+  }
 
-    int currentPosition = position.inMilliseconds;
-    currentPosition -= currentPosition % 100; //取整百的毫秒数
-    if (currentPosition == latestAddedPosition) {
-      return;
-    }
-    latestAddedPosition = currentPosition;
-
+  void _emitBucket(int currentPosition) {
     List<DanmakuElem>? currentDanmakuList = _plDanmakuController
         .getCurrentDanmaku(currentPosition);
     if (currentDanmakuList != null) {
@@ -218,6 +218,9 @@ class _PlDanmakuState extends State<PlDanmaku> {
       if (identical(playerController.danmakuController, adapter.controller)) {
         playerController.danmakuController = null;
       }
+    }
+    if (identical(playerController.danmakuController, _controller)) {
+      playerController.danmakuController = null;
     }
     _plDanmakuController.dispose();
     _controller = null;

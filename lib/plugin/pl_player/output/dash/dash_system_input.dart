@@ -53,7 +53,7 @@ Future<DashSystemPrepareResult> prepareCachedDashSystemInput({
     _throwIfCancelled(cancelled);
     final videoTrack = tracks.first;
     final audioTrack = tracks.last;
-    final lists = buildHlsManifests(
+    final lists = _manifests(
       audioOnly: audioOnly,
       video: videoTrack,
       audio: audioTrack,
@@ -61,7 +61,6 @@ Future<DashSystemPrepareResult> prepareCachedDashSystemInput({
       videoBandwidth: 1,
       audioBandwidth: 1,
       frameRate: frameRate,
-      audioFrameDurationTicks: audioTrack.audioFrameDurationTicks,
     );
     final uri = await native.start(videoProbe, audioProbe, lists);
     _throwIfCancelled(cancelled);
@@ -159,14 +158,13 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       );
     }
     _throwIfCancelled(cancelled);
-    final manifests = buildHlsManifests(
+    final manifests = _manifests(
       audioOnly: audioOnly,
       video: videoTrack,
       audio: audioTrack,
       videoBandwidth: videoBandwidth,
       audioBandwidth: audioBandwidth,
       frameRate: frameRate,
-      audioFrameDurationTicks: audioTrack.audioFrameDurationTicks,
     );
     final diagnostics = _buildDiagnostics(videoTrack, audioTrack);
     if (videoProbe != null && audioProbe != null) {
@@ -264,6 +262,31 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
   }
 }
 
+// Only the local HLS builder's bounded validation messages may enter a
+// playback report. Do not propagate generic FormatExceptions from I/O.
+Map<String, String> _manifests({
+  required Fmp4Track video,
+  required Fmp4Track audio,
+  required bool audioOnly,
+  required int videoBandwidth,
+  required int audioBandwidth,
+  required double? frameRate,
+}) {
+  try {
+    return buildHlsManifests(
+      video: video,
+      audio: audio,
+      audioOnly: audioOnly,
+      videoBandwidth: videoBandwidth,
+      audioBandwidth: audioBandwidth,
+      frameRate: frameRate,
+      audioFrameDurationTicks: audio.audioFrameDurationTicks,
+    );
+  } on FormatException catch (error) {
+    throw Fmp4Exception('HLS 清单 · ${error.message}');
+  }
+}
+
 bool Function() _safeCancelCheck(DashCancelCheck isCancelled) {
   return () {
     try {
@@ -281,8 +304,8 @@ void _throwIfCancelled(bool Function() cancelled) {
 }
 
 String _buildDiagnostics(Fmp4Track video, Fmp4Track audio) {
-  final videoStart = video.ticksToMicros(video.segments.first.pts);
-  final audioStart = audio.ticksToMicros(audio.segments.first.pts);
+  final videoStart = video.ticksToMicros(video.presentationStart);
+  final audioStart = audio.ticksToMicros(audio.presentationStart);
   final videoDuration = video.ticksToMicros(_sumDurationTicks(video));
   final audioDuration = audio.ticksToMicros(_sumDurationTicks(audio));
   final startDifference = audioStart - videoStart;
@@ -358,16 +381,14 @@ final class _TrackSegmentReader {
 
   Future<Fmp4Segment> _ensureValidated(int index) {
     final cached = _confirmed[index];
-    if (cached != null) {
-      _checkVideoOffset(index, cached);
-      return Future<Fmp4Segment>.value(cached);
-    }
+    if (cached != null) return Future<Fmp4Segment>.value(cached);
     final pending = _inFlight[index];
     if (pending != null) return pending;
     late final Future<Fmp4Segment> future;
     future = _validate(index)
         .then((segment) {
-          _checkVideoOffset(index, segment);
+          // validateSegment already checks DTS and the presentation interval
+          // against the first segment and sidx, including bounded rounding.
           _confirmed[index] = segment;
           return segment;
         })
@@ -392,23 +413,6 @@ final class _TrackSegmentReader {
       );
     } on Fmp4CancelledException {
       throw DashTransportException(DashFailureKind.cancelled, '会话已取消');
-    }
-  }
-
-  void _checkVideoOffset(int index, Fmp4Segment segment) {
-    if (!video) return;
-    final dts = segment.dts;
-    if (dts == null) {
-      throw const Fmp4Exception('分片解码时间缺失');
-    }
-    if (index == 0) return;
-    final first = _confirmed[0];
-    final firstDts = first?.dts;
-    if (first == null || firstDts == null) {
-      throw const Fmp4Exception('首段时间轴尚未确认');
-    }
-    if (segment.pts - dts != first.pts - firstDts) {
-      throw const Fmp4Exception('视频后续分片重排偏移不一致');
     }
   }
 }

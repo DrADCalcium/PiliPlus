@@ -25,7 +25,7 @@ enum RecoveryFailure {
     RecoveryFailure.expired => '播放地址已过期',
     RecoveryFailure.renewal => '播放地址续期失败或权限不足',
     RecoveryFailure.decode => '当前设备无法解码该视频轨道',
-    RecoveryFailure.container => '当前内核不支持该封装格式',
+    RecoveryFailure.container => '音视频封装或分片校验失败',
     RecoveryFailure.output => '视频输出启动失败',
     RecoveryFailure.display => '未能确认画面色彩输出',
   };

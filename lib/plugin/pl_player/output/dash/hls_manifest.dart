@@ -14,8 +14,9 @@ final RegExp _dolbyCodecPattern = RegExp(
 /// 不修改样本。
 ///
 /// [audioFrameDurationTicks] 由集成方从已验证的 trun/tfhd/trex 实际音频
-/// 样本时长取得，单位为音频轨的时间基。传入时允许首尾各有一帧误差；不传
-/// 时只接受精确对齐。首段已确认且 DTS 有效时，有界的 B 帧重排偏移会按
+/// 样本时长取得，单位为音频轨的时间基。传入时允许起点有一帧误差，否则
+/// 要求起点精确对齐。AAC 末尾允许最多 100 ms 的填充差异。
+/// 首段已确认且 DTS 有效时，有界的 B 帧重排偏移会按
 /// 解码时间轴起止校验，原始 PTS 与样本数据保持不变。
 ///
 /// [audioOnly] 仅让主清单指向音频，保留本地服务所需的双轨资源。
@@ -367,11 +368,14 @@ void _validateAlignment(
       ? null
       : BigInt.from(audioFrameDurationTicks);
 
-  bool aligned(int videoTicks, int audioTicks) {
+  bool aligned(int videoTicks, int audioTicks, {bool end = false}) {
     final difference =
         (BigInt.from(videoTicks) * audioTimescale -
                 BigInt.from(audioTicks) * videoTimescale)
             .abs();
+    if (end && audio.sampleEntry == 'mp4a') {
+      return difference * BigInt.from(10) <= audioTimescale * videoTimescale;
+    }
     if (frameTicks == null) {
       return difference == BigInt.zero;
     }
@@ -411,8 +415,12 @@ void _validateAlignment(
       if (!aligned(videoDecodeStart, audioFirst.pts)) {
         throw const FormatException('视频与音频解码起始时间不一致');
       }
-      if (!aligned(videoDecodeEnd, audioLast.pts + audioLast.duration)) {
-        throw const FormatException('视频与音频解码结尾时间差超过音频帧容差');
+      if (!aligned(
+        videoDecodeEnd,
+        audioLast.pts + audioLast.duration,
+        end: true,
+      )) {
+        throw const FormatException('视频与音频解码结尾时间差超过容差');
       }
       return;
     }
@@ -423,8 +431,9 @@ void _validateAlignment(
   if (!aligned(
     videoLast.pts + videoLast.duration,
     audioLast.pts + audioLast.duration,
+    end: true,
   )) {
-    throw const FormatException('视频与音频结尾时间差超过音频帧容差');
+    throw const FormatException('视频与音频结尾时间差超过容差');
   }
 }
 
@@ -444,12 +453,11 @@ int? _maxVideoReorderOffset(Fmp4Track track, Fmp4Segment first) {
   } else {
     final sampleCount = first.sampleCount;
     if (sampleCount != null && sampleCount > 0) {
-      final average = first.duration ~/ sampleCount;
-      if (average > 0) {
-        frameTicks = average;
-      }
+      // Avoid truncating each of the four frames. Fractional frame rates
+      // encoded with millisecond timestamps can round either way.
+      return first.duration * 4 ~/ sampleCount + track.timescale ~/ 1000;
     }
-    if (frameTicks == null && track.defaultSampleDuration > 0) {
+    if (track.defaultSampleDuration > 0) {
       frameTicks = track.defaultSampleDuration;
     }
   }

@@ -1,6 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_tracks.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
@@ -36,8 +41,8 @@ void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('piliplus/native-dash');
   final messenger = binding.defaultBinaryMessenger;
-  final video = RangeFixture('pq');
-  final audio = RangeFixture('aac');
+  late RangeFixture video;
+  late RangeFixture audio;
   late HttpServer server;
   late int reads;
   late List<String> requests;
@@ -47,6 +52,8 @@ void main() {
   late bool cancelled;
 
   setUp(() async {
+    video = RangeFixture('pq');
+    audio = RangeFixture('aac');
     reads = 0;
     requests = [];
     expireAfterIndex = false;
@@ -74,7 +81,7 @@ void main() {
           await request.response.close();
           return;
         }
-        final source = request.uri.path.endsWith('pq') ? video : audio;
+        final source = request.uri.path.endsWith(video.name) ? video : audio;
         final bounds = range.substring(6).split('-').map(int.parse).toList();
         final bytes = await source.read(bounds.first, bounds.last);
         request.response
@@ -94,7 +101,10 @@ void main() {
     await server.close(force: true);
   });
 
-  Future<DashSystemPrepareResult> prepare({String videoPath = 'pq'}) {
+  Future<DashSystemPrepareResult> prepare({
+    String videoPath = 'pq',
+    double rate = 25,
+  }) {
     final real = _LocalClient().createHttpClient(null)
       ..findProxy = (_) => 'DIRECT';
     addTearDown(() => real.close(force: true));
@@ -108,7 +118,7 @@ void main() {
         audioIndexRange: audio.indexRange,
         videoBandwidth: 24000,
         audioBandwidth: 32000,
-        frameRate: 25,
+        frameRate: rate,
         headersFor: (_) => {
           'Cookie': 'forbidden-test',
           'User-Agent': 'test',
@@ -119,6 +129,7 @@ void main() {
         ],
         isCancelled: () => cancelled,
         useSwift: true,
+        isLocalVerification: false,
       ),
       createHttpClient: (_) => _Upstream(real, server.port),
     );
@@ -146,16 +157,74 @@ void main() {
         isCancelled: () => cancelled,
       );
 
-  test('offline BT.709 AVC / AAC control uses the same bounded probe', () async {
-    final result = await cached('avc');
-    addTearDown(result.input.dispose);
-    expect(result.videoTrack.sampleEntry, 'avc1');
-    expect(result.videoTrack.width, 160);
-    expect(result.videoTrack.height, 96);
-    expect(result.videoTrack.segments, hasLength(2));
-    expect(result.videoTrack.videoRange, isNot(anyOf('PQ', 'HLG')));
-    expect(result.audioTrack.sampleRate, 48000);
-  });
+  test(
+    '1080p60 online and cache match the selection and original CDN identity',
+    () async {
+      video = RangeFixture('avc60');
+      audio = RangeFixture('silence');
+      final selection = TrackSelection(
+        125,
+        VideoItem(
+          id: 116,
+          quality: VideoQuality.fromCode(116),
+          width: 1920,
+          height: 1080,
+          codecs: 'avc1.64002A',
+          frameRate: '60',
+        ),
+      );
+      for (final offline in [false, true]) {
+        final result = offline
+            ? await prepareCachedDashSystemInput(
+                video: File('test/fixtures/ios/avc60.mp4'),
+                audio: File('test/fixtures/ios/silence.mp4'),
+                isLocalVerification: false,
+                isCancelled: () => cancelled,
+                frameRate: 60,
+              )
+            : await prepare(videoPath: 'avc60', rate: 60);
+        addTearDown(result.input.dispose);
+        expect(reads, 4);
+        expect(
+          SystemTracks.matches(
+            selection,
+            const PlaybackCapabilities(iosMajor: 15),
+            result.input,
+            audioCodec: 'mp4a.40.2',
+          ),
+          isTrue,
+        );
+        final args =
+            calls.lastWhere((c) => c.method == 'open').arguments as Map;
+        final track = args['video'] as Map;
+        expect(
+          track['original'],
+          video.bytes.sublist(0, track['indexOffset'] as int),
+        );
+        expect(track['initialization'], result.videoTrack.initBytes);
+        expect(track['initialization'], isNot(equals(track['original'])));
+        expect(track['pts'], 528);
+        expect(track['dts'], 0);
+        expect(result.diagnostics, contains('音视频起始时差 0 微秒'));
+        expect(args['manifests']['master.m3u8'], contains('FRAME-RATE=60.000'));
+        await result.input.dispose();
+      }
+    },
+  );
+
+  test(
+    'offline BT.709 AVC / AAC control uses the same bounded probe',
+    () async {
+      final result = await cached('avc');
+      addTearDown(result.input.dispose);
+      expect(result.videoTrack.sampleEntry, 'avc1');
+      expect(result.videoTrack.width, 160);
+      expect(result.videoTrack.height, 96);
+      expect(result.videoTrack.segments, hasLength(2));
+      expect(result.videoTrack.videoRange, isNot(anyOf('PQ', 'HLG')));
+      expect(result.audioTrack.sampleRate, 48000);
+    },
+  );
   test(
     'offline PQ and HLG use their own index without HTTP or credentials',
     () async {

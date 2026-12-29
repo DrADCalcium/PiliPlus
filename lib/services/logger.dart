@@ -41,6 +41,7 @@ abstract final class LoggerUtils {
     return DiagnosticsSanitizer.sanitize(
       [
         if (context.requestedQuality case final quality?) '请求档位 $quality',
+        if (context.selectedQuality case final selected?) '实选档位 $selected',
         for (final attempt in attempts) attempt.exportText,
         for (final fallback in context.fallbackReasons)
           if (!attempts.any(

@@ -11,6 +11,7 @@ struct PlayerTests {
   static func main() async throws {
     try testWire()
     try testDashIndex()
+    try testReorderedVideo()
     try await testTransport()
     try await testLease()
     testGeometry()
@@ -626,6 +627,45 @@ struct PlayerTests {
           preconditionFailure("accepted changed track")
         } catch is DashError {}
       }
+    }
+  }
+
+  static func testReorderedVideo() throws {
+    let file = URL(fileURLWithPath: "test/fixtures/ios/avc60.mp4")
+    let data = try Data(contentsOf: file)
+    let sidx = data.range(of: Data("sidx".utf8))!.lowerBound - 4
+    let end = data.range(of: Data("moof".utf8))!.lowerBound - 4
+    let index = try DashIndex(sidx: data.subdata(in: sidx..<end), start: sidx, trackID: 1,
+                              scale: 16000, pts: 528, dts: 0, isVideo: true)
+    precondition(index.fragments.count == 2)
+    for f in index.fragments {
+      let fragment = data.subdata(in: f.start..<(f.start + f.length))
+      try index.validate(fragment, fragment: f)
+      let p = fragment.range(of: Data("trun".utf8))!.upperBound
+      // 60 explicit (duration, size, composition offset) records.
+      precondition(Array(fragment[p..<(p+8)]) == [0,0,11,5,0,0,0,60])
+      for delta in [16,17] {
+        var changed = fragment
+        for i in 0..<60 {
+          let at = p + 24 + i * 12
+          var cto = changed[at..<(at+4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+          cto = (cto + UInt32(delta)).bigEndian
+          withUnsafeBytes(of: &cto) { changed.replaceSubrange(at..<(at+4), with: $0) }
+        }
+        let allowed = delta == 16 && f.dts != 0
+        do {
+          try index.validate(changed, fragment: f)
+          precondition(allowed, "unbounded or unanchored presentation shift")
+        } catch is DashError {
+          precondition(!allowed, "rejected rounded presentation timestamps")
+        }
+      }
+      var bad = fragment
+      bad[bad.range(of: Data("tfdt".utf8))!.upperBound + 11] ^= 1
+      do {
+        try index.validate(bad, fragment: f)
+        preconditionFailure("accepted changed decode time")
+      } catch is DashError {}
     }
   }
 

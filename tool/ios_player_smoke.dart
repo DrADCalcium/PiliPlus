@@ -1,5 +1,4 @@
-// Simulator-only entry point. The fixture is a four-second 160x96 H.264
-// color bar clip with silent mono AAC. No user media or network is needed.
+// Simulator-only entry point. All fixtures are synthetic and local.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -69,6 +68,7 @@ Future<void> main() async {
       throw StateError('Unexpected iOS player or UI');
     }
     record('Flutter controls and AVPlayer selected');
+    await exercise(testSdr60(docs, record), 35);
     await exercise(testSystem(docs, record), 75);
     await exercise(testListening(docs, record), 45);
     await exercise(testRouteReturn(docs, record), 60);
@@ -76,6 +76,75 @@ Future<void> main() async {
     record('PASS');
   } catch (error, stack) {
     record('FAIL $error\n$stack');
+  }
+}
+
+Future<void> testSdr60(String docs, void Function(String) record) async {
+  final prepared = await prepareCachedDashSystemInput(
+    video: File('$docs/avc60.mp4'),
+    audio: File('$docs/silence.mp4'),
+    frameRate: 60,
+    isCancelled: () => false,
+    isLocalVerification: false,
+  );
+  final session = SystemPlayerSession.create(prepared.input, Object());
+  try {
+    runApp(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(width: 320, height: 180, child: session.buildView()),
+        ),
+      ),
+    );
+    await session.open(start: const Duration(milliseconds: 120));
+    final state = session.state;
+    if (!state.itemReady ||
+        !state.layerReady ||
+        state.duration.inMilliseconds < 1800 ||
+        prepared.videoTrack.width != 1920 ||
+        prepared.videoTrack.height != 1080 ||
+        prepared.videoTrack.editMediaTime == null) {
+      throw StateError('1080p60 HLS did not present the first frame');
+    }
+    await session.setVolume(0);
+    if (!await session.setRate(2)) throw StateError('1080p60 rejected 2x');
+    await session.play();
+    if (state.position.inMilliseconds < 500) {
+      await session.changes
+          .firstWhere((_) => state.position.inMilliseconds >= 500)
+          .timeout(const Duration(seconds: 8));
+    }
+    if ((await session.evidence())['rate'] != 2) {
+      throw StateError('1080p60 playback did not reach 2x');
+    }
+    await session.pause();
+    if (!await session.seek(const Duration(milliseconds: 1420))) {
+      throw StateError('1080p60 seek into second fragment failed');
+    }
+    final health = await session.playbackHealth();
+    if (health.failed ||
+        !health.ready ||
+        health.playing ||
+        (health.position.inMilliseconds - 1420).abs() > 120) {
+      throw StateError('Unexpected 1080p60 paused position $health');
+    }
+    await session.play();
+    if (!state.completed) {
+      await session.changes
+          .firstWhere((_) => state.completed || state.error != null)
+          .timeout(const Duration(seconds: 8));
+    }
+    if (!state.completed || state.error != null) {
+      throw StateError('1080p60 could not finish playback');
+    }
+    record(
+      'AVPlayer 1080p60 SDR B-frames, stereo AAC, 2x, paused seek and end OK',
+    );
+  } finally {
+    await session.release();
+    runApp(const SizedBox.expand());
+    await WidgetsBinding.instance.endOfFrame;
   }
 }
 

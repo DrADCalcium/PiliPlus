@@ -88,13 +88,15 @@ struct DashIndex {
   let defaultDuration: Int
   let defaultSize: Int
   let defaultFlags: Int
+  let isVideo: Bool
   var target: Int { fragments.reduce(1) { max($0, ($1.duration - 1) / scale + 1) } }
 
   /// Dart inspects the codec configuration and first fragment once. Rebuild
   /// the full byte/time table independently from the original sidx. The first
   /// PTS may differ from the first DTS for a stream with reordered frames.
   init(sidx: Data, start: Int, trackID: Int, scale: Int, pts: Int, dts: Int,
-       defaultDuration: Int = 0, defaultSize: Int = 0, defaultFlags: Int = 0) throws {
+       defaultDuration: Int = 0, defaultSize: Int = 0, defaultFlags: Int = 0,
+       isVideo: Bool = false) throws {
     guard start >= 0, trackID > 0, scale > 0, scale <= Int(UInt32.max),
           pts >= 0, dts >= 0, sidx.count <= 1 << 20 else { throw DashError.resource }
     self.trackID = trackID
@@ -102,6 +104,7 @@ struct DashIndex {
     self.defaultDuration = defaultDuration
     self.defaultSize = defaultSize
     self.defaultFlags = defaultFlags
+    self.isVideo = isVideo
     var top = BoxReader(sidx)
     let indexes = try top.children(allow: ["sidx", "free", "skip"]).filter { $0.name == "sidx" }
     guard indexes.count == 1, let index = indexes.first else { throw DashError.resource }
@@ -199,6 +202,8 @@ struct DashIndex {
     var dts = fragment.dts
     var first = Int.max
     var end = 0
+    var minDuration = Int.max
+    var maxDuration = 0
     for box in entries where box.name == "trun" {
       var trun = BoxReader(header, box)
       let flags = try trun.number()
@@ -219,6 +224,8 @@ struct DashIndex {
         let sampleFlags = flags & 1024 != 0 ? try trun.number() : (i == 0 ? firstFlags : defaults)
         let cto = flags & 2048 == 0 ? 0 : (flags >> 24 == 0 ? try trun.number() : try trun.signed())
         guard delta > 0, bytes > 0, bytes <= mdat.end - offset else { throw DashError.resource }
+        minDuration = min(minDuration, delta)
+        maxDuration = max(maxDuration, delta)
         if samples == 0, sampleFlags & 0x10000 != 0 || (sampleFlags >> 24) & 3 == 1 {
           throw DashError.contentMismatch
         }
@@ -231,8 +238,14 @@ struct DashIndex {
       }
       guard trun.position == trun.end else { throw DashError.resource }
     }
-    guard offset == mdat.end, dts - fragment.dts == fragment.duration,
-          first == fragment.pts, end - first == fragment.duration
+    // Keep in sync with fmp4_segment.dart. Only reordered variable-duration
+    // video may round presentation boundaries. Never accumulate PTS error.
+    guard samples > 0, offset == mdat.end, dts - fragment.dts == fragment.duration
+    else { throw DashError.contentMismatch }
+    let rounding = isVideo && fragment.pts > fragment.dts ? min(maxDuration - minDuration, scale / 1000) : 0
+    let expectedEnd = try checked(fragment.pts, plus: fragment.duration)
+    guard abs(first - fragment.pts) <= (fragment.start == fragments.first?.start ? 0 : rounding),
+          abs(end - expectedEnd) <= rounding
     else { throw DashError.contentMismatch }
   }
 }

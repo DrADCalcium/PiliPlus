@@ -99,6 +99,12 @@ _ColorInfo _av1Sequence(
         config,
         _BitCursor(reader, cursor, cursor + length),
       );
+    } else if (type == 5 &&
+        length >= 2 &&
+        length <= bytes.length - cursor &&
+        reader.u8(cursor, bytes.length) == 6) {
+      // Some encoders put an opaque type-6 metadata OBU before the sync
+      // sequence header and after the av1C header. It supplies no color proof.
     } else if (sample && (type == 3 || type == 6) && color != null) {
       // show_existing_frame=0, frame_type=KEY_FRAME, show_frame=1.
       if (length < 2 || next() >> 4 != 1) {

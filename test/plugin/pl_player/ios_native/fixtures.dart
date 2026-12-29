@@ -5,8 +5,8 @@ import 'dart:typed_data';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 
 final class RangeFixture {
-  RangeFixture(this.name)
-    : bytes = File('test/fixtures/ios/$name.mp4').readAsBytesSync() {
+  RangeFixture(this.name, {Uint8List? data})
+    : bytes = data ?? File('test/fixtures/ios/$name.mp4').readAsBytesSync() {
     final data = ByteData.sublistView(bytes);
     var offset = 0;
     while (data.getUint32(offset + 4) != 0x73696478) {
@@ -54,7 +54,14 @@ final class RangeFixture {
       bytes.sublist(start, end + 1);
 
   Future<Fmp4Track> inspect() => inspectFmp4(
-    video: !const {'aac', 'eac3', 'eac36', 'flac', 'flac96'}.contains(name),
+    video: !const {
+      'aac',
+      'silence',
+      'eac3',
+      'eac36',
+      'flac',
+      'flac96',
+    }.contains(name),
     initialization: initialization,
     indexRange: indexRange,
     read: read,

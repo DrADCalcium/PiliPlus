@@ -75,6 +75,7 @@ class AudioController extends GetxController
 
   Future<void>? _initializing;
   int _audioIntent = 0;
+  int _controlRevision = 0;
   @override
   Player? player;
   SystemPlayerSession? _system;
@@ -252,12 +253,28 @@ class AudioController extends GetxController
 
   Future<void>? onPlay() async {
     if (!hasPlayer) return;
+    audioSessionHandler?.cancelResume();
     final system = _system;
     if (system != null) {
-      if (system.state.completed && !await system.seek(Duration.zero)) return;
-      if (!identical(system, _system)) return;
-      await system.play();
-      if (!identical(system, _system)) return;
+      final revision = ++_controlRevision;
+      bool current() => !isClosed && identical(system, _system) &&
+          revision == _controlRevision;
+      Future<void> start() async {
+        if (!current()) return;
+        await system.play();
+        if (current()) await audioSessionHandler?.setActive(true);
+      }
+      if (system.state.completed) {
+        await system.seekFromControls(
+          Duration.zero,
+          current: current,
+          intentRevision: () => _controlRevision,
+          publish: (at) => _updatePlaybackState(position: at),
+          resume: start,
+        );
+        return;
+      }
+      return start();
     } else {
       await player?.play();
     }
@@ -266,10 +283,12 @@ class AudioController extends GetxController
 
   Future<void>? onPause() async {
     if (!hasPlayer) return;
+    audioSessionHandler?.cancelResume();
     final system = _system;
     if (system != null) {
+      final revision = ++_controlRevision;
       await system.pause();
-      if (!identical(system, _system)) return;
+      if (isClosed || revision != _controlRevision || !identical(system, _system)) return;
     } else {
       await player?.pause();
     }
@@ -280,8 +299,15 @@ class AudioController extends GetxController
       hasPlayer ? (isPlaying() ? onPause() : onPlay()) : null;
 
   Future<void>? onSeek(Duration duration) {
+    if (_system case final session?) {
+      return session.seekFromControls(
+        duration,
+        current: () => !isClosed && identical(session, _system),
+        intentRevision: () => _controlRevision,
+        publish: (at) => _updatePlaybackState(position: at),
+      );
+    }
     _updatePlaybackState(position: duration);
-    if (_system case final session?) return session.seek(duration).then<void>((_) {});
     return player?.seek(duration);
   }
 
@@ -356,6 +382,7 @@ class AudioController extends GetxController
   }
 
   Future<bool> _queryPlayUrl() async {
+    audioSessionHandler?.cancelResume();
     final intent = ++_audioIntent;
     _querySponsorBlock();
     final res = await AudioGrpc.audioPlayUrl(
@@ -510,6 +537,7 @@ class AudioController extends GetxController
   }
 
   Future<void> _openAVAudio(String url, int intent) async {
+    final controls = _controlRevision;
     bool current() => !isClosed && _audioIntent == intent;
     await _releaseAVAudio();
     if (!current()) return;
@@ -543,7 +571,7 @@ class AudioController extends GetxController
       position.value = state.position.inSeconds;
       duration.value = state.duration.inSeconds;
       opened = true;
-      await onPlay();
+      if (controls == _controlRevision) await onPlay();
       if (current()) _start = null;
     } on Object {
       if (current()) _handleAudioFailure();

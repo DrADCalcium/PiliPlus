@@ -13,6 +13,43 @@ import 'package:flutter/widgets.dart';
 
 typedef SystemAudioTrack = ({int index, String title, String language, bool selected});
 
+enum SystemPlayGate {
+  play,
+  interrupted,
+  background;
+
+  static SystemPlayGate check({
+    required bool interrupted,
+    required bool visible,
+    required bool allowBackground,
+    required bool pipHolding,
+  }) {
+    if (interrupted) return .interrupted;
+    if (!visible && !allowBackground && !pipHolding) return .background;
+    return .play;
+  }
+}
+
+/// The page's last explicit request outlives an AVPlayerItem replacement.
+/// KVO also reports pauses for buffering, interruptions and route changes.
+final class SystemPlayIntent {
+  SystemPlayIntent(this.owner, this.session, this.requested);
+
+  final Object owner;
+  final int session;
+  bool requested;
+
+  bool? forOwner(Object page) => identical(owner, page) ? requested : null;
+
+  void command(int current, bool play) {
+    if (session == current) requested = play;
+  }
+
+  void pipChanged(int current, {required bool playing, required bool interrupted}) {
+    if (!interrupted) command(current, playing);
+  }
+}
+
 String _safeSystemMessage(Object? value, {required String fallback}) {
   if (value is! String) return fallback;
   final cleaned = DiagnosticsSanitizer.sanitize(value).trim();
@@ -69,7 +106,9 @@ final class SystemPlayerSession {
   final PlayerWire? _wire;
   int? _view;
   int _seekSerial = 0;
+  bool _seeking = false;
   int _rateSerial = 0;
+  bool _pipRestoreRejected = false;
   bool _opened = false;
   String? _fit;
 
@@ -397,6 +436,7 @@ final class SystemPlayerSession {
       case 'buffering':
         state.buffering = raw['buffering'] == true;
       case 'position':
+        if (_seeking) return;
         final p = _ms(raw['position']);
         if (p == null) return;
         state.position = p;
@@ -427,6 +467,14 @@ final class SystemPlayerSession {
       case 'pip':
         _applyPipSnapshot(raw);
         state.pipClosed = raw['closed'] == true;
+        if (state.pipState == 'idle' && !state.pipActive && !state.pipRequested) {
+          // didStop also settles a timed-out restore. An app-initiated stop
+          // may report closed=false even though the restore was rejected.
+          state.pipClosed |=
+              _pipRestoreRejected || state.pipRestoreRequestId != null;
+          state.pipRestoreRequestId = null;
+          _pipRestoreRejected = false;
+        }
       case 'pipError':
         final code = raw['code'];
         final message = raw['message'];
@@ -444,6 +492,7 @@ final class SystemPlayerSession {
             ? rawRequestId.toInt()
             : null;
         if (requestId == null || requestId <= 0) return;
+        _pipRestoreRejected = false;
         state.pipRestoreRequestId = requestId;
       default:
         return;
@@ -483,24 +532,42 @@ final class SystemPlayerSession {
       _call<bool>('volume', {'volume': volume.isFinite ? volume : 1.0});
 
   Future<bool> seek(Duration position) async {
-    if (input.live) return false;
+    if (input.live || _released || state.error != null) return false;
     final serial = ++_seekSerial;
-    if (_released) return false;
+    _seeking = true;
+    try {
+      return await _performSeek(position, serial);
+    } finally {
+      if (serial == _seekSerial) _seeking = false;
+    }
+  }
+
+  Future<bool> _performSeek(Duration position, int serial) async {
+    bool current() => !_released && serial == _seekSerial && state.error == null;
     final ms = position.isNegative ? 0 : position.inMilliseconds;
+    if (input case final RegisteredManifestSystemInput manifest) {
+      try {
+        await _guard(manifest.beforeSeek());
+      } on Object {
+        if (current()) _fail('系统播放器定位失败', kind: DashFailureKind.localServer);
+        return false;
+      }
+      if (!current()) return false;
+    }
     final bool? ok;
     try {
-      if (input case final RegisteredManifestSystemInput manifest) {
-        await manifest.beforeSeek();
-        if (_released || serial != _seekSerial) return false;
-      }
-      ok = await _call<bool>('seek', {'position': ms});
+      // AVPlayer replies after decoding the requested frame. Slow network
+      // seeks can exceed the normal command deadline without an item failure.
+      ok = await _guard(
+        _invoke<bool>('seek', {'position': ms}),
+      ).timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      return false;
     } on Object {
-      if (!_released && serial == _seekSerial) {
-        _fail('系统播放器定位失败', kind: DashFailureKind.localServer);
-      }
+      if (current()) _fail('系统播放器定位失败');
       return false;
     }
-    if (serial != _seekSerial || _released) return false;
+    if (!current()) return false;
     if (ok == true) {
       state
         ..position = Duration(milliseconds: ms)
@@ -508,6 +575,27 @@ final class SystemPlayerSession {
       _changes.add('position');
     }
     return ok == true;
+  }
+
+  /// A later pause still permits publishing the new position, but retires
+  /// the play request. A replaced item must receive neither callback.
+  Future<void> seekFromControls(
+    Duration position, {
+    required bool Function() current,
+    required int Function() intentRevision,
+    required void Function(Duration) publish,
+    Future<void> Function()? resume,
+  }) async {
+    final revision = intentRevision();
+    final result = seek(position);
+    final serial = _seekSerial;
+    bool valid() =>
+        !_released && state.error == null && serial == _seekSerial && current();
+    if (!await result || !valid()) return;
+    publish(state.position);
+    if (resume != null && valid() && revision == intentRevision()) {
+      await resume();
+    }
   }
 
   Future<bool> selectAudio(int index) async =>
@@ -557,15 +645,24 @@ final class SystemPlayerSession {
     int requestId, {
     required bool restored,
   }) async {
-    if (_released || requestId <= 0) return false;
-    final accepted = await _call<bool>('pipRestoreResult', {
-      'requestId': requestId,
-      'restored': restored,
-    }) == true;
-    if (accepted && !_released && state.pipRestoreRequestId == requestId) {
-      state.pipRestoreRequestId = null;
+    if (_released || requestId <= 0 || state.pipRestoreRequestId != requestId) {
+      return false;
     }
-    return accepted;
+    var accepted = false;
+    try {
+      accepted = await _call<bool>('pipRestoreResult', {
+        'requestId': requestId,
+        'restored': restored,
+      }) == true;
+      return accepted;
+    } on Object {
+      return false;
+    } finally {
+      if (!_released && state.pipRestoreRequestId == requestId) {
+        _pipRestoreRejected = !accepted || !restored;
+        state.pipRestoreRequestId = null;
+      }
+    }
   }
 
   Future<IosPlaybackHealth> playbackHealth() async {

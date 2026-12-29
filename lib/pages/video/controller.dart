@@ -205,6 +205,7 @@ class _IosRecoveryContext {
   }) : report = PlaybackReportContext(
          sessionId: playbackId,
          requestedQuality: requested,
+         selectedQuality: attempt.selection.video.id,
        );
 
   final int cid;
@@ -2212,6 +2213,8 @@ class VideoDetailController extends GetxController
   }
 
   bool _captureIosRecoveryWasPlaying() {
+    final requested = plPlayerController.iosPlaybackIntentFor(videoPlayerKey);
+    if (requested != null) return requested;
     if (plPlayerController.enginePlaying) return true;
     if (plPlayerController.recoveryWasPlaying) return true;
     if (plPlayerController.playerStatus.isPlaying) return true;
@@ -2620,7 +2623,7 @@ class VideoDetailController extends GetxController
         player.onlyPlayAudio.value == audioOnly) {
       return;
     }
-    final playing = player.enginePlaying;
+    final playing = player.iosPlaybackIntentFor(videoPlayerKey) ?? player.enginePlaying;
     defaultST = playedTime = player.currentPosition;
     player.onlyPlayAudio.value = audioOnly;
     unawaited(playerInit(autoplay: playing));
@@ -2655,6 +2658,7 @@ class VideoDetailController extends GetxController
         ? plPlayerController.enginePlaying || _playbackIntent
         : _autoPlay.value;
     final currentPos = hasEngine ? plPlayerController.currentPosition : null;
+    final session = plPlayerController.playbackSessionId;
     final selectFuture = _selectTrack(requested, manual: manual);
     final attempt = _selectionId;
     if (!await selectFuture) return false;
@@ -2668,8 +2672,10 @@ class VideoDetailController extends GetxController
     }
     _autoPlay.value = true;
     if (currentPos != null) {
-      playedTime = currentPos;
-      defaultST = currentPos;
+      final latest = session == plPlayerController.playbackSessionId
+          ? plPlayerController.systemFor(videoPlayerKey)?.state.position
+          : null;
+      playedTime = defaultST = latest ?? currentPos;
     }
     plPlayerController
       ..isBuffering.value = false
@@ -2686,7 +2692,7 @@ class VideoDetailController extends GetxController
     }
     int? initializedPlayback;
     await playerInit(
-      autoplay: play,
+      autoplay: plPlayerController.iosPlaybackIntentFor(videoPlayerKey) ?? play,
       retryIosSelection: manual,
       onInitSuccess: () {
         initializedPlayback = _playbackId;
@@ -2796,6 +2802,7 @@ class VideoDetailController extends GetxController
         case RecoveryFailure.renewal:
           return PlaybackFallbackReason.sourceUnavailable;
         case RecoveryFailure.container:
+          return PlaybackFallbackReason.invalidContainer;
         case RecoveryFailure.decode:
           return PlaybackFallbackReason.profileUnsupported;
         case RecoveryFailure.display:

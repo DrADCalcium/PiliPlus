@@ -3,6 +3,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/diagnostics_sanitizer.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_report.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
+import 'package:PiliPlus/services/logger.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 PlaybackReport _sample({
@@ -216,11 +217,12 @@ void main() {
       }
     });
 
-    test('六类回退原因枚举齐全且都可安全输出', () {
+    test('回退原因区分输入校验与解码失败且都可安全输出', () {
       expect(
         PlaybackFallbackReason.values.map((e) => e.code).toSet(),
         {
           'sourceUnavailable',
+          'invalidContainer',
           'profileUnsupported',
           'surfaceRejected',
           'outputTimeout',
@@ -331,6 +333,34 @@ void main() {
   });
 
   group('PlaybackReportContext', () {
+    test('输入被拒绝时分开导出请求和实选档位、轨道及校验阶段', () {
+      final context = PlaybackReportContext(
+        sessionId: 7,
+        requestedQuality: 125,
+        selectedQuality: 116,
+      );
+      final number = context.beginAttempt(
+        backend: PlaybackBackend.avPlayerFormal,
+        outputKind: VideoOutputKind.avPlayerLayer,
+      );
+      context.recordFailure(
+        PlaybackFailedAttempt(
+          attemptNumber: number,
+          failure: RecoveryFailure.container,
+          fallbackReason: PlaybackFallbackReason.invalidContainer,
+          stage: PlaybackAttemptStage.startup,
+          detail: '视频轨 116 HEVC · 音轨 30280 · 视频轨 · 首段 · 编辑列表与首段重排偏移不匹配',
+        ),
+      );
+      final text = LoggerUtils.playbackDiagnostic(context);
+      expect(text, contains('请求档位 125'));
+      expect(text, contains('实选档位 116'));
+      expect(text, contains('音轨 30280'));
+      expect(text, contains('首段'));
+      expect(text, contains('invalidContainer'));
+      expect(text, isNot(contains('profileUnsupported')));
+    });
+
     test('同一上下文延续尝试编号、限制历史并忽略旧尝试回调', () {
       final context = PlaybackReportContext(
         sessionId: 7,

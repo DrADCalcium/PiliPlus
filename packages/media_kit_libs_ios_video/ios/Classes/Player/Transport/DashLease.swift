@@ -69,7 +69,8 @@ final class DashLease {
           initOffset: number("initOffset"), sidx: sidx, indexOffset: number("indexOffset"))
         let index = try DashIndex(sidx: sidx, start: number("indexOffset"), trackID: number("trackId"),
           scale: number("timescale"), pts: number("pts"), dts: number("dts"),
-          defaultDuration: number("duration"), defaultSize: number("size"), defaultFlags: number("flags"))
+          defaultDuration: number("duration"), defaultSize: number("size"), defaultFlags: number("flags"),
+          isVideo: name == "video")
         guard index.fragments.count == (try number("count")), let last = index.fragments.last,
               last.start + last.length - 1 == (try number("last")) else { throw DashError.contentMismatch }
         let path = raw["path"] as? String

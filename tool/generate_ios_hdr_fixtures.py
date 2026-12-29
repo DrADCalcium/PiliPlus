@@ -1,17 +1,19 @@
 """Rebuild synthetic fMP4 range-test vectors with FFmpeg, libx264 and libx265."""
 import json
 from pathlib import Path
+import struct
 import subprocess
 
 OUT = Path(__file__).resolve().parents[1] / "test/fixtures/ios"
 
 
-def encode(name, source, options):
+def encode(name, source, options, *, streaming=False, delayed=False):
     path = OUT / (name + ".mp4")
+    moov_mode = "delay_moov" if delayed else "empty_moov"
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source,
         "-map_metadata", "-1", "-fflags", "+bitexact", *options, "-movflags",
-        "empty_moov+default_base_moof+global_sidx+frag_keyframe+skip_trailer",
+        moov_mode + "+default_base_moof+global_sidx+frag_keyframe+skip_trailer",
         "-frag_duration", "1000000", str(path)
     ], check=True)
     # Drop the muxer-specific user metadata. Padding keeps every offset intact.
@@ -22,7 +24,7 @@ def encode(name, source, options):
     while pos < end:
         size = int.from_bytes(data[pos:pos + 4], "big")
         assert size >= 8 and pos + size <= end
-        if data[pos + 4:pos + 8] == b"udta":
+        if not streaming and data[pos + 4:pos + 8] == b"udta":
             data[pos + 4:pos + size] = b"free" + bytes(size - 8)
         pos += size
     # movenc signals starts_with_SAP but omits its type. Declare SAP 1 only
@@ -41,10 +43,45 @@ def encode(name, source, options):
         data[entry + 8] = 0x90
         pos += int.from_bytes(data[entry:entry + 4], "big")
     assert pos == len(data)
+    if streaming:
+        # Include the empty track extension and user metadata seen in DASH.
+        # All media offsets are moof-relative, and sidx follows the init.
+        mvex = data.index(b"mvex", moov, end) - 4
+        size = struct.unpack_from(">I", data, mvex)[0]
+        trep = struct.pack(">I4sII", 16, b"trep", 0, 1)
+        data[mvex + size:mvex + size] = trep
+        struct.pack_into(">I", data, mvex, size + len(trep))
+        struct.pack_into(">I", data, moov, end - moov + len(trep))
+        assert b"udta" in data[:end + len(trep)]
     path.write_bytes(data)
     return json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_streams", "-of", "json", str(path)
     ]))["streams"][0]
+
+
+def sdr60():
+    # Synthetic moving rectangle, B-frames and 16/17 ms packet durations.
+    video = encode(
+        "avc60",
+        "color=size=1920x1080:rate=60:color=0x0a2645:duration=2[bg];"
+        "color=size=220x220:rate=60:color=0xf5aa2c:duration=2[box];"
+        "[bg][box]overlay=x='t*825+24':y=410:shortest=1,"
+        "settb=1/1000,setpts=round(N*1000/60)",
+        ["-fps_mode", "passthrough", "-enc_time_base", "1:1000",
+         "-video_track_timescale", "16000", "-c:v", "libx264", "-preset", "veryfast",
+         "-pix_fmt", "yuv420p", "-tag:v", "avc1", "-color_range", "tv",
+         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+         "-x264-params", "threads=2:bframes=3:keyint=60:scenecut=0:open-gop=0:"
+         "colorprim=bt709:transfer=bt709:colormatrix=bt709"],
+        streaming=True, delayed=True,
+    )
+    assert video["has_b_frames"] and video["avg_frame_rate"] == "60/1"
+    assert b"elst" in (OUT / "avc60.mp4").read_bytes()
+    audio = encode(
+        "silence", "anullsrc=channel_layout=stereo:sample_rate=48000:duration=1.98",
+        ["-c:a", "aac", "-b:a", "96k"], streaming=True,
+    )
+    assert audio["codec_name"] == "aac" and audio["channels"] == 2
 
 
 def avc_control():
@@ -62,6 +99,7 @@ def avc_control():
 
 if __name__ == "__main__":
     avc_control()
+    sdr60()
     # Legal-range *code values* with a moving marker. No SDR footage is relabelled.
     for name, transfer in (("pq", "smpte2084"), ("hlg", "arib-std-b67")):
         stream = encode(

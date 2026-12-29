@@ -237,7 +237,7 @@ class LiveRoomController extends GetxController
 
   Future<void> queryLiveUrl({
     bool autoFullScreenFlag = false,
-    bool autoplay = true,
+    bool? autoplay,
   }) async {
     if (isClosed || _hidden) return;
     _cancelLiveReconnect();
@@ -267,7 +267,7 @@ class LiveRoomController extends GetxController
 
   Future<bool> _fetchLiveUrl({
     required bool silent,
-    bool autoplay = true,
+    bool? autoplay,
     required bool autoFullScreenFlag,
     required int queryToken,
   }) async {
@@ -459,7 +459,7 @@ class LiveRoomController extends GetxController
   }
 
   Future<bool>? _openLiveUrl({
-    bool autoplay = true,
+    bool? autoplay,
     required int streamIndex,
     required int formatIndex,
     required int codecIndex,
@@ -489,8 +489,10 @@ class LiveRoomController extends GetxController
     } else {
       videoUrl = VideoUtils.getLiveCdnUrl(item, index: liveUrlIndex);
     }
+    // Resolve after fetching the new URL. A pause during a manual quality
+    // switch or the reconnect timer must take precedence over the old state.
     return _openLivePlayer(
-      autoplay: autoplay,
+      autoplay: autoplay ?? plPlayerController.iosPlaybackIntentFor(videoOwner) ?? true,
       autoFullScreenFlag: autoFullScreenFlag,
       queryToken: queryToken,
     );

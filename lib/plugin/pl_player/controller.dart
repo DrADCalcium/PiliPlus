@@ -580,6 +580,9 @@ class PlPlayerController
   int? _iosManualPauseSession;
   int? _iosInterruptSession;
   int _iosIntentRevision = 0;
+  SystemPlayIntent? _iosPlayIntent;
+
+  bool? iosPlaybackIntentFor(Object owner) => _iosPlayIntent?.forOwner(owner);
   int? _iosPrerollSession;
   bool _iosPlayIntentDeferred = false;
   PlayOwner? _iosPrerollOwner;
@@ -664,43 +667,43 @@ class PlPlayerController
   }
 
   void _onIosAudioInterruption(IosAudioInterruptionEvent event) {
+    // Duck changes volume only. It does not suspend a pending open or cancel
+    // the resume token for a simultaneous call.
+    if (event.type == IosAudioInterruptionType.duck) return;
     if (event.begin) {
       _iosReturn?.invalidate();
       _iosAudioInterrupted = true;
       _clearIosAutoPipAttempt();
-      if (event.type != IosAudioInterruptionType.duck) {
-        // 新中断开始后，旧的后台暂停与中断恢复凭据都不再作数。
-        _iosBackgroundPauseSession = null;
-        _iosInterruptSession = null;
-      }
+      // AVPlayer's paused event and AudioSessionHandler's pause reply can
+      // arrive in either order. Capture intent before waiting for either.
+      final active = _iosPlayIntent;
+      final resume = active != null && active.session == _session &&
+          active.requested && _iosManualPauseSession != _session &&
+          !_completionReported;
+      _iosBackgroundPauseSession = null;
+      _iosInterruptSession = resume ? _session : null;
       return;
     }
     _iosAudioInterrupted = false;
-    if (event.type != IosAudioInterruptionType.duck) {
-      ++_iosIntentRevision;
-      if (!event.shouldResume &&
-          (_isIosEdrPrerolling || _iosPlayIntentDeferred)) {
+    ++_iosIntentRevision;
+    if (!event.shouldResume) {
+      if (_isIosEdrPrerolling || _iosPlayIntentDeferred) {
         _autoPlay = false;
         _iosPlayIntentDeferred = false;
-        _iosBackgroundPauseSession = null;
       }
-    }
-    if (!event.shouldResume) {
+      _iosBackgroundPauseSession = null;
       _iosInterruptSession = null;
-      if (event.type != IosAudioInterruptionType.duck) {
-        _iosReturn?.wantsPlay = false;
-        _iosManualPauseSession = _session;
-      }
+      _iosReturn?.wantsPlay = false;
+      _iosManualPauseSession = _session;
+      _iosPlayIntent?.command(_session, false);
     }
     unawaited(_handleIosInterruptionEnded(event.shouldResume));
-    if (!event.shouldResume && event.type == IosAudioInterruptionType.duck) {
-      unawaited(_applyDeferredIosPlayIntent());
-    }
   }
 
   void _onIosAudioRouteChange(IosAudioRouteChangeEvent event) {
     if (event.noisy) {
       _iosManualPauseSession = _session;
+      _iosPlayIntent?.command(_session, false);
       _iosReturn?.wantsPlay = false;
       _iosBackgroundPauseSession = null;
       _iosInterruptSession = null;
@@ -721,15 +724,16 @@ class PlPlayerController
       if (visible) return _recoverIosReturn(pending);
       return;
     }
+    if (!shouldResume) return;
+    if (_iosPlayIntentDeferred) return _applyDeferredIosPlayIntent();
+    if (_iosInterruptSession == _session &&
+        videoPlayerServiceHandler?.onPlay == null) {
+      await resumeAfterInterruption();
+      return;
+    }
     if (enginePlaying || playerStatus.isPlaying) {
       unawaited(audioSessionHandler?.setActive(true) ?? Future.value());
       return;
-    }
-    if (!shouldResume) return;
-    if (_iosPlayIntentDeferred) return _applyDeferredIosPlayIntent();
-    // 现有 AudioSessionHandler 会调用同一保护入口；先调用或后调用都只会恢复一次。
-    if (videoPlayerServiceHandler?.onPlay == null) {
-      resumeAfterInterruption();
     }
   }
 
@@ -749,7 +753,8 @@ class PlPlayerController
       _iosBackgroundPauseSession = _session;
       return null;
     }
-    if (enginePlaying || playerStatus.isPlaying) {
+    if (_iosManualPauseSession == _session) return null;
+    if (_system == null && (enginePlaying || playerStatus.isPlaying)) {
       unawaited(audioSessionHandler?.setActive(true) ?? Future.value());
       return null;
     }
@@ -797,9 +802,9 @@ class PlPlayerController
       session: _session,
       position: currentPosition,
       wantsPlay: _iosManualPauseSession != _session &&
-          (_wantsPlaybackContinue ||
+          (_iosPlayIntent?.requested ?? (_wantsPlaybackContinue ||
               _iosInterruptSession == _session ||
-              _iosBackgroundPauseSession == _session),
+              _iosBackgroundPauseSession == _session)),
     )).leave(hidden: state != AppLifecycleState.inactive);
   }
 
@@ -1220,6 +1225,8 @@ class PlPlayerController
     if (instance == null) return null;
     if (instance._isIosEdrPrerolling ||
         instance._iosPlayIntentDeferred ||
+        (instance._iosPlayIntent?.session == instance._session &&
+            instance._iosPlayIntent?.requested == true) ||
         instance.playerStatus.isPlaying) {
       return instance.pause(notify: notify, isInterrupt: isInterrupt);
     }
@@ -1897,6 +1904,7 @@ class PlPlayerController
         case RecoveryFailure.renewal:
           return PlaybackFallbackReason.sourceUnavailable;
         case RecoveryFailure.container:
+          return PlaybackFallbackReason.invalidContainer;
         case RecoveryFailure.decode:
           return PlaybackFallbackReason.profileUnsupported;
         case RecoveryFailure.display:
@@ -2218,7 +2226,7 @@ class PlPlayerController
         failureKind: null,
         failureStatusCode: null,
       );
-    } on FormatException {
+    } on FormatException catch (error) {
       cancelled = true;
       if (!current()) {
         return (
@@ -2231,7 +2239,10 @@ class PlPlayerController
       }
       return (
         result: null,
-        error: '系统播放输入格式无法解析',
+        error: '系统播放输入格式无法解析 · 视频轨 ${dash.video.id} '
+            '${VideoDecodeFormatType.tryParse(dash.video.codec)?.name ?? '未知编码'}'
+            ' · 音轨 ${dash.audio.id}'
+            '${error is Fmp4Exception ? ' · ${error.message}' : ''}',
         cancelled: false,
         failureKind: DashFailureKind.resource,
         failureStatusCode: null,
@@ -3439,6 +3450,8 @@ class PlPlayerController
     if (_completionReported) return;
     _completionReported = true;
     if (Platform.isIOS) {
+      // End of a live item can represent a disconnected HLS route.
+      if (!isLive) _iosPlayIntent?.command(_session, false);
       // A background pause may acknowledge after completion and foreground
       // entry. Retire it before notifying listeners that can start the next episode.
       ++_iosIntentRevision;
@@ -3487,13 +3500,17 @@ class PlPlayerController
     switch (name) {
       case 'playing':
         final playing = state.playing;
-        if (playing && state.pipActive) _iosManualPauseSession = null;
         final wasSystemPlaying = _lastIosSystemPlaying;
         _lastIosSystemPlaying = playing;
+        if (state.pipActive && wasSystemPlaying != playing) {
+          _iosPlayIntent?.pipChanged(_session,
+              playing: playing, interrupted: _iosAudioInterrupted || _iosInterruptSession != null);
+          if (playing && !_iosAudioInterrupted) _iosManualPauseSession = null;
+        }
         if (playing) {
           _playbackStarted = true;
           playerStatus = .playing;
-          if (visible || isIosPipActive) {
+          if (!_iosAudioInterrupted && (visible || isIosPipActive)) {
             _iosBackgroundPauseSession = null;
             _iosInterruptSession = null;
           }
@@ -3515,10 +3532,6 @@ class PlPlayerController
         } else {
           if (Platform.isIOS) {
             _iosSystemAutoPipArmed = false;
-            // 通话中断期间用户在画中画里再次暂停时，清除待恢复意图。
-            if (wasSystemPlaying && playerStatus.isPlaying) {
-              _iosInterruptSession = null;
-            }
           }
           if (!playerStatus.isCompleted) {
             playerStatus = .paused;
@@ -3956,6 +3969,9 @@ class PlPlayerController
     final session = ++_session;
     _discardIosReturn();
     _iosReopen = onIosReopen;
+    _iosPlayIntent = IosPlayerOptions.current.avPlayerOnly && videoOwner != null
+        ? SystemPlayIntent(videoOwner, session, autoplay)
+        : null;
     _resetIosPrerollTracking();
     final existingContext = reportContext;
     final context =
@@ -4191,8 +4207,6 @@ class PlPlayerController
         final system = _system;
         if (system == null) throw StateError('系统播放器未就绪');
         updateDuration(duration ?? system.state.duration);
-        position.value = buffered.value =
-            seekTo?.inSeconds ?? system.state.position.inSeconds;
         dataStatus.value = .loaded;
         if (autoFullScreenFlag && autoEnterFullScreen) {
           triggerFullScreen(status: true);
@@ -4204,15 +4218,14 @@ class PlPlayerController
         if (!current()) return;
         _throwIfSystemFailed();
         if (_autoPlay && _iosManualPauseSession != session) {
-          if (onIosReopen != null && _iosAudioInterrupted) {
-            _iosInterruptSession = session;
-          } else if (onIosReopen != null && !visible &&
-              !continuePlayInBackground.value && !isIosPipHolding) {
-            // The user may lock again while a replacement is opening.
-            _iosBackgroundPauseSession = session;
-          } else {
-            await play();
-            if (!current()) return;
+          switch (_systemPlayGate) {
+            case .interrupted:
+              _iosInterruptSession = session;
+            case .background:
+              _iosBackgroundPauseSession = session;
+            case .play:
+              await play();
+              if (!current()) return;
           }
         }
         _throwIfSystemFailed();
@@ -4360,8 +4373,9 @@ class PlPlayerController
             : '原生输出初始化失败';
       } else if (systemFailure != null && systemFailure.isNotEmpty) {
         _outputFailure = systemFailure;
-      } else if (Platform.isIOS && (err is FormatException || err is Fmp4Exception)) {
-        _outputFailure = 'AVPlayer 无法解析所选音视频的封装或索引';
+      } else if (Platform.isIOS && err is FormatException) {
+        _outputFailure = '音视频封装或索引校验失败'
+            '${err is Fmp4Exception ? ' · ${err.message}' : ''}';
       } else if (Platform.isIOS && err is ArgumentError) {
         _outputFailure = 'AVPlayer 无法打开所选地址或文件';
       } else if (err is StateError && err.message != 'Missing video page') {
@@ -5016,23 +5030,62 @@ class PlPlayerController
     _subscriptions = null;
   }
 
+  SystemPlayGate get _systemPlayGate => SystemPlayGate.check(
+    interrupted: _iosAudioInterrupted,
+    visible: visible,
+    allowBackground: continuePlayInBackground.value,
+    pipHolding: isIosPipHolding,
+  );
+
   /// 跳转至指定位置
-  Future<void> seekTo(Duration position) async {
+  Future<void> seekTo(Duration position) => _seekTo(position);
+
+  Future<void> _seekTo(
+    Duration position, {
+    bool resume = false,
+    bool hideControls = true,
+  }) async {
     if (_playerCount == 0) return;
     _updateIosReturnIntent(seek: position);
     final session = _session;
+    if (_system case final system?) {
+      final generation = ++_seekGeneration;
+      final manualPause = _iosManualPauseSession;
+      danmakuController?.clear();
+      Future<void> resumeIfAllowed() async {
+        if (_systemPlayGate != .play ||
+            _iosManualPauseSession != manualPause ||
+            _iosInterruptSession != null ||
+            _iosBackgroundPauseSession != null) {
+          return;
+        }
+        await play(hideControls: hideControls);
+      }
 
+      return system.seekFromControls(
+        position,
+        current: () =>
+            session == _session &&
+            _playerCount > 0 &&
+            identical(system, _system) &&
+            generation == _seekGeneration,
+        intentRevision: () => _iosIntentRevision,
+        publish: (actual) {
+          _heartDuration = actual.inSeconds;
+          _completionReported = false;
+          _completedHeartBeatSent = false;
+          if (playerStatus.isCompleted) playerStatus = .paused;
+          _updatePlaybackState(position: actual);
+        },
+        resume: resume ? resumeIfAllowed : null,
+      );
+    }
     _heartDuration = position.inSeconds;
     _completionReported = false;
     _completedHeartBeatSent = false;
     ++_seekGeneration;
     danmakuController?.clear();
     try {
-      if (_system case final system?) {
-        await system.seek(position);
-        if (session != _session || _playerCount == 0) return;
-        return;
-      }
       await _videoPlayerController?.seek(position);
       if (session != _session) return;
     } catch (e) {
@@ -5081,8 +5134,17 @@ class PlPlayerController
       return;
     }
     if (!hasEngine) return;
+    if (repeat && _system != null) {
+      return _seekTo(Duration.zero, resume: true, hideControls: hideControls);
+    }
     _iosManualPauseSession = null;
+    _iosPlayIntent?.command(_session, true);
     _updateIosReturnIntent(play: true);
+    if (_system != null && _iosAudioInterrupted) {
+      ++_iosIntentRevision;
+      _iosInterruptSession = _session;
+      return;
+    }
     final session = _session;
     // 播放时自动隐藏控制条
     if (hideControls) controls = false;
@@ -5116,6 +5178,7 @@ class PlPlayerController
     if (!isInterrupt) {
       // A lock can arrive between the user's tap and the native pause event.
       _iosManualPauseSession = _session;
+      _iosPlayIntent?.command(_session, false);
       _updateIosReturnIntent(play: false);
     }
     final session = _session;
@@ -5134,6 +5197,8 @@ class PlPlayerController
     if (!isInterrupt) {
       _iosInterruptSession = null;
       _iosBackgroundPauseSession = null;
+    } else if (wasPlaying && _iosManualPauseSession != session) {
+      _iosInterruptSession = session;
     }
     if (_system case final system?) {
       await system.pause();
@@ -5144,9 +5209,7 @@ class PlPlayerController
     if (revision != _iosIntentRevision) return;
     playerStatus = .paused;
 
-    if (isInterrupt) {
-      if (wasPlaying) _iosInterruptSession = session;
-    } else {
+    if (!isInterrupt) {
       // 主动暂停时让出音频焦点
       audioSessionHandler?.setActive(false);
     }
@@ -5362,6 +5425,7 @@ class PlPlayerController
   Future<void> onDoubleTapCenter() async {
     if (!hasEngine) return;
     if (!isLive && isCompleted) {
+      if (_system != null) return play(repeat: true, hideControls: false);
       await seekTo(Duration.zero);
       await play(hideControls: false);
     } else if (enginePlaying) {
@@ -5405,9 +5469,12 @@ class PlPlayerController
   }
 
   void onForwardBackward(Duration duration) {
-    seekTo(
-      duration.clamp(Duration.zero, currentDuration),
-    ).whenComplete(play);
+    final target = duration.clamp(Duration.zero, currentDuration);
+    if (Platform.isIOS) {
+      unawaited(_seekTo(target, resume: true));
+    } else {
+      seekTo(target).whenComplete(play);
+    }
   }
 
   void doubleTapFuc(DoubleTapType type) {
@@ -5674,6 +5741,7 @@ class PlPlayerController
     _stopOrientationListener();
     _disableAutoEnterPip();
     _iosAudioMonitor?.dispose();
+    _iosPlayIntent = null;
     _iosAudioMonitor = null;
     for (final subscription in _iosAudioSubscriptions) {
       unawaited(subscription.cancel());

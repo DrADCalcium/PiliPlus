@@ -34,6 +34,7 @@ final class _FragmentResult {
     required this.independent,
     required this.sampleCount,
     required this.uniformDuration,
+    required this.durationSpread,
     required this.firstSampleSize,
   });
 
@@ -45,6 +46,7 @@ final class _FragmentResult {
   final bool independent;
   final int sampleCount;
   final int? uniformDuration;
+  final int durationSpread;
   final int firstSampleSize;
 }
 
@@ -417,28 +419,22 @@ Future<(Fmp4Segment, _ColorInfo?)> _validateSegmentData(
     if (!first.confirmed || firstDts == null) {
       throw const Fmp4Exception('首段时间轴尚未确认');
     }
-    var cumulativeDuration = 0;
-    for (var i = 0; i < index; i++) {
-      final duration = track.segments[i].duration;
-      if (duration <= 0) {
-        throw const Fmp4Exception('分片时长无效');
-      }
-      cumulativeDuration = _checkedAdd(cumulativeDuration, duration);
-    }
-    expectedPts = _checkedAdd(first.pts, cumulativeDuration);
-    expectedDts = _checkedAdd(firstDts, cumulativeDuration);
-    if (expected.pts != expectedPts) {
-      throw const Fmp4Exception('分片时间轴与索引不一致');
-    }
+    // _parseIndex already accumulated the immutable, contiguous sidx times.
+    expectedPts = expected.pts;
+    expectedDts = _checkedAdd(firstDts, expectedPts - first.pts);
   }
   if (result.decodeTime != expectedDts) {
     throw const Fmp4Exception('分片解码时间与索引不一致');
   }
   final expectedEnd = _checkedAdd(expectedPts, expected.duration);
-  if (result.minPts < expectedPts || result.maxPtsEnd > expectedEnd) {
-    throw const Fmp4Exception('分片展示区间越界');
-  }
-  if (result.minPts != expectedPts || result.maxPtsEnd != expectedEnd) {
+  // A reordered frame can inherit the adjacent 16/17 ms (or 33/34 ms)
+  // decode duration. Limit PTS rounding to the observed spread and 1 ms,
+  // always relative to sidx. The first PTS anchors the entire track.
+  final rounding = track.isVideo && expectedPts > expectedDts
+      ? result.durationSpread.clamp(0, track.timescale ~/ 1000)
+      : 0;
+  if ((result.minPts - expectedPts).abs() > (index == 0 ? 0 : rounding) ||
+      (result.maxPtsEnd - expectedEnd).abs() > rounding) {
     throw const Fmp4Exception('分片展示区间与索引不一致');
   }
   if (result.independent != expected.independent) {
@@ -597,9 +593,9 @@ _FragmentResult _parseMoof(
   var minPts = -1;
   var maxPtsEnd = -1;
   var firstSampleIndependent = false;
-  var firstSampleDuration = -1;
+  var minDuration = 0xffffffff;
+  var maxDuration = 0;
   var firstSampleSize = -1;
-  var uniformDuration = true;
   for (final trunBox in trunBoxes) {
     _checkCancelled(cancelled);
     if (trunBox.payloadSize < 8) {
@@ -710,12 +706,9 @@ _FragmentResult _parseMoof(
       if (duration <= 0 || size <= 0) {
         throw const Fmp4Exception('样本长度或时长无效');
       }
-      if (totalSamples == 0) {
-        firstSampleDuration = duration;
-        firstSampleSize = size;
-      } else if (duration != firstSampleDuration) {
-        uniformDuration = false;
-      }
+      if (totalSamples == 0) firstSampleSize = size;
+      if (duration < minDuration) minDuration = duration;
+      if (duration > maxDuration) maxDuration = duration;
       final sampleEndAbs = _checkedAdd(sampleAbs, size);
       if (sampleAbs < mdatPayloadStartAbs || sampleEndAbs > mdatPayloadEndAbs) {
         throw const Fmp4Exception('样本超出媒体数据范围');
@@ -760,7 +753,8 @@ _FragmentResult _parseMoof(
     duration: cumulativeDuration,
     independent: firstSampleIndependent,
     sampleCount: totalSamples,
-    uniformDuration: uniformDuration ? firstSampleDuration : null,
+    uniformDuration: minDuration == maxDuration ? minDuration : null,
+    durationSpread: maxDuration - minDuration,
     firstSampleSize: firstSampleSize,
   );
 }

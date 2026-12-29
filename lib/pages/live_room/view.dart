@@ -177,7 +177,9 @@ class _LiveRoomPageState extends State<LiveRoomPage>
 
   void _onPushPopupRoute() {
     _audioOnly = plPlayerController.onlyPlayAudio.value;
-    liveController.isPlaying = plPlayerController.playerStatus.isPlaying;
+    liveController.isPlaying =
+        plPlayerController.iosPlaybackIntentFor(liveController.videoOwner) ??
+        plPlayerController.playerStatus.isPlaying;
   }
 
   void _onPopPopupRoute() {
@@ -252,9 +254,9 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     liveController
       ..danmakuController?.clear()
       ..stopService()
-      ..isPlaying = opening
+      ..isPlaying = plPlayerController.iosPlaybackIntentFor(liveController.videoOwner) ?? (opening
           ? liveController.isPlaying ?? true
-          : plPlayerController.playerStatus.isPlaying
+          : plPlayerController.playerStatus.isPlaying)
       ..hideLivePlayer();
   }
 

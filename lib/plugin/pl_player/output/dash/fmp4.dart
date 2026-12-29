@@ -77,6 +77,7 @@ final class Fmp4Track {
     required this.sampleEntry,
     required this.initNormalizations,
     required this.sidxEarliestPresentationTime,
+    required this.editMediaTime,
     required this.supplementalCodecAttribute,
     this.dolbyLevel,
     this.rpuPresentFlag,
@@ -147,6 +148,10 @@ final class Fmp4Track {
 
   /// 分片索引中的最早展示时间。
   final int sidxEarliestPresentationTime;
+
+  /// Media time removed by the single unit-rate edit, in track ticks.
+  final int? editMediaTime;
+  int get presentationStart => segments.first.pts - (editMediaTime ?? 0);
 
   /// 补充编码字符串附带兼容品牌后的完整属性值，便于直接写入清单。
   final String? supplementalCodecAttribute;
@@ -257,6 +262,7 @@ final class Fmp4Track {
     sampleEntry: sampleEntry,
     initNormalizations: initNormalizations,
     sidxEarliestPresentationTime: sidxEarliestPresentationTime,
+    editMediaTime: editMediaTime,
     supplementalCodecAttribute: supplementalCodecAttribute,
     dolbyLevel: dolbyLevel,
     rpuPresentFlag: rpuPresentFlag,
@@ -321,66 +327,79 @@ Future<Fmp4Track> inspectFmp4({
   required Future<Uint8List> Function(int start, int end) read,
   required bool Function() cancelled,
 }) async {
-  _checkCancelled(cancelled);
-  final initBounds = _parseRange(
-    initialization,
-    maxBytes: _maxInitBytes,
-    label: '初始化段范围',
-  );
-  _checkCancelled(cancelled);
-  final indexBounds = _parseRange(
-    indexRange,
-    maxBytes: _maxIndexBytes,
-    label: '分片索引范围',
-  );
-  final initData = await _readRange(
-    read,
-    initBounds.start,
-    initBounds.end,
-    '初始化段',
-    cancelled,
-  );
-  final init = _parseInit(initData, video: video, cancelled: cancelled);
-  _checkCancelled(cancelled);
-  final indexData = await _readRange(
-    read,
-    indexBounds.start,
-    indexBounds.end,
-    '分片索引',
-    cancelled,
-  );
-  final sidx = _parseIndex(
-    indexData,
-    indexBounds.start,
-    trackId: init.trackId,
-    timescale: init.timescale,
-    cancelled: cancelled,
-  );
-  final provisional = sidx.segments;
-  if (provisional.isEmpty) {
-    throw const Fmp4Exception('分片索引为空');
+  var stage = '初始化段';
+  try {
+    _checkCancelled(cancelled);
+    final initBounds = _parseRange(
+      initialization,
+      maxBytes: _maxInitBytes,
+      label: '初始化段范围',
+    );
+    _checkCancelled(cancelled);
+    stage = '分片索引';
+    final indexBounds = _parseRange(
+      indexRange,
+      maxBytes: _maxIndexBytes,
+      label: '分片索引范围',
+    );
+    stage = '初始化段';
+    final initData = await _readRange(
+      read,
+      initBounds.start,
+      initBounds.end,
+      '初始化段',
+      cancelled,
+    );
+    final init = _parseInit(initData, video: video, cancelled: cancelled);
+    stage = '分片索引';
+    _checkCancelled(cancelled);
+    final indexData = await _readRange(
+      read,
+      indexBounds.start,
+      indexBounds.end,
+      '分片索引',
+      cancelled,
+    );
+    final sidx = _parseIndex(
+      indexData,
+      indexBounds.start,
+      trackId: init.trackId,
+      timescale: init.timescale,
+      cancelled: cancelled,
+    );
+    final provisional = sidx.segments;
+    if (provisional.isEmpty) {
+      throw const Fmp4Exception('分片索引为空');
+    }
+    final track = init.toTrack(
+      List<Fmp4Segment>.unmodifiable(provisional),
+      sidx.earliestPresentationTime,
+    );
+    stage = '首段';
+    final (first, av1Color) = await _validateSegmentData(
+      track,
+      0,
+      read: read,
+      cancelled: cancelled,
+    );
+    if (init.editMediaTime != null &&
+        init.editMediaTime != first.pts - first.dts!) {
+      throw const Fmp4Exception('编辑列表与首段重排偏移不匹配');
+    }
+    final shift = first.pts - track.segments.first.pts;
+    final confirmedSegments = <Fmp4Segment>[
+      first,
+      for (final segment in track.segments.skip(1))
+        _shiftSegmentPts(segment, shift),
+    ];
+    _checkCancelled(cancelled);
+    return track._withSegments(
+      List<Fmp4Segment>.unmodifiable(confirmedSegments),
+      av1Color,
+    );
+  } on Fmp4Exception catch (error) {
+    throw Fmp4Exception('${video ? '视频' : '音频'}轨 · $stage · ${error.message}');
   }
-  final track = init.toTrack(
-    List<Fmp4Segment>.unmodifiable(provisional),
-    sidx.earliestPresentationTime,
-  );
-  final (first, av1Color) = await _validateSegmentData(
-    track,
-    0,
-    read: read,
-    cancelled: cancelled,
-  );
-  final shift = first.pts - track.segments.first.pts;
-  final confirmedSegments = <Fmp4Segment>[
-    first,
-    for (final segment in track.segments.skip(1))
-      _shiftSegmentPts(segment, shift),
-  ];
-  _checkCancelled(cancelled);
-  return track._withSegments(
-    List<Fmp4Segment>.unmodifiable(confirmedSegments),
-    av1Color,
-  );
 }
 
 /// 逐段校验一个尚未交付的分片，必须读取真实 moof/mdat 头部确认。
@@ -421,8 +440,8 @@ Fmp4Alignment checkFmp4Alignment(
   if (video.segments.isEmpty || audio.segments.isEmpty) {
     throw const Fmp4Exception('轨道没有可对齐的分片');
   }
-  final videoStart = video.ticksToMicros(video.segments.first.pts);
-  final audioStart = audio.ticksToMicros(audio.segments.first.pts);
+  final videoStart = video.ticksToMicros(video.presentationStart);
+  final audioStart = audio.ticksToMicros(audio.presentationStart);
   final videoDuration = video.ticksToMicros(_totalDurationTicks(video));
   final audioDuration = audio.ticksToMicros(_totalDurationTicks(audio));
   final startOffset = audioStart - videoStart;

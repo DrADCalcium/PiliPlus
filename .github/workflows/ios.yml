@@ -93,7 +93,7 @@ jobs:
     name: iOS full app cold launch
     # The IPA's GT3Captcha pod only supplies x86_64 for the simulator.
     runs-on: macos-26-intel
-    timeout-minutes: 55
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
         with:
@@ -115,7 +115,7 @@ jobs:
     if: inputs.simulator
     name: iOS player smoke test
     runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2

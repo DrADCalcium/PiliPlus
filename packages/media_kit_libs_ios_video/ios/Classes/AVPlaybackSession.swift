@@ -183,7 +183,8 @@ final class AVPlaybackSession {
     let interval = CMTime(value: 1, timescale: 4)
     timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
       [weak self] time in
-      guard let self, !self.released, let value = Self.seconds(time) else { return }
+      guard let self, !self.released, !self.seeking, !self.startSeekInFlight,
+            let value = Self.seconds(time) else { return }
       self.send("position", ["position": Int(value * 1000)])
     }
   }
