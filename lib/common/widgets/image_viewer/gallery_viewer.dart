@@ -30,6 +30,8 @@ import 'package:PiliPlus/common/widgets/scroll_physics.dart'
     show tabBarScrollPhysics;
 import 'package:PiliPlus/main.dart' show tmpPadding;
 import 'package:PiliPlus/models/common/image_preview_type.dart';
+import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
+import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
@@ -85,6 +87,7 @@ class _GalleryViewerState extends State<GalleryViewer>
   EdgeInsets? _padding;
 
   Player? _player;
+  SystemPlayerSession? _photo;
   VideoController? _videoController;
   bool _initializingPlayer = false;
   int _playerGeneration = 0;
@@ -121,16 +124,29 @@ class _GalleryViewerState extends State<GalleryViewer>
   }
 
   Future<void> _initPlayer() async {
-    if (_player != null || _initializingPlayer) return;
+    if (_photo != null || _player != null || _initializingPlayer) return;
     _initializingPlayer = true;
     final generation = ++_playerGeneration;
-    // 动态照片使用独立播放器和纹理输出，不创建 HDR 主视频宿主，
+    // 动态照片单独持有播放会话和显示图层，
     // 也不触碰主播放器的播放会话。
     bool current() =>
         mounted && generation == _playerGeneration && _isCurrentLivePhoto;
     Player? pending;
     int? openingIndex;
     try {
+      if (Platform.isIOS) {
+        openingIndex = _currIndex.value;
+        final url = widget.sources[openingIndex].liveUrl;
+        if (url == null || url.isEmpty || !current()) return;
+        final photo = _photo = SystemPlayerSession.create(
+          DirectSystemInput(source: url.http2https, local: false),
+          this,
+        );
+        _currIndex.refresh();
+        await photo.open();
+        if (current() && identical(_photo, photo)) await photo.play();
+        return;
+      }
       final player = await Player.create();
       pending = player;
       if (!current()) return;
@@ -155,6 +171,9 @@ class _GalleryViewerState extends State<GalleryViewer>
   void _releasePlayer() {
     ++_playerGeneration;
     _initializingPlayer = false;
+    final photo = _photo;
+    _photo = null;
+    unawaited(photo?.release());
     final player = _player;
     _player = null;
     _videoController = null;
@@ -416,6 +435,10 @@ class _GalleryViewerState extends State<GalleryViewer>
 
   void _playIfNeeded(SourceModel item) {
     if (item.sourceType == .livePhoto) {
+      if (_photo case final photo?) {
+        unawaited(_replayPhoto(photo));
+        return;
+      }
       if (_player != null) {
         _player!.open(Media(item.liveUrl!));
       } else if (!_initializingPlayer) {
@@ -424,7 +447,13 @@ class _GalleryViewerState extends State<GalleryViewer>
     }
   }
 
+  Future<void> _replayPhoto(SystemPlayerSession photo) async {
+    if (!photo.ready || !await photo.seek(Duration.zero)) return;
+    if (mounted && identical(_photo, photo)) await photo.play();
+  }
+
   void _onPageChanged(int index) {
+    if (Platform.isIOS) _releasePlayer();
     final next = widget.sources[index];
     _currIndex.value = index;
     if (next.sourceType == .livePhoto) {
@@ -539,7 +568,7 @@ class _GalleryViewerState extends State<GalleryViewer>
       case SourceType.livePhoto:
         child = Obx(
           key: _key,
-          () => _currIndex.value == index && _videoController != null
+          () => _currIndex.value == index && (_photo != null || _videoController != null)
               ? Viewer(
                   minScale: widget.minScale,
                   maxScale: widget.maxScale,
@@ -552,7 +581,7 @@ class _GalleryViewerState extends State<GalleryViewer>
                   horizontalDragGestureRecognizer:
                       _horizontalDragGestureRecognizer,
                   onChangePage: _onChangePage,
-                  child: FittedBox(
+                  child: _photo?.buildView() ?? FittedBox(
                     child: SimpleVideo(
                       controller: _videoController!,
                       fill: Colors.transparent,

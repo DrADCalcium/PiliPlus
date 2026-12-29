@@ -31,8 +31,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_report.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_tracks.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/foreground_recovery.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
@@ -58,7 +57,6 @@ import 'package:PiliPlus/plugin/pl_player/output/dash/dash_system_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/selected_dash_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
-import 'package:PiliPlus/plugin/pl_player/output/ios_preroll.dart';
 import 'package:PiliPlus/plugin/pl_player/output/ios_video_mount.dart';
 import 'package:PiliPlus/plugin/pl_player/output/mpv_output_host.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -110,7 +108,6 @@ typedef PlayCallback = Future<void>? Function();
 typedef PlayOwner = ({String tag, Type? type});
 typedef IosPipRestoreConfirm =
     Future<bool> Function(SystemPlayerSession system, int requestId);
-typedef IosPipEnterFromEdr = Future<bool> Function({required bool autoEnter});
 
 class PlPlayerController
     with BlockConfigMixin, AudioNormalizationMixin
@@ -498,8 +495,6 @@ class PlPlayerController
   void _disableAutoEnterPip() {
     if (Platform.isIOS) {
       _iosSystemAutoPipArmed = false;
-      _iosEdrAutoPipArmed = false;
-      if (_isAutoEnterPip) IOSPipHelper.disableAutoEnter();
     } else if (_isAutoEnterPip) {
       PiliAndroidHelper.disableAutoEnterPip();
     }
@@ -514,69 +509,14 @@ class PlPlayerController
       }
       return;
     }
-    final backend = playbackBackend;
-    if (backend == PlaybackBackend.avPlayerFormal) {
-      final system = _system;
-      if (system == null || system.released) return;
-      if (autoEnter) {
-        if (_isCurrVideoPage) _iosSystemAutoPipArmed = true;
-        return;
-      }
-      if (!IOSPipHelper.isAvailable) {
-        if (visible) SmartDialog.showToast('此设备不支持画中画');
-        return;
-      }
-      await startIosSystemPip(system);
+    if (playbackBackend != PlaybackBackend.avPlayerFormal) return;
+    final system = _system;
+    if (system == null || system.released || system.input.audioOnly) return;
+    if (autoEnter) {
+      if (_isCurrVideoPage) _iosSystemAutoPipArmed = true;
       return;
     }
-    if (backend == PlaybackBackend.iosMpvEdr) {
-      // 无纹理 EDR 不能读取旧纹理画中画，只能切到已验证的系统兼容输出。
-      if (autoEnter) {
-        if (_isCurrVideoPage) _iosEdrAutoPipArmed = true;
-        return;
-      }
-      await _requestIosEdrPip(autoEnter: false);
-      return;
-    }
-    if (backend == PlaybackBackend.texture ||
-        backend == PlaybackBackend.iosMpvSdr) {
-      if (videoPlayerController case final NativePlayer player) {
-        final state = player.state;
-        final source = player is IosMpvPlayer
-            ? player.handle
-            : videoController?.id.value;
-        if (source case final textureId?) {
-          IOSPipHelper.enter(
-            textureId,
-            width: state.width == 0 ? width : state.width,
-            height: state.height == 0 ? height : state.height,
-            autoEnter: autoEnter,
-            state: _iosPipState(state),
-          );
-        }
-      }
-    }
-  }
-
-  Future<bool> _requestIosEdrPip({required bool autoEnter}) async {
-    if (!Platform.isIOS || playbackBackend != PlaybackBackend.iosMpvEdr) {
-      return false;
-    }
-    final handler = _iosPipEnterFromEdrHandler;
-    if (handler == null) {
-      if (!autoEnter && visible) {
-        SmartDialog.showToast('当前画质没有已验证的画中画兼容路径，已保持主画面播放');
-      }
-      return false;
-    }
-    try {
-      return await handler(autoEnter: autoEnter);
-    } on Object {
-      if (!autoEnter && visible) {
-        SmartDialog.showToast('切换画中画兼容输出失败，已保持主画面播放');
-      }
-      return false;
-    }
+    await startIosSystemPip(system);
   }
 
   Future<bool> startIosSystemPip(
@@ -597,8 +537,6 @@ class PlPlayerController
       if (!autoEnter && visible) SmartDialog.showToast('此设备不支持画中画');
       return false;
     }
-    // 纹理画中画与系统画中画互斥；切换后端时先释放旧纹理会话。
-    IOSPipHelper.dispose();
     final accepted = await system.startPip();
     if (!identical(system, _system) || system.released) return false;
     if (!accepted) {
@@ -621,42 +559,18 @@ class PlPlayerController
   void setIosPipHandlers({
     required Object owner,
     IosPipRestoreConfirm? restore,
-    IosPipEnterFromEdr? enterFromEdr,
   }) {
     _iosPipHandlerOwner = owner;
     _iosPipRestoreHandler = restore;
-    _iosPipEnterFromEdrHandler = enterFromEdr;
   }
 
   void clearIosPipHandlers(Object owner) {
     if (!identical(_iosPipHandlerOwner, owner)) return;
     _iosPipHandlerOwner = null;
     _iosPipRestoreHandler = null;
-    _iosPipEnterFromEdrHandler = null;
-  }
-
-  Map<String, Object> _iosPipState(PlayerState state, [Duration? position]) {
-    return {
-      'isPlaying': playerStatus.isPlaying,
-      'isBuffering': isBuffering.value,
-      'isLive': isLive,
-      'position': (position ?? state.position).inMilliseconds,
-      'duration': durationInMilliseconds,
-      'speed': state.rate,
-    };
-  }
-
-  void _updateIOSPip([Duration? position]) {
-    if (_isIosEdrPrerolling) return;
-    if (Platform.isIOS && IOSPipHelper.needsUpdate) {
-      if (_videoPlayerController case final player?) {
-        IOSPipHelper.update(_iosPipState(player.state, position));
-      }
-    }
   }
 
   bool _iosSystemAutoPipArmed = false;
-  bool _iosEdrAutoPipArmed = false;
   bool _iosAutoPipTriggered = false;
   bool _iosAutoPipAttempting = false;
   bool _observedIosSystemPipActive = false;
@@ -667,7 +581,6 @@ class PlPlayerController
   int? _iosInterruptSession;
   int _iosIntentRevision = 0;
   int? _iosPrerollSession;
-  bool _iosPrerollPausedByUser = false;
   bool _iosPlayIntentDeferred = false;
   PlayOwner? _iosPrerollOwner;
   int _iosAutoPipRequestSeq = 0;
@@ -676,7 +589,6 @@ class PlPlayerController
   IosAudioLifecycleMonitor? _iosAudioMonitor;
   final List<StreamSubscription<dynamic>> _iosAudioSubscriptions = [];
   IosPipRestoreConfirm? _iosPipRestoreHandler;
-  IosPipEnterFromEdr? _iosPipEnterFromEdrHandler;
   Object? _iosPipHandlerOwner;
 
   /// 当前仍有效的自动进入画中画请求编号；页面用它排除已回前台或被取代的旧回调。
@@ -684,16 +596,15 @@ class PlPlayerController
   bool isIosAutoPipRequestCurrent(int? requestId) =>
       requestId != null && _iosActiveAutoPipRequest == requestId;
 
-  /// 系统或纹理画中画已显示/即将显示；后台暂停逻辑据此保留播放。
+  /// 后台暂停逻辑依赖当前 AVPlayer 画中画的真实状态。
   bool get isIosPipActive =>
       Platform.isIOS &&
-      (IOSPipHelper.isActive || _system?.state.pipActive == true);
+      _system?.state.pipActive == true;
 
   bool get isIosPipHolding =>
       Platform.isIOS &&
       (_iosAutoPipAttempting ||
           _iosActiveAutoPipRequest != null ||
-          IOSPipHelper.isActive ||
           _system?.state.pipActive == true ||
           _system?.state.pipRequested == true);
 
@@ -717,7 +628,6 @@ class PlPlayerController
   void _resetIosPrerollTracking() {
     _iosPrerollSession = null;
     _iosPrerollOwner = null;
-    _iosPrerollPausedByUser = false;
     _iosPlayIntentDeferred = false;
   }
 
@@ -1115,35 +1025,6 @@ class PlPlayerController
       }());
       return;
     }
-    if (backend == PlaybackBackend.iosMpvEdr) {
-      if (!_iosEdrAutoPipArmed) return;
-      _iosEdrAutoPipArmed = false;
-      _iosAutoPipTriggered = true;
-      _iosAutoPipAttempting = true;
-      final handler = _iosPipEnterFromEdrHandler;
-      final requestId = ++_iosAutoPipRequestSeq;
-      _iosActiveAutoPipRequest = requestId;
-      if (handler == null) {
-        _clearIosAutoPipAttempt(requestId: requestId);
-        return;
-      }
-      unawaited(() async {
-        var started = false;
-        try {
-          started = await handler(autoEnter: true);
-        } on Object {
-          started = false;
-        }
-        if (_iosActiveAutoPipRequest != requestId) return;
-        _clearIosAutoPipAttempt(requestId: requestId);
-        if (!started &&
-            !visible &&
-            !isIosPipHolding &&
-            !continuePlayInBackground.value) {
-          await _pauseForIosBackgroundIfNeeded();
-        }
-      }());
-    }
   }
 
   // 弹幕相关配置
@@ -1443,7 +1324,7 @@ class PlPlayerController
   /// 当前 iOS 能力快照。固定按在线 DASH fMP4 封装查询 mpv 能力；系统
   /// AVPlayer 路线在 [PlaybackPolicy] 内部固定按 HLS fMP4 单独匹配。
   PlaybackCapabilities iosCapabilities({
-    VerificationContainer container = VerificationContainer.dashFmp4,
+    VerificationContainer container = VerificationContainer.hlsFmp4,
   }) {
     final info = iosDisplay?.value ?? IosDisplayInfo.fromEvent(null);
     return info.capabilities(
@@ -1941,10 +1822,7 @@ class PlPlayerController
 
   PlaybackBackend _playbackBackendForOutput(VideoOutputKind output) =>
       switch (output) {
-        VideoOutputKind.texture => (isLive
-                ? IosPlayerOptions.current.includeLive
-                : IosPlayerOptions.current.includeSdr)
-            ? PlaybackBackend.iosMpvSdr : PlaybackBackend.texture,
+        VideoOutputKind.texture => PlaybackBackend.texture,
         VideoOutputKind.windowsD3d11 => PlaybackBackend.windowsNative,
         VideoOutputKind.iosEdr => PlaybackBackend.iosMpvEdr,
         VideoOutputKind.avPlayerLayer => PlaybackBackend.avPlayerFormal,
@@ -2165,123 +2043,35 @@ class PlPlayerController
   // Transient settings are scoped to this engine. A new session restores
   // the stored preference even when the previous gain was temporary.
   double? _appliedIosGain;
-  double get iosPlayerGain => _appliedIosGain ?? Pref.playerVolume;
-
-  bool get allowIosSystemHdr => IosPlayerOptions.current.preferSystemHdr &&
-      Pref.playerVolume <= 100 && !onlyPlayAudio.value && !isLive;
-
-  bool get _allowIosSystemSdr =>
-      IosPlayerOptions.current.preferSystemSdr && !kDebugMode && Pref.enableHA &&
-      Pref.playerVolume <= 100 && !onlyPlayAudio.value && !isLive;
+  double get iosPlayerGain =>
+      (_appliedIosGain ?? Pref.playerVolume).clamp(0, 100).toDouble();
 
   bool canPrepareSystemTrack(
     TrackSelection selection,
     PlaybackCapabilities capabilities,
     DashSource? dash,
-  ) {
-    if (!Platform.isIOS || dash == null || !dash.isValid || isLive || onlyPlayAudio.value) {
-      return false;
-    }
-    if (IosPlayerOptions.current.useNativeMpv && Pref.playerVolume > 100) {
-      return false;
-    }
-    if (!selection.requiresHdrOutput) {
-      return _allowIosSystemSdr && SystemSdr.canProbe(selection, capabilities) &&
-          SystemSdr.acceptsSource(selection, dash);
-    }
-    final mode = selection.dolbyMode;
-    if (mode == null) {
-      return allowIosSystemHdr &&
-          SystemHdr.canProbe(selection, capabilities) &&
-          SystemHdr.acceptsSource(selection, dash);
-    }
-    return !mode.useBaseLayer &&
-        (mode == DolbyPlayback.profile5 || selection.metadata?.hasVerifiedBaseLayer == true) &&
-        capabilities.allowsNative(mode, container: VerificationContainer.hlsFmp4);
-  }
+  ) => Platform.isIOS && !isLive && dash != null &&
+      SystemTracks.acceptsSource(
+        selection,
+        capabilities,
+        dash,
+        audioOnly: onlyPlayAudio.value,
+      );
 
-  bool _shouldPrepareNormalSystemRoute(
-    DataSource dataSource,
-    TrackSelection? selection,
-    PlaybackCapabilities capabilities, {
-    VideoOutputKind? forceOutput,
-    DolbyPlayback? forceDolbyMode,
-  }) {
-    if (!Platform.isIOS || isLive || onlyPlayAudio.value) return false;
-    if (!dataSource.allowSystemRoute) return false;
-    if (dataSource is! NetworkSource) return false;
-    if (selection == null) return false;
-    if (forceOutput != null && forceOutput != VideoOutputKind.avPlayerLayer) {
-      return false;
-    }
-    if (forceDolbyMode != null && forceDolbyMode != selection.dolbyMode) return false;
-    return canPrepareSystemTrack(selection, capabilities, dataSource.dash);
-  }
-
-  bool _preparedMatchesSystemSelection(
+  String _manifestDiagnostics(
     DashSystemPrepareResult prepared,
-    TrackSelection selection,
-    DolbyPlayback mode,
-  ) {
-    final video = prepared.videoTrack;
-    final audio = prepared.audioTrack;
-    if (!video.isVideo || audio.isVideo) return false;
-    if (video.segments.isEmpty || audio.segments.isEmpty) return false;
-    if (video.codec.trim().isEmpty || audio.codec.trim().isEmpty) return false;
-    if ((video.bitDepth ?? 0) < 10) return false;
-    final meta = selection.metadata;
-    final expectedRange = mode.transfer == 'hlg' ? 'HLG' : 'PQ';
-    if (video.videoRange != expectedRange) return false;
-    switch (mode) {
-      case DolbyPlayback.profile5:
-        if (video.dolbyProfile != 5 || video.compatibilityId != 0) {
-          return false;
-        }
-      case DolbyPlayback.profile81:
-        if (video.dolbyProfile != 8 || video.compatibilityId != 1) {
-          return false;
-        }
-      case DolbyPlayback.profile84:
-        if (video.dolbyProfile != 8 || video.compatibilityId != 4) {
-          return false;
-        }
-      case DolbyPlayback.hdr10:
-      case DolbyPlayback.hlg:
-        return false;
-    }
-    if (meta != null) {
-      if (video.dolbyProfile != meta.dvProfile) return false;
-      if (video.compatibilityId != meta.compatibilityId) return false;
-      if (meta.hasVerifiedBaseLayer) {
-        final baseRange = meta.isHlgCompatible ? 'HLG' : 'PQ';
-        if (video.videoRange != baseRange) return false;
-      }
-      if (meta.hasDvConfigEvidence) {
-        if (video.rpuPresentFlag != null &&
-            meta.rpuPresentFlag != null &&
-            video.rpuPresentFlag != meta.rpuPresentFlag) {
-          return false;
-        }
-        if (video.blPresentFlag != null &&
-            meta.blPresentFlag != null &&
-            video.blPresentFlag != meta.blPresentFlag) {
-          return false;
-        }
-        if (video.elPresentFlag != null &&
-            meta.elPresentFlag != null &&
-            video.elPresentFlag != meta.elPresentFlag) {
-          return false;
-        }
-      }
-    } else {
-      final declared = StreamMetadata.fromCodec(selection.video.codecs);
-      if (declared.dvProfile != null &&
-          video.dolbyProfile != declared.dvProfile) {
-        return false;
-      }
-    }
-    return true;
-  }
+    TrackSelection? selection,
+  ) => [
+    if (prepared.input.audioOnly)
+      'AVPlayer · 仅音频'
+    else
+      'AVPlayer · ${prepared.videoTrack.sampleEntry} · '
+      '${prepared.videoTrack.videoRange ?? '未声明动态范围'}',
+    prepared.diagnostics,
+    if (selection != null) '请求 ${selection.requested} → 实际 ${selection.video.id}',
+    if (selection?.dolbyMode case final mode? when !prepared.input.audioOnly)
+      '${mode.label} 输入 · 杜比视界实际输出待确认',
+  ].join('\n');
 
   Future<void> _openNormalSystemPlayback(
     SystemPlaybackInput input,
@@ -2336,7 +2126,6 @@ class PlPlayerController
     bool Function() current,
   ) async {
     final dash = source.dash;
-    final mode = selection.dolbyMode;
     if (dash == null || !canPrepareSystemTrack(selection, capabilities, dash)) {
       return (
         result: null,
@@ -2354,7 +2143,8 @@ class PlPlayerController
       pending = prepareSelectedDashInput(
         dash,
         isCancelled: () => cancelled || !current(),
-        useSwift: IosPlayerOptions.current.useSwiftDash,
+        useSwift: true,
+        audioOnly: onlyPlayAudio.value,
       );
       final prepared = await pending.timeout(const Duration(seconds: 10));
       if (!current() || !dash.isValid) {
@@ -2367,11 +2157,12 @@ class PlPlayerController
           failureStatusCode: null,
         );
       }
-      final matches = mode != null
-          ? _preparedMatchesSystemSelection(prepared, selection, mode)
-          : selection.requiresHdrOutput
-          ? SystemHdr.confirmedInput(selection, capabilities, prepared.input)
-          : SystemSdr.confirmedInput(selection, capabilities, prepared.input);
+      final matches = SystemTracks.matches(
+        selection,
+        capabilities,
+        prepared.input,
+        audioCodec: dash.audio.codec,
+      );
       if (!matches) {
         await prepared.input.dispose();
         return (
@@ -2566,7 +2357,7 @@ class PlPlayerController
       );
     }
     if (_system case final system?) {
-      final ready = system.state.itemReady && system.state.layerReady;
+      final ready = system.ready;
       final failed = system.state.error != null || system.released;
       // 系统播放器就绪只代表条目和图层可显示，不能据此宣称原生杜比视界
       // 已生效；实际输出色彩保持未确认。
@@ -2817,16 +2608,6 @@ class PlPlayerController
           '已请求 ${_reportFlag(state.pipRequested)} · 状态 $pipState',
         );
         if (state.pipConflict) parts.add('存在冲突');
-      } else if (backend == PlaybackBackend.iosMpvEdr) {
-        parts.add(
-          _iosPipEnterFromEdrHandler == null
-              ? 'EDR 兼容画中画处理器未提供'
-              : 'EDR 画中画需切换已验证的系统兼容输出',
-        );
-      } else if (backend == PlaybackBackend.iosMpvSdr) {
-        parts.add('原生视频缓冲区画中画');
-      } else if (backend == PlaybackBackend.texture) {
-        parts.add('使用纹理画中画');
       }
     } else if (Platform.isAndroid || PlatformUtils.isDesktop) {
       parts
@@ -2910,12 +2691,6 @@ class PlPlayerController
     if (Platform.isIOS) {
       if (verification) {
         restricted.add('受控验证不支持画中画');
-      } else if (backend == PlaybackBackend.iosMpvEdr) {
-        restricted.add(
-          _iosPipEnterFromEdrHandler == null
-              ? 'iOS mpv EDR 画中画缺少经确认的兼容输出路径'
-              : 'iOS mpv EDR 画中画需切换已验证的系统兼容输出',
-        );
       }
     }
     return restricted;
@@ -3609,8 +3384,8 @@ class PlPlayerController
     outputEpoch.value++;
     await system.open(start: start);
     if (!active()) throw StateError('打开已取消');
-    _iosMetrics?.frame(IosFramePoint.avLayer);
-    if (Platform.isIOS &&
+    if (!input.audioOnly) _iosMetrics?.frame(IosFramePoint.avLayer);
+    if (Platform.isIOS && !input.audioOnly &&
         !verification &&
         !system.input.isLocalVerification) {
       unawaited(system.queryPipState());
@@ -3618,7 +3393,7 @@ class PlPlayerController
     await system.setVolume(
       backendBounds.clampGain(
         PlatformUtils.isDesktop ? volume.value :
-            (IosPlayerOptions.current.enabled ? Pref.playerVolume / 100 : 1.0),
+            (IosPlayerOptions.current.enabled ? iosPlayerGain / 100 : 1.0),
       ),
     );
     if (!active()) throw StateError('打开已取消');
@@ -3836,7 +3611,6 @@ class PlPlayerController
     if (active) {
       _discardIosReturn();
       _iosSystemAutoPipArmed = false;
-      _iosEdrAutoPipArmed = false;
     }
     outputEpoch.value++;
     if (wasActive && !active) {
@@ -3975,8 +3749,6 @@ class PlPlayerController
         (enginePlaying || playerStatus.isPlaying)) {
       if (playbackBackend == PlaybackBackend.avPlayerFormal) {
         _iosSystemAutoPipArmed = true;
-      } else if (playbackBackend == PlaybackBackend.iosMpvEdr) {
-        _iosEdrAutoPipArmed = true;
       }
     }
   }
@@ -4100,7 +3872,6 @@ class PlPlayerController
     _observedIosSystemPipActive = false;
     _lastIosSystemPlaying = false;
     _iosSystemAutoPipArmed = false;
-    _iosEdrAutoPipArmed = false;
     _iosAutoPipTriggered = false;
     _clearIosAutoPipAttempt();
     _iosBackgroundPauseSession = null;
@@ -4262,34 +4033,20 @@ class PlPlayerController
               : Platform.isIOS
               ? iosCapabilities()
               : PlaybackCapabilities.texture);
-      var candidates = _constrainCandidates(
-        PlaybackPolicy.candidates(
-          selection,
-          outputCapabilities,
-          audioOnly: onlyPlayAudio.value,
-          live: isLive,
-        ).toList(),
-        forceOutput: forceOutput,
-        forceDolbyMode: forceDolbyMode,
-      );
-      final systemWanted = _shouldPrepareNormalSystemRoute(
-        dataSource,
-        selection,
-        outputCapabilities,
-        forceOutput: forceOutput,
-        forceDolbyMode: forceDolbyMode,
-      );
-      final cachedSystem = dataSource is FileSource &&
-          dataSource.allowSystemRoute && !dataSource.isMp4 &&
-          dataSource.audioSource?.isNotEmpty == true &&
-          IosPlayerOptions.current.preferCachedHdr &&
-          !isLive && allowIosSystemHdr && selection != null &&
-          SystemHdr.canProbe(selection, outputCapabilities) &&
-          (forceOutput == null || forceOutput == VideoOutputKind.avPlayerLayer);
-      final nativePreview =
-          cachedSystem || systemWanted ||
-          candidates.any((e) => e.output != VideoOutputKind.texture);
-      native = nativePreview;
+      final useAvPlayer = IosPlayerOptions.current.avPlayerOnly;
+      final candidates = useAvPlayer
+          ? const <PlaybackCandidate>[]
+          : _constrainCandidates(
+              PlaybackPolicy.candidates(
+                selection,
+                outputCapabilities,
+                audioOnly: onlyPlayAudio.value,
+                live: isLive,
+              ).toList(),
+              forceOutput: forceOutput,
+              forceDolbyMode: forceDolbyMode,
+            );
+      native = useAvPlayer || candidates.any((e) => e.output != VideoOutputKind.texture);
       this.isLive = isLive;
       if (IosPlayerOptions.current.nativeGeometry) {
         iosRotation.value = rotate ?? 0;
@@ -4320,126 +4077,151 @@ class PlPlayerController
       }
 
       if (!current()) return;
-      if (nativeHdr ||
-          _videoPlayerController is IosMpvPlayer ||
-          ((nativePreview || (candidates.isEmpty && !systemWanted)) &&
-              _videoPlayerController != null)) {
+      if (nativeHdr || _system != null ||
+          ((native || candidates.isEmpty) && _videoPlayerController != null)) {
         await _releaseOutput();
         if (!current()) return;
       }
-      String? systemDiagnostics;
-      if (cachedSystem) {
-        try {
+      // iOS never enters the cross-platform candidate loop. A failed input
+      // is reported against this exact representation and session.
+      if (useAvPlayer) {
+        if ((forceOutput != null && forceOutput != VideoOutputKind.avPlayerLayer) ||
+            (forceDolbyMode != null && forceDolbyMode != selection?.dolbyMode)) {
+          throw StateError('所选播放方式与 AVPlayer 不匹配');
+        }
+        final listening = onlyPlayAudio.value;
+        final paired = dataSource.audioSource?.isNotEmpty == true;
+        final String systemDiagnostics;
+        if (dataSource is NetworkSource && !isLive && paired) {
+          if (selection == null || dataSource.dash == null) {
+            throw StateError('所选音视频缺少有效的 DASH 索引，无法交给 AVPlayer');
+          }
+          final prep = await _prepareNormalSystemInput(
+            dataSource,
+            selection,
+            outputCapabilities,
+            current,
+          );
+          if (!current()) {
+            await prep.result?.input.dispose();
+            return;
+          }
+          if (prep.cancelled) return;
+          final prepared = prep.result;
+          if (prepared == null) {
+            _outputFailure = prep.error ?? '系统播放输入不可用';
+            final failure = _classifyRecoveryFailure(
+              null,
+              _outputFailure!,
+              kind: prep.failureKind,
+              statusCode: prep.failureStatusCode,
+            );
+            _recordPlaybackFailure(
+              _outputFailure,
+              failure: failure,
+              kind: prep.failureKind,
+              statusCode: prep.failureStatusCode,
+            );
+            dataStatus.value = DataStatus.error;
+            _notifyRecoveryFailure(
+              dataSource,
+              _outputFailure!,
+              failure,
+              legacyNative: true,
+            );
+            return;
+          }
+          preparedSystemInput = prepared.input;
+          systemDiagnostics = _manifestDiagnostics(prepared, selection);
+        } else if (dataSource is FileSource && !dataSource.isMp4 && paired &&
+            !(listening && !File(dataSource.videoSource).existsSync())) {
           final cached = await prepareCachedDashSystemInput(
             video: File(dataSource.videoSource),
             audio: File(dataSource.audioSource!),
-            frameRate: double.tryParse(selection.video.frameRate?.trim() ?? ''),
+            audioOnly: listening,
+            frameRate: DashTrackSource.parseFrameRate(selection?.video.frameRate),
             isCancelled: () => !current(),
             isLocalVerification: false,
           );
           preparedSystemInput = cached.input;
           if (!current()) return;
-          final options = PlaybackPolicy.candidates(
-            selection,
-            outputCapabilities,
-            systemInput: cached.input,
-            enableSystemHdr: allowIosSystemHdr,
-          ).toList();
-          if (options.firstOrNull?.output != VideoOutputKind.avPlayerLayer) {
-            throw const FormatException('离线双轨未通过系统播放格式检查');
+          if (!SystemTracks.matches(selection, outputCapabilities, cached.input)) {
+            throw StateError('离线音视频与所选轨道或显示能力不匹配');
           }
-          candidates = _constrainCandidates(options, forceOutput: forceOutput);
-          systemDiagnostics = '离线双轨 HDR · ${cached.videoTrack.videoRange} · '
-              'BT.2020 · 10 bit\n${cached.diagnostics}';
-          _reportInputLabel = cached.input.label;
-        } on Object {
-          final unused = preparedSystemInput;
-          preparedSystemInput = null;
-          if (unused != null) await _disposeSystemInput(unused);
-          if (!current()) return;
-          _recordPlaybackFallback(
-            PlaybackFallbackReason.profileUnsupported,
-            detail: '离线双轨不满足系统播放条件，保留原文件与原画质',
+          systemDiagnostics = _manifestDiagnostics(cached, selection);
+        } else {
+          if (!listening && selection?.requiresHdrOutput == true &&
+              !SystemTracks.canProbe(selection!, outputCapabilities,
+                  container: VerificationContainer.mp4)) {
+            throw StateError('当前屏幕或系统不支持所选 HDR 或杜比视界格式');
+          }
+          final direct = DirectSystemInput(
+            source: listening && paired ? dataSource.audioSource! : dataSource.videoSource,
+            local: dataSource is FileSource,
+            live: isLive,
+            audioOnly: listening,
           );
+          preparedSystemInput = direct;
+          systemDiagnostics = 'AVPlayer · ${direct.label}';
         }
-      }
-      if (systemWanted) {
-        final prep = await _prepareNormalSystemInput(
-          dataSource as NetworkSource,
-          selection!,
-          outputCapabilities,
+        _reportInputLabel = preparedSystemInput.label;
+        final candidate = SystemTracks.candidate(selection, input: preparedSystemInput);
+        _reportContext?.updateActiveAttempt(
+          backend: PlaybackBackend.avPlayerFormal,
+          outputKind: candidate.output,
+          candidateLabel: _reportCandidateLabel,
+        );
+        _reportOutputKind = candidate.output;
+        _reportPlannedDolbyMode = candidate.dolbyMode;
+        _reportAttemptedBackend = PlaybackBackend.avPlayerFormal;
+        if (videoOwner == null) throw StateError('Missing video page');
+        final input = preparedSystemInput;
+        preparedSystemInput = null;
+        await _openNormalSystemPlayback(
+          input,
+          dataSource,
+          isLive ? null : seekTo,
+          videoOwner,
           current,
+          diagnostics: systemDiagnostics,
         );
         if (!current()) return;
-        if (prep.cancelled) return;
-        final prepared = prep.result;
-        if (prepared == null) {
-          _outputFailure = prep.error ?? '系统播放输入不可用';
-          final failure = _classifyRecoveryFailure(
-            null,
-            _outputFailure!,
-            kind: prep.failureKind,
-            statusCode: prep.failureStatusCode,
-          );
-          _recordPlaybackFailure(
-            _outputFailure,
-            failure: failure,
-            kind: prep.failureKind,
-            statusCode: prep.failureStatusCode,
-          );
-          dataStatus.value = DataStatus.error;
-          _notifyRecoveryFailure(
-            dataSource,
-            _outputFailure!,
-            failure,
-            legacyNative: false,
-          );
-          return;
+        _activeDolbyMode = candidate.dolbyMode;
+        _dolbyFallbackReason = fallbackReason;
+        final system = _system;
+        if (system == null) throw StateError('系统播放器未就绪');
+        updateDuration(duration ?? system.state.duration);
+        position.value = buffered.value =
+            seekTo?.inSeconds ?? system.state.position.inSeconds;
+        dataStatus.value = .loaded;
+        if (autoFullScreenFlag && autoEnterFullScreen) {
+          triggerFullScreen(status: true);
         }
-        preparedSystemInput = prepared.input;
-        final mode = selection.dolbyMode;
-        systemDiagnostics = [
-          if (!selection.requiresHdrOutput)
-            '在线双轨 SDR · AVC · BT.709 · 8 bit'
-          else if (mode == null)
-            '普通 HDR 系统对照 · ${prepared.videoTrack.videoRange} · BT.2020 · 10 bit'
-          else
-            '在线点播系统播放（精确验证矩阵允许，需真实输入）',
-          prepared.diagnostics,
-          '请求 ${selection.requested} → 实际 ${selection.video.id}',
-          if (mode != null) '候选 ${mode.label} · 未确认原生杜比视界生效',
-        ].join('\n');
-        candidates = _constrainCandidates(
-          PlaybackPolicy.candidates(
-            selection,
-            outputCapabilities,
-            systemInput: prepared.input,
-            enableSystemHdr: allowIosSystemHdr,
-            enableSystemSdr: _allowIosSystemSdr,
-            audioOnly: onlyPlayAudio.value,
-            live: isLive,
-          ).toList(),
-          forceOutput: forceOutput,
-          forceDolbyMode: forceDolbyMode,
-        );
-        if (!candidates.any((e) => e.output == VideoOutputKind.avPlayerLayer)) {
-          await _disposeSystemInput(prepared.input);
-          preparedSystemInput = null;
-          if (!current()) return;
-          _outputFailure = '系统播放候选未通过验证';
-          _recordPlaybackFailure(
-            _outputFailure,
-            overrideReason: PlaybackFallbackReason.profileUnsupported,
-          );
-          dataStatus.value = DataStatus.error;
-          _notifyRecoveryFailure(
-            dataSource,
-            _outputFailure!,
-            RecoveryFailure.container,
-            legacyNative: false,
-          );
-          return;
+        _initVideoFit();
+        await _syncSystemFit();
+        if (!current()) return;
+        if (!isLive && playbackSpeed != 1) await setPlaybackSpeed(playbackSpeed);
+        if (!current()) return;
+        _throwIfSystemFailed();
+        if (_autoPlay && _iosManualPauseSession != session) {
+          if (onIosReopen != null && _iosAudioInterrupted) {
+            _iosInterruptSession = session;
+          } else if (onIosReopen != null && !visible &&
+              !continuePlayInBackground.value && !isIosPipHolding) {
+            // The user may lock again while a replacement is opening.
+            _iosBackgroundPauseSession = session;
+          } else {
+            await play();
+            if (!current()) return;
+          }
         }
+        _throwIfSystemFailed();
+        // 就绪只代表条目和图层可显示，不写入原生杜比视界结论。
+        if (current()) {
+          _markReportAttemptInitialized();
+          onInit?.call();
+        }
+        return;
       }
       if (candidates.isEmpty) {
         _outputFailure = '没有可用的视频输出';
@@ -4463,311 +4245,83 @@ class PlPlayerController
         );
         return;
       }
-      final candidate = candidates.firstOrNull!;
-      native = candidate.output != VideoOutputKind.texture;
-      var currentCandidate = candidate;
-      var candidateAttempt = 0;
-      while (true) {
-        final attemptCandidate = currentCandidate;
-        final attemptBackend = _playbackBackendForOutput(
-          attemptCandidate.output,
+      final attemptCandidate = candidates.first;
+      final attemptBackend = _playbackBackendForOutput(attemptCandidate.output);
+      _reportContext?.updateActiveAttempt(
+        backend: attemptBackend,
+        outputKind: attemptCandidate.output,
+        candidateLabel: _reportCandidateLabel,
+      );
+      _reportOutputKind = attemptCandidate.output;
+      _reportPlannedDolbyMode = attemptCandidate.dolbyMode;
+      _reportAttemptedBackend = attemptBackend;
+      await _createVideoController(
+        dataSource,
+        seekTo,
+        volume,
+        rotate,
+        attemptCandidate,
+        current,
+        hwdec: hwdec,
+      );
+      if (!current()) return;
+      if (_videoController case final WindowsOutput output) {
+        final failure = await output.checkOutput(
+          current,
+          dolbyMode: attemptCandidate.dolbyMode,
         );
-        if (candidateAttempt == 0) {
-          _reportContext?.updateActiveAttempt(
-            backend: attemptBackend,
-            outputKind: attemptCandidate.output,
-            candidateLabel: _reportCandidateLabel,
+        if (!current()) return;
+        if (failure != null) {
+          await _releaseOutput();
+          if (current()) {
+            dataStatus.value = DataStatus.error;
+            _outputFailure = failure;
+            final failureKind = _classifyRecoveryFailure(null, failure);
+            _recordPlaybackFailure(failure, failure: failureKind);
+            _notifyRecoveryFailure(
+              dataSource,
+              failure,
+              failureKind,
+              legacyNative: true,
+            );
+          }
+          return;
+        }
+        output.watchDisplay((reason) {
+          if (current()) {
+            _outputFailure = reason;
+            final failureKind = _classifyRecoveryFailure(null, reason);
+            _recordPlaybackFailure(reason, failure: failureKind);
+            _rememberRecoveryPlaybackState(
+              position: _videoPlayerController?.state.position,
+              playing: _wantsPlaybackContinue,
+            );
+            _notifyRecoveryFailure(
+              dataSource,
+              reason,
+              failureKind,
+              legacyNative: true,
+            );
+          }
+        });
+      }
+      // Only record an output mode after its masked evidence passed.
+      final output = _videoController;
+      if (output is WindowsOutput) {
+        final applied = output.mode;
+        if (attemptCandidate.dolbyMode != null &&
+            applied != null &&
+            applied != attemptCandidate.dolbyMode) {
+          _recordPlaybackFallback(
+            PlaybackFallbackReason.profileUnsupported,
+            detail:
+                '未能应用 ${attemptCandidate.dolbyMode!.label}，'
+                '已切换为 ${applied.label}',
           );
-        } else {
-          _reportAttempt =
-              _reportContext?.beginAttempt(
-                backend: attemptBackend,
-                outputKind: attemptCandidate.output,
-                candidateLabel: _reportCandidateLabel,
-              ) ??
-              (_reportAttempt + 1);
         }
-        candidateAttempt++;
-        _reportOutputKind = attemptCandidate.output;
-        _reportPlannedDolbyMode = attemptCandidate.dolbyMode;
-        _reportAttemptedBackend = attemptBackend;
-        try {
-          if (attemptCandidate.output == VideoOutputKind.avPlayerLayer) {
-            if (videoOwner == null) throw StateError('Missing video page');
-            final input = preparedSystemInput;
-            if (input == null) throw StateError('缺少系统播放输入');
-            preparedSystemInput = null;
-            await _openNormalSystemPlayback(
-              input,
-              dataSource,
-              seekTo,
-              videoOwner,
-              current,
-              diagnostics: systemDiagnostics ?? '在线点播系统播放',
-            );
-            if (!current()) return;
-            _activeDolbyMode = attemptCandidate.dolbyMode;
-            _dolbyFallbackReason = fallbackReason;
-            final system = _system;
-            if (system == null) throw StateError('系统播放器未就绪');
-            updateDuration(duration ?? system.state.duration);
-            position.value = buffered.value =
-                seekTo?.inSeconds ?? system.state.position.inSeconds;
-            dataStatus.value = .loaded;
-            if (autoFullScreenFlag && autoEnterFullScreen) {
-              triggerFullScreen(status: true);
-            }
-            _initVideoFit();
-            await _syncSystemFit();
-            if (!current()) return;
-            if (playbackSpeed != 1) await setPlaybackSpeed(playbackSpeed);
-            if (!current()) return;
-            _throwIfSystemFailed();
-            if (_autoPlay && _iosManualPauseSession != session) {
-              if (onIosReopen != null && _iosAudioInterrupted) {
-                _iosInterruptSession = session;
-              } else if (onIosReopen != null && !visible &&
-                  !continuePlayInBackground.value && !isIosPipHolding) {
-                // The user may lock again while a replacement is opening.
-                _iosBackgroundPauseSession = session;
-              } else {
-                await play();
-                if (!current()) return;
-              }
-            }
-            _throwIfSystemFailed();
-            // 就绪只代表条目和图层可显示，不写入原生杜比视界结论。
-            if (current()) {
-              _markReportAttemptInitialized();
-              onInit?.call();
-            }
-            return;
-          }
-          var effectiveHwdec = hwdec;
-          if (attemptCandidate.output == VideoOutputKind.iosEdr) {
-            if (videoOwner == null) throw StateError('Missing video page');
-            var softwareRetried = false;
-            while (true) {
-              // 软解重试与上一次硬解共享会话编号，旧宿主的迟到通知必须丢弃。
-              late final IosVideoMount attemptMount;
-              attemptMount = IosVideoMount(
-                videoOwner,
-                session,
-                (reason) {
-                  if (!current() || !identical(_iosMount, attemptMount)) return;
-                  if (_deferIosReturnFailure()) return;
-                  _outputFailure = reason;
-                  _dolbyFallbackReason = reason;
-                  final failure = _classifyRecoveryFailure(null, reason);
-                  _recordPlaybackFailure(reason, failure: failure);
-                  _rememberRecoveryPlaybackState(
-                    position: currentPosition,
-                    playing: _wantsPlaybackContinue,
-                  );
-                  _notifyRecoveryFailure(
-                    dataSource,
-                    reason,
-                    failure,
-                    legacyNative: true,
-                  );
-                  if (current() && identical(_iosMount, attemptMount)) {
-                    unawaited(stopHdrOutput());
-                  }
-                },
-                onChanged: () {
-                  if (!current() || !identical(_iosMount, attemptMount)) return;
-                  final observed = attemptMount.observation;
-                  final observedReason = observed.failure;
-                  if (!observed.safe &&
-                      observedReason != null &&
-                      (observedReason.contains('屏幕') ||
-                          observedReason.contains('显示能力') ||
-                          observedReason.contains('应用回到前台'))) {
-                    _recordPlaybackFallback(
-                      PlaybackFallbackReason.displayChanged,
-                      detail: observedReason,
-                    );
-                  }
-                  outputEpoch.value++;
-                  _scheduleShaderSync();
-                },
-                display: iosDisplay,
-                dolbyMode: attemptCandidate.dolbyMode,
-              );
-              _iosMount = attemptMount;
-              _iosPrerollSession = session;
-              _iosPrerollOwner = _playOwner;
-
-              outputEpoch.value++;
-              await _createVideoController(
-                dataSource,
-                seekTo,
-                volume,
-                rotate,
-                attemptCandidate,
-                current,
-                hwdec: effectiveHwdec,
-              );
-              if (!current()) return;
-              final output = _videoController;
-              if (output is! IosVideoOutput) {
-                throw StateError('iOS EDR 输出未就绪');
-              }
-              final mount = attemptMount;
-              if (!identical(_iosMount, mount)) return;
-              final player = output.player;
-              bool prerollAlive() =>
-                  current() &&
-                  _isIosEdrPrerolling &&
-                  identical(_iosMount, mount) &&
-                  identical(_videoPlayerController, player) &&
-                  !player.disposed &&
-                  mount.stage != OutputStage.detached &&
-                  mount.stage != OutputStage.failed;
-              final preroll = IosPreroll(
-                output.player,
-                isCurrent: prerollAlive,
-                start: seekTo ?? Duration.zero,
-                live: isLive,
-                advanceLimit: const Duration(milliseconds: 2800),
-              );
-              bool canAdvance() =>
-                  prerollAlive() &&
-                  _iosPrerollPageActive &&
-                  !_iosAudioInterrupted &&
-                  !_iosPrerollPausedByUser;
-
-              try {
-                await mount.waitForFrame(
-                  output,
-                  preroll: preroll,
-                  canAdvance: canAdvance,
-                );
-              } catch (_) {
-                if (!current()) return;
-                // Only a measured VideoToolbox bit-depth rejection may retry
-                // once with software decoding; the retry is still fully
-                // verified by waitForFrame before anything is revealed.
-                final rejected = mount.hardwareBitDepthRejected;
-                final usedVideoToolbox = IosHdrSurface.hwdecOption(
-                  effectiveHwdec,
-                ).contains('videotoolbox');
-                if (rejected && usedVideoToolbox && !softwareRetried) {
-                  softwareRetried = true;
-                  effectiveHwdec = 'no';
-                  if (_reportContext case final context?) {
-                    context
-                      ..recordFallback(
-                        .surfaceRejected,
-                        detail: 'VideoToolbox 位深不足，重试 EDR 软件解码',
-                      )
-                      ..lastOutputEvidence = DiagnosticsSanitizer.sanitize(
-                        mount.observation.report,
-                      );
-                    unawaited(LoggerUtils.recordPlaybackFailure(context));
-                  }
-                  await _releaseOutput();
-                  if (!current()) return;
-                  continue;
-                }
-                rethrow;
-              }
-              if (!current()) return;
-              _iosMetrics?.frame(IosFramePoint.edr);
-              outputEpoch.value++;
-              break;
-            }
-          } else {
-            await _createVideoController(
-              dataSource,
-              seekTo,
-              volume,
-              rotate,
-              attemptCandidate,
-              current,
-              hwdec: effectiveHwdec,
-            );
-            if (!current()) return;
-          }
-          if (_videoController case final WindowsOutput output) {
-            final failure = await output.checkOutput(
-              current,
-              dolbyMode: attemptCandidate.dolbyMode,
-            );
-            if (!current()) return;
-            if (failure != null) {
-              await _releaseOutput();
-              if (current()) {
-                dataStatus.value = DataStatus.error;
-                _outputFailure = failure;
-                final failureKind = _classifyRecoveryFailure(null, failure);
-                _recordPlaybackFailure(failure, failure: failureKind);
-                _notifyRecoveryFailure(
-                  dataSource,
-                  failure,
-                  failureKind,
-                  legacyNative: true,
-                );
-              }
-              return;
-            }
-            output.watchDisplay((reason) {
-              if (current()) {
-                _outputFailure = reason;
-                final failureKind = _classifyRecoveryFailure(null, reason);
-                _recordPlaybackFailure(reason, failure: failureKind);
-                _rememberRecoveryPlaybackState(
-                  position: _videoPlayerController?.state.position,
-                  playing: _wantsPlaybackContinue,
-                );
-                _notifyRecoveryFailure(
-                  dataSource,
-                  reason,
-                  failureKind,
-                  legacyNative: true,
-                );
-              }
-            });
-          }
-          // Only record an output mode after its masked evidence passed.
-          final output = _videoController;
-          if (output is WindowsOutput) {
-            final applied = output.mode;
-            if (attemptCandidate.dolbyMode != null &&
-                applied != null &&
-                applied != attemptCandidate.dolbyMode) {
-              _recordPlaybackFallback(
-                PlaybackFallbackReason.profileUnsupported,
-                detail:
-                    '未能应用 ${attemptCandidate.dolbyMode!.label}，'
-                    '已切换为 ${applied.label}',
-              );
-            }
-            _activeDolbyMode = applied ?? attemptCandidate.dolbyMode;
-          } else {
-            _activeDolbyMode = attemptCandidate.dolbyMode;
-          }
-          break;
-        } catch (err) {
-          if (!current()) return;
-          if (cachedSystem && attemptCandidate.output == VideoOutputKind.avPlayerLayer &&
-              candidates.length > 1 && candidates[1].output == VideoOutputKind.iosEdr) {
-            _recordPlaybackFallback(
-              err is TimeoutException
-                  ? PlaybackFallbackReason.outputTimeout
-                  : PlaybackFallbackReason.surfaceRejected,
-              detail: '离线系统播放未就绪，回到相同文件的 mpv EDR 输出',
-            );
-            await _releaseOutput();
-            if (!current()) return;
-            _outputFailure = null;
-            _iosMetrics?.retryOutput();
-            _reportInputLabel = '离线双轨';
-            currentCandidate = candidates[1];
-            continue;
-          }
-          rethrow;
-        }
+        _activeDolbyMode = applied ?? attemptCandidate.dolbyMode;
+      } else {
+        _activeDolbyMode = attemptCandidate.dolbyMode;
       }
 
       updateDuration(
@@ -4806,6 +4360,10 @@ class PlPlayerController
             : '原生输出初始化失败';
       } else if (systemFailure != null && systemFailure.isNotEmpty) {
         _outputFailure = systemFailure;
+      } else if (Platform.isIOS && (err is FormatException || err is Fmp4Exception)) {
+        _outputFailure = 'AVPlayer 无法解析所选音视频的封装或索引';
+      } else if (Platform.isIOS && err is ArgumentError) {
+        _outputFailure = 'AVPlayer 无法打开所选地址或文件';
       } else if (err is StateError && err.message != 'Missing video page') {
         _outputFailure = native
             ? (err.message.isEmpty ? '原生输出初始化失败' : err.message)
@@ -4879,7 +4437,6 @@ class PlPlayerController
 
   /// HDR 输出期间暂挂未验证的 Anime4K 时只清空运行时滤镜链，不改写用户偏好。
   bool _anime4kSuspendedForHdr = false;
-  Future<void> _shaderSync = Future.value();
 
   bool get anime4kSuspendedForHdr => _anime4kSuspendedForHdr;
 
@@ -4979,56 +4536,6 @@ class PlPlayerController
     await _applyShader(pp, type);
   }
 
-  /// 根据当前输出证据暂挂或恢复 Anime4K。恢复 SDR 时重新应用用户原设置，
-  /// 不修改 [superResolutionType] 与持久化偏好。
-  Future<void> _syncShaderPolicy({bool notify = false}) async {
-    final player = _videoPlayerController;
-    if (player == null) return;
-    final session = _session;
-    bool active() =>
-        _session == session && identical(player, _videoPlayerController);
-    final bounds = backendBounds;
-    final desired = superResolutionType.value;
-    if (!active()) return;
-    if (bounds.suspendsAnime4KForHdr && desired != SuperResolutionType.disable) {
-      final newlySuspended = !_anime4kSuspendedForHdr;
-      _anime4kSuspendedForHdr = true;
-      await _applyShader(player, SuperResolutionType.disable);
-      if (!active()) return;
-      if (newlySuspended && notify) {
-        SmartDialog.showToast(
-          bounds.anime4kUnavailableReason ??
-              '当前 HDR 输出暂未验证超分辨率着色器，已自动暂挂',
-        );
-      }
-      return;
-    }
-    if (desired == SuperResolutionType.disable) {
-      _anime4kSuspendedForHdr = false;
-      if (!bounds.suspendsAnime4KForHdr) {
-        await _applyShader(player, SuperResolutionType.disable);
-      }
-      return;
-    }
-    if (!bounds.supportsAnime4K) {
-      _anime4kSuspendedForHdr = false;
-      return;
-    }
-    final restore = _anime4kSuspendedForHdr;
-    _anime4kSuspendedForHdr = false;
-    if (restore || notify) {
-      await _applyShader(player, desired);
-    }
-  }
-
-  void _scheduleShaderSync({bool notify = false}) {
-    _shaderSync = _shaderSync
-        .then((_) => _syncShaderPolicy(notify: notify))
-        .catchError((Object error, StackTrace stack) {
-          if (kDebugMode) debugPrint('Shader sync failed');
-        });
-  }
-
   Future<Player> _initPlayer(
     MpvOutputHost host,
     bool Function() current, {
@@ -5045,58 +4552,14 @@ class PlPlayerController
       opt['autosync'] = autosync;
     }
 
-    final options = IosPlayerOptions.current;
-    final nativeEdr =
-        host.candidate.output == VideoOutputKind.iosEdr && options.useNativeMpv;
-    final nativeSdr =
-        host.candidate.output == VideoOutputKind.texture &&
-        (isLive ? options.includeLive : options.includeSdr);
-    final headless = nativeSdr && onlyPlayAudio.value;
-    final configuration = PlayerConfiguration(
-      vo: nativeSdr && !headless ? 'libmpv' : host.vo,
-      logLevel: kDebugMode ? .warn : .error,
-      options: {
-        ...opt,
-        if (nativeEdr) 'keepaspect': 'no',
-        if (headless) ...{
-          'vid': 'no',
-          'audio-display': 'no',
-        } else if (nativeSdr) ...{
-          'hwdec': IosHdrSurface.hwdecOption(hwdec),
-          'scale': 'bilinear',
-          'dscale': 'bilinear',
-          'dither': 'no',
-          'hdr-compute-peak': 'no',
-          'correct-downscaling': 'no',
-          'linear-downscaling': 'no',
-          'sigmoid-upscaling': 'no',
-        },
-      },
+    if (Platform.isIOS) throw StateError('iOS 仅支持 AVPlayer');
+    final player = await Player.create(
+      configuration: PlayerConfiguration(
+        vo: host.vo,
+        logLevel: kDebugMode ? .warn : .error,
+        options: opt,
+      ),
     );
-    Player player;
-    if (nativeEdr || nativeSdr) {
-      try {
-        player = await IosMpvPlayer.create(
-          owner: _iosMount?.owner ?? _playOwner ?? this,
-          configuration: configuration,
-        );
-      } on Object {
-        if (options.strict || !current()) rethrow;
-        _recordPlaybackFallback(
-          PlaybackFallbackReason.surfaceRejected,
-          detail: 'Swift mpv 初始化失败，保留当前音视频轨道并重试原播放器',
-        );
-        player = await Player.create(
-          configuration: PlayerConfiguration(
-            vo: host.vo,
-            logLevel: configuration.logLevel,
-            options: {...opt, if (nativeEdr) 'keepaspect': 'no'},
-          ),
-        );
-      }
-    } else {
-      player = await Player.create(configuration: configuration);
-    }
 
     try {
       if (!current()) throw StateError('Open superseded');
@@ -5326,7 +4789,6 @@ class PlPlayerController
   void _updatePlaybackState({Duration? position, String? debugLabel}) {
     if (_playerCount == 0 || !hasEngine) return;
     if (_isIosEdrPrerolling) return;
-    _updateIOSPip(position);
     // P8/P9 受控验证不更新原视频的后台通知、进度或历史。
     if (isVerificationSession) return;
     videoPlayerServiceHandler?.onUpdateState(
@@ -5370,7 +4832,6 @@ class PlPlayerController
           playerStatus = .paused;
           _startWakeLockTimer();
           _disableAutoEnterPip();
-          _updateIOSPip();
         }
 
         final PlayerStatus value = playing ? .playing : .paused;
@@ -5419,7 +4880,6 @@ class PlPlayerController
       stream.duration.listen((Duration duration) {
         if (!publish()) return;
         updateDuration(duration);
-        _updateIOSPip();
       }),
       stream.buffer.listen((Duration buffer) {
         if (!publish()) return;
@@ -5575,7 +5035,6 @@ class PlPlayerController
       }
       await _videoPlayerController?.seek(position);
       if (session != _session) return;
-      _updateIOSPip(position);
     } catch (e) {
       if (kDebugMode) debugPrint('seek failed');
     }
@@ -5590,7 +5049,9 @@ class PlPlayerController
 
     final session = _session;
     if (_system case final system?) {
-      await system.setRate(speed);
+      if (isLive) return;
+      if (speed > 4) speed = 4;
+      if (!await system.setRate(speed)) return;
     } else {
       await _videoPlayerController?.setRate(speed);
     }
@@ -5616,7 +5077,6 @@ class PlPlayerController
         (_iosPlayIntentDeferred &&
             (!_iosPrerollPageActive || _iosAudioInterrupted))) {
       ++_iosIntentRevision;
-      _iosPrerollPausedByUser = false;
       _autoPlay = true;
       return;
     }
@@ -5662,7 +5122,6 @@ class PlPlayerController
     if (_isIosEdrPrerolling || _iosPlayIntentDeferred) {
       ++_iosIntentRevision;
       if (!isInterrupt) {
-        _iosPrerollPausedByUser = true;
         _autoPlay = false;
         _iosPlayIntentDeferred = false;
         _iosInterruptSession = null;
@@ -5734,23 +5193,14 @@ class PlPlayerController
   /// source change must not persist an old slider event into the new video.
   Future<bool> applyIosGain(double percent) async {
     if (!IosPlayerOptions.current.separatePlayerGain || !percent.isFinite ||
-        percent < 100 || percent > 300) {
+        percent < 0 || percent > 100) {
       return false;
     }
     final owner = _session;
-    final player = _videoPlayerController;
     final system = _system;
-    if (player != null) {
-      await setVolumeCapped(player, percent / 100);
-    } else if (system != null && percent == 100) {
-      await system.setVolume(1);
-    } else {
-      return false;
-    }
-    if (owner != _session || !identical(player, _videoPlayerController) ||
-        !identical(system, _system)) {
-      return false;
-    }
+    if (system == null) return false;
+    await system.setVolume(percent / 100);
+    if (owner != _session || !identical(system, _system)) return false;
     _appliedIosGain = percent;
     if (!tempPlayerConf) {
       await setting.put(SettingBoxKey.playerVolume, percent);
@@ -6231,7 +5681,6 @@ class PlPlayerController
     _iosAudioSubscriptions.clear();
     _iosPipHandlerOwner = null;
     _iosPipRestoreHandler = null;
-    _iosPipEnterFromEdrHandler = null;
     _iosBackgroundPauseSession = null;
     _iosInterruptSession = null;
     _resetIosPrerollTracking();
@@ -6246,8 +5695,6 @@ class PlPlayerController
     }
     if (Platform.isAndroid) {
       AndroidHelper$ToDart.onUserLeaveHint = null;
-    } else if (Platform.isIOS) {
-      IOSPipHelper.dispose();
     }
     _timer?.cancel();
     // _position.close();

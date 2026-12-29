@@ -37,10 +37,12 @@ import 'package:PiliPlus/pages/webview/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/danmaku.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
@@ -82,6 +84,10 @@ class _LiveRoomPageState extends State<LiveRoomPage>
   late final fullScreenSCWidth = Pref.fullScreenSCWidth;
   PlayOwner get _playOwner => (tag: heroTag, type: null);
   final String heroTag = Utils.generateRandomString(6);
+  final _iosRoute = IosPlayerOptions.current.avPlayerOnly
+      ? IosPlaybackRoute(Get.routing.route!)
+      : null;
+  bool _audioOnly = false;
   @override
   late final LiveRoomController liveController;
   late final PlPlayerController plPlayerController;
@@ -119,6 +125,35 @@ class _LiveRoomPageState extends State<LiveRoomPage>
       plPlayerController.play,
       playOwner: _playOwner,
     );
+    if (!liveController.avPlayerOnly) return;
+    final owner = liveController.videoOwner;
+    plPlayerController.setIosPipHandlers(
+      owner: owner,
+      restore: (system, requestId) async {
+        // iOS can request restoration before the app becomes visible.
+        final elapsed = Stopwatch()..start();
+        while (elapsed.elapsedMilliseconds < 2200) {
+          if (!mounted ||
+              liveController.isClosed ||
+              system.released ||
+              !identical(plPlayerController.systemFor(owner), system) ||
+              system.state.pipRestoreRequestId != requestId ||
+              PlPlayerController.playOwner != _playOwner) {
+            return false;
+          }
+          if (WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed &&
+              plPlayerController.visible &&
+              plPlayerController.isCurrentVideoPage &&
+              playerKey.currentContext != null &&
+              system.ready) {
+            return true;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        }
+        return false;
+      },
+    );
   }
 
   @override
@@ -141,6 +176,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
   }
 
   void _onPushPopupRoute() {
+    _audioOnly = plPlayerController.onlyPlayAudio.value;
     liveController.isPlaying = plPlayerController.playerStatus.isPlaying;
   }
 
@@ -153,9 +189,21 @@ class _LiveRoomPageState extends State<LiveRoomPage>
 
   @override
   void didPopNext() {
-    addObserverMobile(this);
-    _onPopNext();
     super.didPopNext();
+    if (_iosRoute case final route?) {
+      route.resume(routeObserver.exitingTransition, () {
+        if (!mounted ||
+            liveController.isClosed ||
+            plPlayerController.isCloseAll) {
+          return;
+        }
+        addObserverMobile(this);
+        _onPopNext();
+      });
+    } else {
+      addObserverMobile(this);
+      _onPopNext();
+    }
   }
 
   Future<void> _onPopNext() async {
@@ -165,6 +213,13 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     }
     plPlayerController.danmakuController = liveController.danmakuController;
     _setPlayCallBack();
+    if (liveController.avPlayerOnly) {
+      plPlayerController
+        ..onlyPlayAudio.value = _audioOnly
+        ..addStatusLister(playerListener);
+      await liveController.restoreLivePlayer();
+      return;
+    }
     liveController.startService(startDM: false);
     if (plPlayerController.playerStatus.isPlaying &&
         plPlayerController.cid == null) {
@@ -186,16 +241,35 @@ class _LiveRoomPageState extends State<LiveRoomPage>
 
   @override
   void didPushNext() {
+    super.didPushNext();
+    if (_iosRoute?.cover() == false) return;
     removeObserverMobile(this);
     plPlayerController.removeStatusLister(playerListener);
+    _audioOnly = plPlayerController.onlyPlayAudio.value;
+    final opening =
+        liveController.avPlayerOnly &&
+        plPlayerController.systemFor(liveController.videoOwner)?.ready != true;
     liveController
       ..danmakuController?.clear()
       ..stopService()
-      ..isPlaying = plPlayerController.playerStatus.isPlaying;
-    super.didPushNext();
+      ..isPlaying = opening
+          ? liveController.isPlaying ?? true
+          : plPlayerController.playerStatus.isPlaying
+      ..hideLivePlayer();
+  }
+
+  @override
+  void didPop() {
+    super.didPop();
+    _iosRoute?.dispose();
+    liveController.hideLivePlayer();
   }
 
   void playerListener(PlayerStatus status) {
+    if (liveController.avPlayerOnly &&
+        plPlayerController.systemFor(liveController.videoOwner) == null) {
+      return;
+    }
     if (status.isPlaying) {
       liveController
         ..danmakuController?.resume()
@@ -209,12 +283,17 @@ class _LiveRoomPageState extends State<LiveRoomPage>
 
   @override
   void dispose() {
+    _iosRoute?.dispose();
+    liveController.hideLivePlayer();
     removeObserverMobile(this);
     videoPlayerServiceHandler?.onVideoDetailDispose(heroTag);
     if (Platform.isAndroid && !plPlayerController.setSystemBrightness) {
       ScreenBrightnessPlatform.instance.resetApplicationScreenBrightness();
     }
-    PlPlayerController.setPlayCallBack(null);
+    if (!liveController.avPlayerOnly ||
+        PlPlayerController.playOwner == _playOwner) {
+      PlPlayerController.setPlayCallBack(null);
+    }
     plPlayerController
       ..removeStatusLister(playerListener)
       ..dispose();
@@ -294,56 +373,78 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     Widget player = Obx(
       key: playerKey,
       () {
-        if (liveController.isLoaded.value && plPlayerController.isLive) {
-          if (Platform.isIOS) plPlayerController.outputEpoch.value;
+        final avPlayerOnly = liveController.avPlayerOnly;
+        if (Platform.isIOS) plPlayerController.outputEpoch.value;
+        final system = avPlayerOnly
+            ? plPlayerController.systemFor(liveController.videoOwner)
+            : null;
+        if (avPlayerOnly && system == null) {
+          if (liveController.playbackError.value case final message?) {
+            return _livePlaybackError(message);
+          }
+          return const ColoredBox(
+            color: Colors.black,
+            child: PlayerBuffering(),
+          );
+        }
+        if (system != null ||
+            (liveController.isLoaded.value && plPlayerController.isLive)) {
           final roomInfoH5 = liveController.roomInfoH5.value;
           return Stack(
+            key: system == null ? null : ObjectKey(system),
             fit: StackFit.expand,
             children: [
-              PLVideoPlayer(
-                // PLVideoPlayer holds its output for the lifetime of its state.
-                // Rebind a new Swift mpv host after reconnect or audio-only mode.
-                key: IosPlayerOptions.current.reuseFlutterControls
-                    ? ObjectKey(plPlayerController.videoController)
-                    : plPlayerController.iosPresentationEngine == null
-                    ? null
-                    : ValueKey(plPlayerController.iosPresentationEngine),
-                maxWidth: width,
-                maxHeight: height,
-                fill: fill,
-                alignment: alignment,
-                plPlayerController: plPlayerController,
-                headerControl: LiveHeaderControl(
-                  key: liveController.headerKey,
-                  title: roomInfoH5?.roomInfo?.title,
-                  upName: roomInfoH5?.anchorInfo?.baseInfo?.uname,
+              // The session waits for the platform view before it can open.
+              // Keep the same native host when the first frame and controls arrive.
+              if (system != null)
+                if (system.input.audioOnly)
+                  const ColoredBox(color: Colors.black)
+                else
+                  Obx(
+                    () => plPlayerController.iosSurface(
+                      system.buildView(),
+                      alignment: alignment,
+                    ),
+                  ),
+              if (system != null && !system.ready)
+                const ColoredBox(color: Colors.black, child: PlayerBuffering())
+              else
+                PLVideoPlayer(
+                  maxWidth: width,
+                  maxHeight: height,
+                  fill: fill,
+                  alignment: alignment,
                   plPlayerController: plPlayerController,
-                  onSendDanmaku: liveController.onSendDanmaku,
-                  onPlayAudio: liveController.queryLiveUrl,
-                  isPortrait: isPortrait,
-                  liveController: liveController,
-                  onlineWidget: onlineWidget,
-                  onShowRank: _showRank,
+                  headerControl: LiveHeaderControl(
+                    key: liveController.headerKey,
+                    title: roomInfoH5?.roomInfo?.title,
+                    upName: roomInfoH5?.anchorInfo?.baseInfo?.uname,
+                    plPlayerController: plPlayerController,
+                    onSendDanmaku: liveController.onSendDanmaku,
+                    onPlayAudio: liveController.queryLiveUrl,
+                    isPortrait: isPortrait,
+                    liveController: liveController,
+                    onlineWidget: onlineWidget,
+                    onShowRank: _showRank,
+                  ),
+                  bottomControl: BottomControl(
+                    plPlayerController: plPlayerController,
+                    liveRoomCtr: liveController,
+                    onRefresh: liveController.queryLiveUrl,
+                  ),
+                  danmuWidget: !needDm
+                      ? null
+                      : LiveDanmaku(
+                          liveRoomController: liveController,
+                          plPlayerController: plPlayerController,
+                          isFullScreen: isFullScreen,
+                          isPipMode:
+                              plPlayerController.isDesktopPip || isPipMode,
+                          size: Size(width, height),
+                        ),
                 ),
-                bottomControl: BottomControl(
-                  plPlayerController: plPlayerController,
-                  liveRoomCtr: liveController,
-                  onRefresh: liveController.queryLiveUrl,
-                ),
-                danmuWidget: !needDm
-                    ? null
-                    : LiveDanmaku(
-                        liveRoomController: liveController,
-                        plPlayerController: plPlayerController,
-                        isFullScreen: isFullScreen,
-                        isPipMode:
-                            plPlayerController.isDesktopPip || isPipMode,
-                        size: Size(width, height),
-                      ),
-              ),
-              if (liveController.isReconnecting.value &&
-                  !(Platform.isIOS && IosPlayerOptions.current.useControls &&
-                      plPlayerController.iosPresentationEngine != null))
+              if ((system == null || system.ready) &&
+                  liveController.isReconnecting.value)
                 const IgnorePointer(
                   child: ColoredBox(
                     color: Colors.black26,
@@ -393,12 +494,6 @@ class _LiveRoomPageState extends State<LiveRoomPage>
             bottom: 25,
             width: fullScreenSCWidth,
             child: Obx(() {
-              if (Platform.isIOS && IosPlayerOptions.current.useControls) {
-                plPlayerController.outputEpoch.value;
-                if (plPlayerController.iosPresentationEngine != null) {
-                  return const SizedBox.shrink();
-                }
-              }
               final item = liveController.fsSC.value;
               if (item == null) {
                 return const SizedBox.shrink();
@@ -454,6 +549,46 @@ class _LiveRoomPageState extends State<LiveRoomPage>
       canPop: !isFullScreen && !plPlayerController.isDesktopPip,
       onPopInvokedWithResult: plPlayerController.onPopInvokedWithResult,
       child: player,
+    );
+  }
+
+  Widget _livePlaybackError(String message) {
+    return ColoredBox(
+      color: Colors.black,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white),
+            ),
+            Wrap(
+              children: [
+                TextButton(
+                  onPressed: liveController.queryLiveUrl,
+                  child: const Text('重新加载'),
+                ),
+                if (plPlayerController.onlyPlayAudio.value)
+                  TextButton(
+                    onPressed: () {
+                      plPlayerController.onlyPlayAudio.value = false;
+                      liveController.queryLiveUrl();
+                    },
+                    child: const Text('返回视频'),
+                  ),
+                if (isFullScreen)
+                  TextButton(
+                    onPressed: () =>
+                        plPlayerController.triggerFullScreen(status: false),
+                    child: const Text('退出全屏'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1165,7 +1300,10 @@ class _LiveDanmakuState extends State<LiveDanmaku> {
   @override
   void dispose() {
     if (_adapter case final adapter?) {
-      if (identical(widget.liveRoomController.danmakuController, adapter.controller)) {
+      if (identical(
+        widget.liveRoomController.danmakuController,
+        adapter.controller,
+      )) {
         widget.liveRoomController.danmakuController = null;
       }
       if (identical(plPlayerController.danmakuController, adapter.controller)) {
@@ -1199,8 +1337,10 @@ class _LiveDanmakuState extends State<LiveDanmaku> {
       }
       adapter.updateOption(option);
       return Obx(() {
-        adapter.show(enabled: plPlayerController.enableShowLiveDanmaku.value,
-          opacity: plPlayerController.danmakuOpacity.value);
+        adapter.show(
+          enabled: plPlayerController.enableShowLiveDanmaku.value,
+          opacity: plPlayerController.danmakuOpacity.value,
+        );
         return const SizedBox.shrink();
       });
     }

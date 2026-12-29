@@ -8,7 +8,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
-import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_tracks.dart';
 import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -36,24 +36,13 @@ TrackSelection select({
 );
 
 void main() {
-  test('system SDR is independent of HDR display and requires the native presentation stack', () {
-    const native = IosPlayerOptions(IosPlayerStage.native);
-    expect(native.preferSystemSdr, isTrue);
-    for (final rollback in const [
-      IosPlayerOptions(IosPlayerStage.legacy),
-      IosPlayerOptions(IosPlayerStage.engines),
-      IosPlayerOptions(IosPlayerStage.native, controls: false),
-      IosPlayerOptions(IosPlayerStage.native, sdr: false),
-      IosPlayerOptions(IosPlayerStage.native, systemSdr: false),
-      IosPlayerOptions(IosPlayerStage.native, swiftTransport: false),
-    ]) {
-      expect(rollback.preferSystemSdr, isFalse);
-    }
+  test('AVPlayer SDR does not require HDR display support', () {
+    expect(SystemSdr.canProbe(select(codec: 'av01'), screen), isTrue);
     expect(SystemSdr.canProbe(select(), screen), isTrue);
     for (final item in [
       select(id: 125),
       select(id: 126),
-      select(codec: 'av01'),
+      select(codec: 'vp09'),
       select(transfer: 16),
       select(transfer: 18),
     ]) {
@@ -63,9 +52,6 @@ void main() {
       SystemSdr.canProbe(select(), PlaybackCapabilities.windowsDesktop),
       isFalse,
     );
-    final gain = PlaybackPolicy.matchingIosMpv(select(), screen);
-    expect(gain?.output, VideoOutputKind.texture);
-    expect(gain?.track?.video.id, 80);
     for (final backend in [
       PlaybackBackend.avPlayerFormal,
       PlaybackBackend.avPlayerVerification,
@@ -84,40 +70,43 @@ void main() {
     }
   });
 
-  test('system SDR skips episodes, expired sources and lossless audio', () {
-    DashTrackSource track(int id, String codec) => DashTrackSource(
-      id: id,
-      codecid: 7,
-      codec: codec,
-      bandwidth: 65536,
-      initialization: '0-300',
-      indexRange: '301-355',
-      frameRate: 25,
-      uris: [Uri.https('test.bilivideo.com', '/path')],
-    );
-    DashSource source({
-      int? episode,
-      String codec = 'mp4a.40.2',
-      bool valid = true,
-    }) => DashSource(
-      playbackId: 1,
-      cid: 1,
-      epId: episode,
-      duration: const Duration(seconds: 2),
-      video: track(80, 'avc1.64000B'),
-      audio: track(30280, codec),
-      isSessionValid: () => valid,
-      renewPair: () async => throw StateError('unexpected renewal'),
-    );
-    expect(SystemSdr.acceptsSource(select(), source()), isTrue);
-    for (final blocked in [
-      source(episode: 1),
-      source(codec: 'fLaC'),
-      source(valid: false),
-    ]) {
-      expect(SystemSdr.acceptsSource(select(), blocked), isFalse);
-    }
-  });
+  test(
+    'SDR accepts episodes, lossless and E-AC-3 but rejects expired sources',
+    () {
+      DashTrackSource track(int id, String codec) => DashTrackSource(
+        id: id,
+        codecid: 7,
+        codec: codec,
+        bandwidth: 65536,
+        initialization: '0-300',
+        indexRange: '301-355',
+        frameRate: 25,
+        uris: [Uri.https('test.bilivideo.com', '/path')],
+      );
+      DashSource source({
+        int? episode,
+        String codec = 'mp4a.40.2',
+        bool valid = true,
+      }) => DashSource(
+        playbackId: 1,
+        cid: 1,
+        epId: episode,
+        duration: const Duration(seconds: 2),
+        video: track(80, 'avc1.64000B'),
+        audio: track(30280, codec),
+        isSessionValid: () => valid,
+        renewPair: () async => throw StateError('unexpected renewal'),
+      );
+      bool accepts(DashSource value) =>
+          SystemTracks.acceptsSource(select(), screen, value, audioOnly: false);
+      expect(accepts(source()), isTrue);
+      expect(accepts(source(episode: 1)), isTrue);
+      expect(accepts(source(codec: 'fLaC')), isTrue);
+      expect(accepts(source(codec: 'ec-3')), isTrue);
+      expect(accepts(source(codec: 'opus')), isFalse);
+      expect(accepts(source(valid: false)), isFalse);
+    },
+  );
   test(
     'AVC SPS VUI identifies 709 without colr and rejects missing evidence',
     () {
@@ -224,29 +213,22 @@ void main() {
       }
       final formal = input();
       expect(formal.sdrCaptureRate, 25);
-      List<VideoOutputKind> routes({
-        TrackSelection? selection,
-        bool live = false,
-        bool audio = false,
-        bool enabled = true,
-      }) => PlaybackPolicy.candidates(
-        selection ?? select(),
-        screen,
-        systemInput: formal,
-        enableSystemSdr: enabled,
-        live: live,
-        audioOnly: audio,
-      ).map((item) => item.output).toList();
-      const mpv = [VideoOutputKind.texture];
-      expect(routes(), [VideoOutputKind.avPlayerLayer, ...mpv]);
-      expect(routes(enabled: false), mpv);
-      expect(routes(live: true), mpv);
-      expect(routes(audio: true), mpv);
-      expect(routes(selection: select(codec: 'avc1.4d002a')), mpv);
-      expect(routes(selection: select(width: 1920)), mpv);
+      bool matches(TrackSelection track) =>
+          SystemTracks.matches(track, screen, formal);
+      expect(matches(select()), isTrue);
+      expect(
+        SystemTracks.candidate(select(), input: formal).output,
+        VideoOutputKind.avPlayerLayer,
+      );
+      expect(matches(select(codec: 'avc1.4d002a')), isFalse);
+      expect(matches(select(width: 1920)), isFalse);
+      expect(
+        SystemTracks.matches(select(), screen, formal, audioCodec: 'fLaC'),
+        isFalse,
+      );
       await formal.dispose();
       expect(formal.sdrCaptureRate, isNull);
-      expect(routes(), mpv);
+      expect(matches(select()), isFalse);
     },
   );
 }

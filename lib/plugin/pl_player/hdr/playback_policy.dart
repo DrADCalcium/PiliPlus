@@ -1,6 +1,4 @@
 import 'package:PiliPlus/plugin/pl_player/hdr/dolby_playback.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
-import 'package:PiliPlus/plugin/pl_player/hdr/system_sdr.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/verification_matrix.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -79,6 +77,7 @@ class PlaybackCapabilities {
     this.iosMajor,
     this.edrAvailable,
     this.avPlayerEligible,
+    this.dolbyVision = false,
     this.nativeProfiles = const {},
     this.mappedProfiles = const {},
     this.trialProfiles = const {},
@@ -97,6 +96,7 @@ class PlaybackCapabilities {
   final int? iosMajor;
   final bool? edrAvailable;
   final bool? avPlayerEligible;
+  final bool dolbyVision;
 
   /// 由验证矩阵或受控入口提供的已记录 Profile。仅用于展示与能力版本，
   /// 不能替代精确矩阵或正式输入来放行自动 AVPlayer 路线。
@@ -136,6 +136,7 @@ class PlaybackCapabilities {
       'eligible=${avPlayerEligible ?? "-"}',
       'pq=${pq ? 1 : 0}',
       'hlg=${hlg ? 1 : 0}',
+      'dv=${dolbyVision ? 1 : 0}',
       'native=${native.join(",")}',
       'mapped=${mapped.join(",")}',
       if (verificationEnvironment case final environment?)
@@ -230,158 +231,23 @@ class PlaybackCandidate {
   PlaybackEngine get engine => output.engine;
 }
 
-/// Order only outputs for the selected representation. Selecting another
-/// quality or changing the audio stream is a separate user/policy decision.
+/// Non-iOS playback. iOS builds select and validate AVPlayer inputs through
+/// SystemTracks before constructing a single candidate.
 abstract final class PlaybackPolicy {
-  static bool _isFormalSystemInput(
-    SystemPlaybackInput input,
-    VerificationContainer container,
-  ) {
-    if (container != VerificationContainer.hlsFmp4) return false;
-    if (input.isLocalVerification) return false;
-    if (input is! RegisteredManifestSystemInput) return false;
-    try {
-      final args = input.channelArguments;
-      final manifest = args['manifestUrl'];
-      return manifest is String && manifest.isNotEmpty;
-    } on Object {
-      // 传输层关闭或清单登记失效后不能再作为自动系统路线的输入。
-      return false;
-    }
-  }
-
-  /// Enabling additional gain must not change quality, HDR transfer or
-  /// Dolby mapping. Never silently substitute a base layer for a dynamic track.
-  static PlaybackCandidate? matchingIosMpv(
-    TrackSelection track,
-    PlaybackCapabilities capabilities,
-  ) {
-    if (SystemSdr.canProbe(track, capabilities)) {
-      return PlaybackCandidate(track, VideoOutputKind.texture);
-    }
-    return candidates(track, capabilities).where((candidate) =>
-        candidate.output == VideoOutputKind.iosEdr &&
-        candidate.dolbyMode == track.dolbyMode).firstOrNull;
-  }
-
   static Iterable<PlaybackCandidate> candidates(
     TrackSelection? track,
     PlaybackCapabilities capabilities, {
-    SystemPlaybackInput? systemInput,
-    VerificationContainer? systemContainer,
-    bool enableSystemHdr = false,
-    bool enableSystemSdr = false,
     bool audioOnly = false,
     bool live = false,
   }) sync* {
-    if (track != null && !track.requiresHdrOutput && !audioOnly && !live &&
-        enableSystemSdr && systemInput != null &&
-        _isFormalSystemInput(systemInput, systemContainer ?? VerificationContainer.hlsFmp4) &&
-        SystemSdr.confirmedInput(track, capabilities, systemInput)) {
-      yield PlaybackCandidate(
-        track, VideoOutputKind.avPlayerLayer,
-        systemInput: systemInput,
-        verificationContainer: VerificationContainer.hlsFmp4,
-      );
-    }
+    if (capabilities.iosMajor != null) return;
     if (track == null || audioOnly || live || !track.requiresHdrOutput) {
       yield PlaybackCandidate(track, VideoOutputKind.texture);
       return;
     }
+    if (!capabilities.windows) return;
     final mode = track.dolbyMode;
     if (mode == null && TrackSelection.dolby(track.video)) return;
-    if (capabilities.windows) {
-      // The Windows host checks mapping and handles display changes itself.
-      yield PlaybackCandidate(
-        track,
-        VideoOutputKind.windowsD3d11,
-        dolbyMode: mode,
-      );
-      return;
-    }
-    // Windows can validate a missing transfer behind its hidden surface.
-    // Do not offer such a provisional base layer on Apple.
-    if (mode != null &&
-        mode != DolbyPlayback.profile5 &&
-        track.metadata?.hasVerifiedBaseLayer != true) {
-      return;
-    }
-    if (mode == null && enableSystemHdr && systemInput != null &&
-        _isFormalSystemInput(systemInput, systemContainer ?? VerificationContainer.hlsFmp4) &&
-        SystemHdr.confirmedInput(track, capabilities, systemInput)) {
-      yield PlaybackCandidate(
-        track, VideoOutputKind.avPlayerLayer,
-        systemInput: systemInput,
-        verificationContainer: VerificationContainer.hlsFmp4,
-      );
-    }
-    if (mode != null && !mode.useBaseLayer) {
-      final container = systemContainer ?? VerificationContainer.hlsFmp4;
-      if (systemInput != null &&
-          _isFormalSystemInput(systemInput, container) &&
-          capabilities.allowsNative(mode, container: container)) {
-        yield PlaybackCandidate(
-          track,
-          VideoOutputKind.avPlayerLayer,
-          dolbyMode: mode,
-          systemInput: systemInput,
-          verificationContainer: container,
-        );
-      }
-    }
-    // iOS 15 及以下不开放 mpv EDR；已通过精确验证的系统路线仍可单独使用。
-    if (!capabilities.canUseEdr) return;
-    if (mode == null) {
-      final supported = switch (track.metadata?.transfer) {
-        18 => capabilities.hlg,
-        16 || null => capabilities.pq,
-        _ => false,
-      };
-      if (supported) {
-        yield PlaybackCandidate(track, VideoOutputKind.iosEdr);
-      }
-      return;
-    }
-    if (mode.transfer == 'pq' ? !capabilities.pq : !capabilities.hlg) return;
-    final mpvContainer =
-        capabilities.container ?? VerificationContainer.dashFmp4;
-    final modeStatus = capabilities.mappingStatus(
-      mode,
-      container: mpvContainer,
-    );
-    // 动态映射明确失败时不能再用试播集合重试同一模式，但可以继续评估
-    // 本轨道带真实兼容层证据的基础层；具体放行条件见下方基础层判断。
-    if (!mode.useBaseLayer &&
-        modeStatus != VerificationStatus.failed &&
-        (modeStatus == VerificationStatus.verified ||
-            capabilities.trialProfiles.contains(mode))) {
-      yield PlaybackCandidate(track, VideoOutputKind.iosEdr, dolbyMode: mode);
-    }
-    final base = mode.useBaseLayer ? mode : mode.baseFallback;
-    if (base == null) return;
-    final metadata = track.metadata;
-    final hasBaseEvidence =
-        mode != DolbyPlayback.profile5 &&
-        metadata?.hasVerifiedBaseLayer == true &&
-        switch (base) {
-          DolbyPlayback.hdr10 => metadata!.isHdr10Compatible,
-          DolbyPlayback.hlg => metadata!.isHlgCompatible,
-          _ => false,
-        };
-    if (!hasBaseEvidence) return;
-    final baseStatus = capabilities.mappingStatus(
-      base,
-      container: mpvContainer,
-    );
-    // 基础层自身明确失败时永不作为候选。动态映射未明确失败时，只要基础层
-    // 未被明确否决就允许遮罩试播，最终仍由运行期真实输出证据确认；动态
-    // 映射明确失败时，只可独立尝试矩阵明确验证通过的兼容层。
-    final baseAllowed =
-        baseStatus != VerificationStatus.failed &&
-        (modeStatus != VerificationStatus.failed ||
-            baseStatus == VerificationStatus.verified);
-    if (baseAllowed) {
-      yield PlaybackCandidate(track, VideoOutputKind.iosEdr, dolbyMode: base);
-    }
+    yield PlaybackCandidate(track, VideoOutputKind.windowsD3d11, dolbyMode: mode);
   }
 }

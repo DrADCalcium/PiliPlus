@@ -19,13 +19,8 @@ on:
         description: Use the Intel macOS 26 runner when Apple Silicon is busy
         type: boolean
         default: false
-      player:
-        description: Internal iOS player stage (never used by tagged builds)
-        type: choice
-        options: [legacy, hdr, transport, engines, overlays, native, flutter]
-        default: flutter
       simulator:
-        description: Check SDR, audio and separate video players in the iOS Simulator
+        description: Check AVPlayer video, audio, speed changes and Flutter controls on iOS
         type: boolean
         default: false
 
@@ -63,23 +58,13 @@ jobs:
       - name: Test iOS player adapter
         run: >-
           flutter test --no-pub
-          test/plugin/pl_player/ios_native
-          test/plugin/pl_player/ios_surface_test.dart
-          test/plugin/pl_player/backend_feature_bounds_test.dart
-          test/plugin/pl_player/windows_geometry_test.dart
-          test/plugin/pl_player/ios_hdr_mapping_test.dart
-          test/plugin/pl_player/ios_mpv_output_host_test.dart
-          test/plugin/pl_player/ios_preroll_test.dart
-          test/plugin/pl_player/playback_report_test.dart
-          test/plugin/pl_player/recovery_ledger_test.dart
-          test/pages/video/ios_video_mask_test.dart
-          test/pages/video/download_selection_test.dart
+          test/plugin/pl_player
+          test/pages/video
+          test/pages/live_room
 
       - name: Build iOS
-        env:
-          PLAYER_STAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.player || 'legacy' }}
         run: |
-          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --dart-define="PILI_IOS_PLAYER=$PLAYER_STAGE" --no-pub
+          flutter build ios --release --no-codesign --dart-define-from-file=pili_release.json --no-pub
           bash tool/check_ios_player.sh build/ios/iphoneos/Runner.app
           ln -sf ./build/ios/iphoneos Payload
           # make AltSign happy...
@@ -115,5 +100,3 @@ jobs:
           flutter-version-file: pubspec.yaml
       - run: flutter pub get --enforce-lockfile
       - run: bash tool/ios_player_smoke.sh
-        env:
-          PLAYER_STAGE: ${{ inputs.player == 'flutter' && 'flutter' || 'native' }}

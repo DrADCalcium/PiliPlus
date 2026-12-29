@@ -17,9 +17,9 @@ def prepare(host: Path) -> None:
         "widgets/app_bar_ani.dart", "widgets/common_btn.dart",
         "widgets/play_pause_btn.dart", "models/play_status.dart",
         "ios_native/foreground_recovery.dart",
-        "ios_native/mpv_player.dart", "ios_native/player_wire.dart", "ios_native/options.dart",
-        "ios_native/playback_route.dart", "ios_native/presentation.dart", "output/subtitle_clock.dart",
-        "ios_native/sdr_output.dart", "ios_native/viewport.dart", "ios_native/native_dash.dart",
+        "ios_native/player_wire.dart", "ios_native/options.dart",
+        "ios_native/playback_route.dart", "output/subtitle_clock.dart",
+        "ios_native/viewport.dart", "ios_native/native_dash.dart",
         "hdr/diagnostics_sanitizer.dart", "hdr/hevc_color.dart",
         "hdr/avc_color.dart", "hdr/nal_reader.dart",
         "output/system_input.dart", "output/system_player.dart",
@@ -34,6 +34,8 @@ def prepare(host: Path) -> None:
                             "package:player_smoke/play_icon.dart")
         dart = dart.replace("package:PiliPlus/common/widgets/view_safe_area.dart",
                             "package:player_smoke/view_safe_area.dart")
+        dart = dart.replace("import 'ios_player_flutter_controls.dart';",
+                            "import 'package:player_smoke/ios_player_flutter_controls.dart';")
         target.write_text(dart, encoding="utf-8")
 
     if host.resolve() == root:
@@ -51,7 +53,7 @@ def prepare(host: Path) -> None:
     for path in ("assets/images/loading.webp", "assets/images/loading.png"):
         shutil.copyfile(root / path, host / path)
     deps = {"flutter": {"sdk": "flutter"}}
-    for name in ("material_ui", "media_kit", "media_kit_video", "media_kit_native_event_loop", "media_kit_libs_ios_video"):
+    for name in ("material_ui", "piliplus_avplayer"):
         uri = urljoin(config.as_uri(), packages[name]["rootUri"])
         deps[name] = {"path": url2pathname(urlparse(uri).path)}
     spec = {
@@ -59,7 +61,6 @@ def prepare(host: Path) -> None:
         "environment": {"sdk": f"^{language}.0"},
         "flutter": {"uses-material-design": True, "assets": ["assets/images/paycoins/", "assets/images/loading.webp", "assets/images/loading.png"]},
         "dependencies": deps,
-        "dependency_overrides": {"media_kit": deps["media_kit"]},
     }
     (host / "pubspec.yaml").write_text(json.dumps(spec, indent=2), encoding="utf-8")
 

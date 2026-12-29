@@ -12,6 +12,8 @@ mixin _LiveDataMixin on GetxController {
 
   DanmakuController<DanmakuExtra>? danmakuController;
   PlPlayerController get plPlayerController;
+  final videoOwner = Object();
+  final avPlayerOnly = IosPlayerOptions.current.avPlayerOnly;
 
   late final RxBool isPortrait = false.obs;
   late final roomInfoH5 = Rxn<RoomInfoH5Data>();

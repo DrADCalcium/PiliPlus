@@ -1,5 +1,5 @@
-name: media_kit_libs_ios_video
-description: PiliPlus iOS libmpv distribution and native HDR surface.
+name: piliplus_avplayer
+description: PiliPlus AVPlayer playback, PiP and local HLS transport for iOS.
 version: 1.1.4
 publish_to: none
 
@@ -15,4 +15,4 @@ flutter:
   plugin:
     platforms:
       ios:
-        pluginClass: MediaKitHdrPlugin
+        pluginClass: PiliPlusAVPlayerPlugin

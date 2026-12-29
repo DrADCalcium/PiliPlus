@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:PiliPlus/plugin/pl_player/hdr/avc_color.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/hevc_color.dart';
 
+part 'fmp4_av1.dart';
+part 'fmp4_audio.dart';
 part 'fmp4_binary.dart';
 part 'fmp4_init.dart';
 part 'fmp4_segment.dart';
@@ -88,6 +90,8 @@ final class Fmp4Track {
     this.sampleRate,
     this.channelCount,
     this.audioObjectType,
+    this._av1,
+    this._ec3,
     this.dolbyCompatibilityBrand,
     required this.defaultSampleDuration,
     required this.defaultSampleSize,
@@ -171,7 +175,7 @@ final class Fmp4Track {
   /// `colr` 中的全范围标记，未知时为 null。
   final bool? fullRange;
 
-  /// 视频位深，来自 HEVC 解码配置。
+  /// 视频位深或音频样本宽度。FLAC 取自 STREAMINFO，E-AC-3 无 PCM 位深。
   final int? bitDepth;
 
   /// 音频采样率，非音频轨道时为 null。
@@ -180,7 +184,13 @@ final class Fmp4Track {
   /// 音频声道数，非音频轨道时为 null。
   final int? channelCount;
 
-  /// 音频对象类型，例如 AAC-LC 为 2。
+  final _Av1Config? _av1;
+  final _Ec3Config? _ec3;
+
+  /// E-AC-3 JOC 的 complexity_index_type_a，不等于基础声道数。
+  int? get jocComplexity => _ec3?.joc;
+
+  /// MPEG-4 音频对象类型，例如 AAC-LC 为 2。FLAC、E-AC-3 为 null。
   final int? audioObjectType;
 
   /// 杜比视界兼容品牌，例如 `db1p` 或 `db4h`。
@@ -195,7 +205,7 @@ final class Fmp4Track {
   /// 初始化段声明的默认样本标志。
   final int defaultSampleFlags;
 
-  /// 样本长度字段字节数。
+  /// AVC/HEVC 的 NAL 长度字段字节数。AV1、FLAC、E-AC-3 不使用此字段。
   final int lengthSize;
 
   /// 音频轨首分片确认后的统一单帧时长；未确认或样本时长不一致时为 null。
@@ -225,13 +235,18 @@ final class Fmp4Track {
     return (ticks * 1000000 + timescale ~/ 2) ~/ timescale;
   }
 
-  Fmp4Track _withSegments(List<Fmp4Segment> newSegments) => Fmp4Track._(
+  Fmp4Track _withSegments(
+    List<Fmp4Segment> newSegments,
+    _ColorInfo? av1Color,
+  ) => Fmp4Track._(
+    av1: _av1,
+    ec3: _ec3,
     initBytes: initBytes,
     timescale: timescale,
     segments: newSegments,
-    codec: codec,
+    codec: av1Color == null ? codec : _av1!.codec(av1Color),
     supplementalCodec: supplementalCodec,
-    videoRange: videoRange,
+    videoRange: av1Color == null ? videoRange : 'SDR',
     dolbyProfile: dolbyProfile,
     compatibilityId: compatibilityId,
     width: width,
@@ -247,10 +262,10 @@ final class Fmp4Track {
     rpuPresentFlag: rpuPresentFlag,
     elPresentFlag: elPresentFlag,
     blPresentFlag: blPresentFlag,
-    colorPrimaries: colorPrimaries,
-    transferCharacteristics: transferCharacteristics,
-    matrixCoefficients: matrixCoefficients,
-    fullRange: fullRange,
+    colorPrimaries: av1Color?.primaries ?? colorPrimaries,
+    transferCharacteristics: av1Color?.transfer ?? transferCharacteristics,
+    matrixCoefficients: av1Color?.matrix ?? matrixCoefficients,
+    fullRange: av1Color?.fullRange ?? fullRange,
     bitDepth: bitDepth,
     sampleRate: sampleRate,
     channelCount: channelCount,
@@ -349,9 +364,9 @@ Future<Fmp4Track> inspectFmp4({
     List<Fmp4Segment>.unmodifiable(provisional),
     sidx.earliestPresentationTime,
   );
-  final first = await validateFmp4Segment(
+  final (first, av1Color) = await _validateSegmentData(
     track,
-    track.segments.first,
+    0,
     read: read,
     cancelled: cancelled,
   );
@@ -362,7 +377,10 @@ Future<Fmp4Track> inspectFmp4({
       _shiftSegmentPts(segment, shift),
   ];
   _checkCancelled(cancelled);
-  return track._withSegments(List<Fmp4Segment>.unmodifiable(confirmedSegments));
+  return track._withSegments(
+    List<Fmp4Segment>.unmodifiable(confirmedSegments),
+    av1Color,
+  );
 }
 
 /// 逐段校验一个尚未交付的分片，必须读取真实 moof/mdat 头部确认。
@@ -381,7 +399,7 @@ Future<Fmp4Segment> validateFmp4Segment(
   if (index < 0) {
     throw const Fmp4Exception('分片范围与轨道索引不匹配');
   }
-  final result = await _validateSegmentData(
+  final (result, _) = await _validateSegmentData(
     track,
     index,
     read: read,

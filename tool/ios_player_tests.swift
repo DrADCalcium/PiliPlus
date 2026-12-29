@@ -518,6 +518,41 @@ struct PlayerTests {
     lease.close()
     lease.close()
     let network = raw
+    // Match the Dart master writer across all supported audio declarations.
+    func checkMaster(_ value: String, accepted: Bool) throws {
+      var variants = lists
+      variants["master.m3u8"] = value
+      raw["manifests"] = variants
+      defer { raw = network }
+      do {
+        try open().close()
+        precondition(accepted, "accepted invalid master")
+      } catch is DashError {
+        precondition(!accepted, "rejected valid master")
+      }
+    }
+    for (codec, channels) in [("fLaC", "2"), ("ec-3", "6"), ("ec-3", "16/JOC"),
+                              ("ec-3", "255/JOC"), ("fLaC", "8")] {
+      let value = master.replacingOccurrences(of: "mp4a.40.2", with: codec)
+        .replacingOccurrences(of: ",URI=", with: ",CHANNELS=\"\(channels)\",URI=")
+      try checkMaster(value, accepted: true)
+    }
+    for channels in ["0", "9", "0/JOC", "256/JOC", "6/OTHER", "1\n", ""] {
+      let value = master.replacingOccurrences(of: ",URI=", with: ",CHANNELS=\"\(channels)\",URI=")
+      try checkMaster(value, accepted: false)
+    }
+    func listening(_ codec: String) -> String {
+      "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=102400,CODECS=\"\(codec)\"\naudio.m3u8\n"
+    }
+    for codec in ["mp4a.40.1", "mp4a.40.2", "mp4a.40.3", "mp4a.40.4",
+                  "mp4a.40.5", "mp4a.40.29", "fLaC", "ec-3"] {
+      try checkMaster(listening(codec), accepted: true)
+    }
+    for codec in ["mp4a.40.0", "mp4a.40.6", "mp4a.40.30", "hvc1", "fLaC,ec-3"] {
+      try checkMaster(listening(codec), accepted: false)
+    }
+    try checkMaster(listening("ec-3").replacingOccurrences(of: "audio.m3u8", with: "video.m3u8"),
+                    accepted: false)
     raw["offline"] = true
     do { try open().close(); preconditionFailure("mixed transport") } catch is DashError {}
     for (name, file) in [("video","pq"), ("audio","aac")] {

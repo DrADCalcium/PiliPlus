@@ -3,13 +3,11 @@ import AVFoundation
 import Flutter
 import UIKit
 
-/// Only wraps player surfaces which explicitly request native geometry.
-/// Old host views retain their old layout and layer ownership.
+/// Native geometry for AVPlayerLayer under the Flutter controls.
 final class VideoViewport: UIView {
   private static let active = NSMapTable<NSNumber, VideoViewport>.strongToWeakObjects()
   private let content: UIView
   private let key: NSNumber
-  private var startup: PlayerStartupMask?
   private(set) var geometry = VideoGeometry()
   private var videoSize: CGSize = .zero
   var zoomChanged: ((Bool) -> Void)?
@@ -18,11 +16,7 @@ final class VideoViewport: UIView {
 
   static func wrap(_ view: UIView, args: Any?) -> UIView {
     guard let id = (args as? [String: Any])?["viewport"] as? NSNumber, id.intValue > 0 else { return view }
-    let viewport = VideoViewport(key: id, content: view)
-    if let mask = (args as? [String: Any])?["startup"] as? PlayerMap {
-      viewport.showStartup(mask)
-    }
-    return viewport
+    return VideoViewport(key: id, content: view)
   }
 
   static func register(_ messenger: FlutterBinaryMessenger) -> FlutterMethodChannel {
@@ -41,8 +35,6 @@ final class VideoViewport: UIView {
         current.geometry.shrink = args["shrink"] as? Bool == true
         current.geometry.align = CGPoint(x: args["x"] as? Double ?? 0, y: args["y"] as? Double ?? 0)
         current.setNeedsLayout()
-      case "startup": current.showStartup(args)
-      case "isMasked": return result(current.startup != nil)
       case "reset": current.reset()
       case "pinch":
         guard let factor = args["factor"] as? Double else { return result(false) }
@@ -72,21 +64,6 @@ final class VideoViewport: UIView {
   }
 
   required init?(coder: NSCoder) { nil }
-
-  private func showStartup(_ args: PlayerMap) {
-    guard args.flag("visible") else {
-      startup?.removeFromSuperview()
-      startup = nil
-      return
-    }
-    if startup == nil {
-      let mask = PlayerStartupMask()
-      mask.frame = bounds
-      addSubview(mask)
-      startup = mask
-    }
-    startup?.update(args)
-  }
 
   func setVideoSize(_ size: CGSize) {
     guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
@@ -154,7 +131,6 @@ final class VideoViewport: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     guard bounds.width > 0, bounds.height > 0 else { return }
-    startup?.frame = bounds
     if geometry.viewport != bounds.size || geometry.source != videoSize {
       stopRestore(resumeFromPresentation: false)
     }
@@ -164,8 +140,7 @@ final class VideoViewport: UIView {
     let rect = geometry.frame
     let targetWidth = geometry.swapped ? rect.height : rect.width
     let targetHeight = geometry.swapped ? rect.width : rect.height
-    // Bound the drawable size to the visible display. Pinching or animating
-    // the controls must not allocate a new Metal swapchain on every move.
+    // Keep layer bounds stable during pinch and restore animations.
     let size = geometry.swapped
       ? CGSize(width: bounds.height, height: bounds.width) : bounds.size
     let transform = CGAffineTransform(scaleX: geometry.flipX ? -1 : 1, y: geometry.flipY ? -1 : 1)

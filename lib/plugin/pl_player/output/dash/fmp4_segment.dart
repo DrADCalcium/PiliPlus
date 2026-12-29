@@ -34,6 +34,7 @@ final class _FragmentResult {
     required this.independent,
     required this.sampleCount,
     required this.uniformDuration,
+    required this.firstSampleSize,
   });
 
   final int sequenceNumber;
@@ -44,6 +45,7 @@ final class _FragmentResult {
   final bool independent;
   final int sampleCount;
   final int? uniformDuration;
+  final int firstSampleSize;
 }
 
 _SidxInfo _parseIndex(
@@ -245,7 +247,7 @@ Fmp4Segment _shiftSegmentPts(Fmp4Segment segment, int shift) {
   );
 }
 
-Future<Fmp4Segment> _validateSegmentData(
+Future<(Fmp4Segment, _ColorInfo?)> _validateSegmentData(
   Fmp4Track track,
   int index, {
   required Future<Uint8List> Function(int start, int end) read,
@@ -445,17 +447,55 @@ Future<Fmp4Segment> _validateSegmentData(
   if (!result.independent) {
     throw const Fmp4Exception('分片起始不是独立关键帧');
   }
-  return Fmp4Segment(
-    start: expected.start,
-    end: expected.end,
-    pts: result.minPts,
-    duration: result.duration,
-    independent: result.independent,
-    dts: result.decodeTime,
-    sequenceNumber: result.sequenceNumber,
-    sampleCount: result.sampleCount,
-    sampleDuration: result.uniformDuration,
-    confirmed: true,
+  // Bound the extra read to this sample, including when mdat is very large.
+  _ColorInfo? av1Color;
+  final limit = switch (track.sampleEntry) {
+    'av01' => 1024,
+    'fLaC' => 8,
+    'ec-3' => 6,
+    _ => 0,
+  };
+  if (limit > 0) {
+    final size = result.firstSampleSize;
+    final from = mdatBox.payloadStart;
+    final end = from + size.clamp(0, limit);
+    await ensure(end);
+    final prefix = Uint8List.sublistView(buffer, from, end);
+    switch (track.sampleEntry) {
+      case 'av01':
+        final sequence = _av1Sequence(track._av1!, prefix, size, sample: true);
+        av1Color = _mergeColor(
+          _ColorInfo(
+            primaries: track.colorPrimaries,
+            transfer: track.transferCharacteristics,
+            matrix: track.matrixCoefficients,
+            fullRange: track.fullRange,
+          ),
+          sequence,
+        );
+        if (_videoRangeFromTransfer(av1Color?.transfer) != 'SDR') {
+          throw const Fmp4Exception('AV1 缺少明确的 SDR 色彩声明');
+        }
+      case 'fLaC':
+        _validateFlacFrame(track, prefix);
+      case 'ec-3':
+        _validateEc3Frame(track, prefix, size);
+    }
+  }
+  return (
+    Fmp4Segment(
+      start: expected.start,
+      end: expected.end,
+      pts: result.minPts,
+      duration: result.duration,
+      independent: result.independent,
+      dts: result.decodeTime,
+      sequenceNumber: result.sequenceNumber,
+      sampleCount: result.sampleCount,
+      sampleDuration: result.uniformDuration,
+      confirmed: true,
+    ),
+    av1Color,
   );
 }
 
@@ -545,8 +585,7 @@ _FragmentResult _parseMoof(
     throw const Fmp4Exception('暂不支持空轨道片段');
   }
   final decodeTime = _parseTfdt(reader, tfdtBox);
-  final defaultDuration =
-      tfhd.defaultDuration ?? track.defaultSampleDuration;
+  final defaultDuration = tfhd.defaultDuration ?? track.defaultSampleDuration;
   final defaultSize = tfhd.defaultSize ?? track.defaultSampleSize;
   final defaultFlags = tfhd.defaultFlags ?? track.defaultSampleFlags;
   final baseDataOffsetAbs = moofStartAbs;
@@ -559,6 +598,7 @@ _FragmentResult _parseMoof(
   var maxPtsEnd = -1;
   var firstSampleIndependent = false;
   var firstSampleDuration = -1;
+  var firstSampleSize = -1;
   var uniformDuration = true;
   for (final trunBox in trunBoxes) {
     _checkCancelled(cancelled);
@@ -672,12 +712,12 @@ _FragmentResult _parseMoof(
       }
       if (totalSamples == 0) {
         firstSampleDuration = duration;
+        firstSampleSize = size;
       } else if (duration != firstSampleDuration) {
         uniformDuration = false;
       }
       final sampleEndAbs = _checkedAdd(sampleAbs, size);
-      if (sampleAbs < mdatPayloadStartAbs ||
-          sampleEndAbs > mdatPayloadEndAbs) {
+      if (sampleAbs < mdatPayloadStartAbs || sampleEndAbs > mdatPayloadEndAbs) {
         throw const Fmp4Exception('样本超出媒体数据范围');
       }
       final pts = _addSigned(dts, cto);
@@ -693,8 +733,7 @@ _FragmentResult _parseMoof(
       }
       if (totalSamples == 0) {
         firstSampleIndependent =
-            (sampleFlags & 0x00010000) == 0 &&
-            ((sampleFlags >> 24) & 0x3) != 1;
+            (sampleFlags & 0x00010000) == 0 && ((sampleFlags >> 24) & 0x3) != 1;
       }
       dts = _checkedAdd(dts, duration);
       cumulativeDuration = _checkedAdd(cumulativeDuration, duration);
@@ -722,6 +761,7 @@ _FragmentResult _parseMoof(
     independent: firstSampleIndependent,
     sampleCount: totalSamples,
     uniformDuration: uniformDuration ? firstSampleDuration : null,
+    firstSampleSize: firstSampleSize,
   );
 }
 

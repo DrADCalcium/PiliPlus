@@ -94,7 +94,7 @@ Future<void> _initAppPath() async {
 
 void main() async {
   ScaledWidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
+  if (!Platform.isIOS) MediaKit.ensureInitialized();
   await _initAppPath();
   try {
     await GStorage.init();

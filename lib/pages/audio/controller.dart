@@ -27,8 +27,8 @@ import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/triple_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
-import 'package:PiliPlus/plugin/pl_player/ios_native/mpv_player.dart';
-import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
+import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
+import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/service_locator.dart';
@@ -77,6 +77,28 @@ class AudioController extends GetxController
   int _audioIntent = 0;
   @override
   Player? player;
+  SystemPlayerSession? _system;
+  bool get hasPlayer => _system != null || player != null;
+  bool get usesAVPlayer => _system != null;
+  Duration get _currentPosition =>
+      _system?.state.position ?? player?.state.position ?? Duration.zero;
+  Duration get _currentDuration =>
+      _system?.state.duration ?? player?.state.duration ?? Duration.zero;
+
+  final _blockListeners = <ValueChanged<Duration>>{};
+  @override
+  bool get blockPositionFromUnifiedController => Platform.isIOS;
+  @override
+  void addBlockPositionListener(ValueChanged<Duration> listener) =>
+      _blockListeners.add(listener);
+  @override
+  void removeBlockPositionListener(ValueChanged<Duration> listener) =>
+      _blockListeners.remove(listener);
+
+  Future<void> setSystemVolume(double percent) async {
+    if (!percent.isFinite) return;
+    await _system?.setVolume(percent.clamp(0, 100) / 100);
+  }
   late int cacheAudioQa;
 
   late bool isDragging = false;
@@ -92,7 +114,16 @@ class AudioController extends GetxController
 
   late double speed = 1.0;
 
-  void setSpeed(double value) {
+  Future<void> setSpeed(double value) async {
+    if (_system case final system?) {
+      if (!value.isFinite || value <= 0) return;
+      if (value > 4) value = 4;
+      if (await system.setRate(value) && identical(system, _system)) {
+        speed = value;
+        _updatePlaybackState();
+      }
+      return;
+    }
     if (player case final player?) {
       speed = value;
       player.setRate(value);
@@ -203,7 +234,7 @@ class AudioController extends GetxController
       ..onSeek = onSeek
       ..onSkipToNext = playNext
       ..onSkipToPrevious = playPrev
-      ..isPlaying = () => player?.state.playing ?? false;
+      ..isPlaying = isPlaying;
 
     animController = AnimationController(
       vsync: this,
@@ -217,33 +248,40 @@ class AudioController extends GetxController
     }
   }
 
-  bool isPlaying() {
-    return player?.state.playing ?? false;
-  }
+  bool isPlaying() => _system?.state.playing ?? player?.state.playing ?? false;
 
   Future<void>? onPlay() async {
-    if (player == null) return;
-    await player?.play();
-    await audioSessionHandler?.setActive(true);
+    if (!hasPlayer) return;
+    final system = _system;
+    if (system != null) {
+      if (system.state.completed && !await system.seek(Duration.zero)) return;
+      if (!identical(system, _system)) return;
+      await system.play();
+      if (!identical(system, _system)) return;
+    } else {
+      await player?.play();
+    }
+    if (!isClosed) await audioSessionHandler?.setActive(true);
   }
 
   Future<void>? onPause() async {
-    if (player == null) return;
-    await player?.pause();
+    if (!hasPlayer) return;
+    final system = _system;
+    if (system != null) {
+      await system.pause();
+      if (!identical(system, _system)) return;
+    } else {
+      await player?.pause();
+    }
     await audioSessionHandler?.setActive(false);
   }
 
-  Future<void>? playOrPause() {
-    if (player == null) return null;
-    if (player!.state.playing) {
-      return onPause();
-    } else {
-      return onPlay();
-    }
-  }
+  Future<void>? playOrPause() =>
+      hasPlayer ? (isPlaying() ? onPause() : onPlay()) : null;
 
   Future<void>? onSeek(Duration duration) {
     _updatePlaybackState(position: duration);
+    if (_system case final session?) return session.seek(duration).then<void>((_) {});
     return player?.seek(duration);
   }
 
@@ -381,6 +419,10 @@ class AudioController extends GetxController
   }) async {
     if (isClosed) return;
     final intent = ++_audioIntent;
+    if (Platform.isIOS) {
+      await _openAVAudio(url, intent);
+      return;
+    }
     await _initPlayerIfNeeded();
     if (player == null || isClosed || intent != _audioIntent) return;
     player!.setMediaHeader(
@@ -403,7 +445,7 @@ class AudioController extends GetxController
       _playerStatus,
       false,
       false,
-      position: position ?? player!.state.position,
+      position: position ?? _currentPosition,
       speed: speed,
       debugLabel: debugLabel,
     );
@@ -416,22 +458,13 @@ class AudioController extends GetxController
     });
   }
 
-  Future<Player> _audioEngine() async {
+  Future<Player> _audioEngine() {
     final options = {
       if (Platform.isAndroid) 'ao': Pref.audioOutput,
       ...Pref.initBuffer(),
       'vid': 'no',
       'vo': 'null',
     };
-    final route = IosPlayerOptions.current;
-    if (route.includeSdr) {
-      try {
-        return await IosMpvPlayer.audio(owner: this, options: options);
-      } on Object {
-        if (route.strict || isClosed) rethrow;
-        SmartDialog.showToast('原生音频初始化失败，已使用兼容播放');
-      }
-    }
     return Player.create(configuration: PlayerConfiguration(options: options));
   }
 
@@ -454,8 +487,89 @@ class AudioController extends GetxController
       return;
     }
     final stream = player!.stream;
+    _listenToAudio(
+      positions: stream.position,
+      durations: stream.duration,
+      playing: stream.playing,
+      buffering: stream.buffering,
+      completed: stream.completed,
+    );
+  }
+
+  Future<void> _releaseAVAudio() async {
+    final previous = _system;
+    if (previous == null) return;
+    _system = null;
+    final subscriptions = _subscriptions;
+    _subscriptions = null;
+    _stopStatusTimer();
+    await Future.wait([
+      for (final sub in subscriptions ?? const <StreamSubscription>[]) sub.cancel(),
+      previous.release(),
+    ]);
+  }
+
+  Future<void> _openAVAudio(String url, int intent) async {
+    bool current() => !isClosed && _audioIntent == intent;
+    await _releaseAVAudio();
+    if (!current()) return;
+    try {
+      final session = _system = SystemPlayerSession.create(
+        DirectSystemInput(source: url, local: false, audioOnly: true),
+        this,
+      );
+      final state = session.state;
+      Stream<String> events(String key) => session.changes.where(
+        (name) => identical(_system, session) && !isClosed && name == key,
+      );
+      _listenToAudio(
+        positions: events('position').map((_) => state.position),
+        durations: events('duration').map((_) => state.duration),
+        playing: events('playing').map((_) => state.playing),
+        buffering: events('buffering').map((_) => state.buffering),
+        completed: events('completed').map((_) => state.completed),
+      );
+      var opened = false;
+      _subscriptions!.add(events('error').listen((_) {
+        if (!opened) return;
+        _handleAudioFailure();
+      }));
+      await session.open(start: _start);
+      if (!current() || !identical(session, _system)) return;
+      await setSystemVolume(Pref.playerVolume);
+      if (speed != 1 && !await session.setRate(speed)) speed = 1;
+      if (!current() || !identical(session, _system)) return;
+      if (!session.ready) throw StateError('AVPlayer 音频未就绪');
+      position.value = state.position.inSeconds;
+      duration.value = state.duration.inSeconds;
+      opened = true;
+      await onPlay();
+      if (current()) _start = null;
+    } on Object {
+      if (current()) _handleAudioFailure();
+    }
+  }
+
+  void _handleAudioFailure() {
+    _playerStatus = .paused;
+    animController.reverse();
+    _updatePlaybackState();
+    unawaited(_releaseAVAudio());
+    SmartDialog.showToast('AVPlayer 无法播放当前音频，请重试');
+  }
+
+  void _listenToAudio({
+    required Stream<Duration> positions,
+    required Stream<Duration> durations,
+    required Stream<bool> playing,
+    required Stream<bool> buffering,
+    required Stream<bool> completed,
+  }) {
     _subscriptions = [
-      stream.position.listen((position) {
+      positions.listen((position) {
+        for (final listener in _blockListeners.toList()) {
+          listener(position);
+        }
         if (isDragging) return;
         final seconds = position.inSeconds;
         if (seconds != this.position.value) {
@@ -466,10 +580,10 @@ class AudioController extends GetxController
           _videoDetailController?.playedTime = position;
         }
       }),
-      stream.duration.listen((duration) {
+      durations.listen((duration) {
         this.duration.value = duration.inSeconds;
       }),
-      stream.playing.listen((playing) {
+      playing.listen((playing) {
         if (playing) {
           animController.forward();
           _playerStatus = .playing;
@@ -481,15 +595,15 @@ class AudioController extends GetxController
           _startStatusTimer();
         }
       }),
-      stream.buffering.listen((bool buffering) {
+      buffering.listen((bool buffering) {
         if (!_playerStatus.isCompleted) {
           _stopStatusTimer();
           _updatePlaybackState();
         }
       }),
-      stream.completed.listen((completed) {
-        _videoDetailController?.playedTime = player!.state.duration;
+      completed.listen((completed) {
         if (completed) {
+          _videoDetailController?.playedTime = _currentDuration;
           _playerStatus = .completed;
           _startStatusTimer();
           if (shutdownTimerService.isWaiting) {
@@ -743,7 +857,7 @@ class AudioController extends GetxController
   }
 
   bool playPrev() {
-    if (index != null && playlist != null && player != null) {
+    if (index != null && playlist != null && hasPlayer) {
       final prev = index! - 1;
       if (prev >= 0) {
         playIndex(prev);
@@ -773,7 +887,7 @@ class AudioController extends GetxController
         }
       }
     }
-    if (index != null && playlist != null && player != null) {
+    if (index != null && playlist != null && hasPlayer) {
       final next = index! + 1;
       if (next < playlist!.length) {
         if (next == playlist!.length - 1 && _next != null) {
@@ -846,10 +960,10 @@ class AudioController extends GetxController
   BlockConfigMixin get blockConfig => this;
 
   @override
-  int get currPosInMilliseconds => player?.state.position.inMilliseconds ?? 0;
+  int get currPosInMilliseconds => _currentPosition.inMilliseconds;
 
   @override
-  int? get timeLength => player?.state.duration.inMilliseconds ?? 0;
+  int? get timeLength => _currentDuration.inMilliseconds;
 
   @override
   Future<void>? seekTo(Duration duration) => onSeek(duration);
@@ -877,6 +991,8 @@ class AudioController extends GetxController
       ..isPlaying = null
       ..onVideoDetailDispose(hashCode.toString())
       ..clearIfNeeded();
+    _blockListeners.clear();
+    unawaited(_releaseAVAudio());
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
     _subscriptions = null;

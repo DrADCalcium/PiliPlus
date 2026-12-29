@@ -207,6 +207,8 @@ final class _SampleEntryInfo {
     required this.sampleRate,
     required this.channelCount,
     required this.audioObjectType,
+    this.av1,
+    this.ec3,
     required this.lengthSize,
     required this.rawBytes,
   });
@@ -232,6 +234,8 @@ final class _SampleEntryInfo {
   final int? sampleRate;
   final int? channelCount;
   final int? audioObjectType;
+  final _Av1Config? av1;
+  final _Ec3Config? ec3;
   final int lengthSize;
   final Uint8List rawBytes;
 }
@@ -299,6 +303,8 @@ final class _InitInfo {
     required this.sampleRate,
     required this.channelCount,
     required this.audioObjectType,
+    this.av1,
+    this.ec3,
     required this.initNormalizations,
     required this.defaultSampleDuration,
     required this.defaultSampleSize,
@@ -333,6 +339,8 @@ final class _InitInfo {
   final int? sampleRate;
   final int? channelCount;
   final int? audioObjectType;
+  final _Av1Config? av1;
+  final _Ec3Config? ec3;
   final List<String> initNormalizations;
   final int defaultSampleDuration;
   final int defaultSampleSize;
@@ -371,6 +379,8 @@ final class _InitInfo {
       sampleRate: sampleRate,
       channelCount: channelCount,
       audioObjectType: audioObjectType,
+      av1: av1,
+      ec3: ec3,
       dolbyCompatibilityBrand: compatibilityBrand,
       defaultSampleDuration: defaultSampleDuration,
       defaultSampleSize: defaultSampleSize,
@@ -592,6 +602,8 @@ _InitInfo _parseInit(
     sampleRate: entry.sampleRate,
     channelCount: entry.channelCount,
     audioObjectType: entry.audioObjectType,
+    av1: entry.av1,
+    ec3: entry.ec3,
     initNormalizations: List<String>.unmodifiable(normalizations),
     defaultSampleDuration: trex.defaultDuration,
     defaultSampleSize: trex.defaultSize,
@@ -1371,10 +1383,8 @@ _SampleEntryInfo _parseVideoEntry(
   final isHevc =
       type == 'hvc1' || type == 'hev1' || type == 'dvh1' || type == 'dvhe';
   final isAvc = type == 'avc1' || type == 'avc3';
-  if (!isHevc && !isAvc) {
-    if (type == 'av01') {
-      throw const Fmp4Exception('暂不支持 AV1 封装校验');
-    }
+  final isAv1 = type == 'av01';
+  if (!isHevc && !isAvc && !isAv1) {
     throw const Fmp4Exception('不支持的视频样本条目');
   }
   if (entryBox.payloadSize < 78) {
@@ -1394,6 +1404,7 @@ _SampleEntryInfo _parseVideoEntry(
   final int? height = heightRaw == 0 ? null : heightRaw;
   _HevcConfig? hevcConfig;
   _AvcConfig? avcConfig;
+  _Av1Config? av1;
   _DvConfig? dvConfig;
   _ColorInfo? colr;
   var progressiveField = false;
@@ -1419,6 +1430,12 @@ _SampleEntryInfo _parseVideoEntry(
             Uint8List.sublistView(reader.bytes, child.payloadStart, child.end),
           ),
         );
+        break;
+      case 'av1C':
+        if (!isAv1 || av1 != null) {
+          throw const Fmp4Exception('AV1 解码配置重复或与样本条目不匹配');
+        }
+        av1 = _parseAv1Config(reader, child);
         break;
       case 'avcC':
         if (!isAvc) {
@@ -1448,6 +1465,11 @@ _SampleEntryInfo _parseVideoEntry(
           throw const Fmp4Exception('色彩信息重复');
         }
         colr = _parseColr(reader, child);
+        if (isAv1 &&
+            (child.payloadSize != 11 ||
+                reader.u8(child.end - 1, child.end) & 0x7f != 0)) {
+          throw const Fmp4Exception('AV1 的 nclx 色彩声明无效');
+        }
         break;
       case 'fiel':
         // FFmpeg 8 writes field handling even for progressive HEVC.
@@ -1475,11 +1497,13 @@ _SampleEntryInfo _parseVideoEntry(
         }
         break;
       case 'mdcv':
+        if (isAv1) throw const Fmp4Exception('暂不支持含 HDR 元数据的 AV1');
         if (child.payloadSize != 24) {
           throw const Fmp4Exception('母版显示配置长度无效');
         }
         break;
       case 'clli':
+        if (isAv1) throw const Fmp4Exception('暂不支持含 HDR 元数据的 AV1');
         if (child.payloadSize != 4) {
           throw const Fmp4Exception('内容亮度配置长度无效');
         }
@@ -1497,10 +1521,9 @@ _SampleEntryInfo _parseVideoEntry(
     }
     cursor = child.end;
   }
-  if (isHevc && hevcConfig == null) {
-    throw const Fmp4Exception('视频样本条目缺少解码配置');
-  }
-  if (isAvc && avcConfig == null) {
+  if ((isHevc && hevcConfig == null) ||
+      (isAvc && avcConfig == null) ||
+      (isAv1 && av1 == null)) {
     throw const Fmp4Exception('视频样本条目缺少解码配置');
   }
   if ((type == 'dvh1' || type == 'dvhe') && dvConfig == null) {
@@ -1508,10 +1531,12 @@ _SampleEntryInfo _parseVideoEntry(
   }
   final isProfile5 = dvConfig != null && dvConfig.profile == 5;
   final vuiColor = hevcConfig == null
-      ? avcConfig?.vuiColor
+      ? avcConfig?.vuiColor ?? av1?.color
       : _toVuiColor(hevcConfig.vuiColor);
   final mergedColor = isProfile5 ? null : _mergeColor(colr, vuiColor);
-  if (!isProfile5) {
+  if (av1 != null) {
+    _validateAv1Color(mergedColor);
+  } else if (!isProfile5) {
     _validateColor(mergedColor);
   }
   final rawBytes = Uint8List.fromList(
@@ -1637,12 +1662,12 @@ _SampleEntryInfo _parseVideoEntry(
       rawBytes: rawBytes,
     );
   }
-  final avc = avcConfig!;
   return _SampleEntryInfo(
     type: type,
     width: width,
     height: height,
-    codec: _avcCodecString(type, avc),
+    av1: av1,
+    codec: av1?.codec(mergedColor) ?? _avcCodecString(type, avcConfig!),
     supplementalCodec: null,
     videoRange: _videoRangeFromTransfer(mergedColor?.transfer),
     dolbyProfile: null,
@@ -1656,11 +1681,11 @@ _SampleEntryInfo _parseVideoEntry(
     transfer: mergedColor?.transfer,
     matrix: mergedColor?.matrix,
     fullRange: mergedColor?.fullRange,
-    bitDepth: 8,
+    bitDepth: av1?.depth ?? 8,
     sampleRate: null,
     channelCount: null,
     audioObjectType: null,
-    lengthSize: avc.lengthSize,
+    lengthSize: avcConfig?.lengthSize ?? 0,
     rawBytes: rawBytes,
   );
 }
@@ -2021,7 +2046,13 @@ _SampleEntryInfo _parseAudioEntry(
   if (type == 'enca') {
     throw const Fmp4Exception('不支持加密音频轨道');
   }
-  if (type != 'mp4a') {
+  final configType = switch (type) {
+    'mp4a' => 'esds',
+    'fLaC' => 'dfLa',
+    'ec-3' => 'dec3',
+    _ => null,
+  };
+  if (configType == null) {
     throw const Fmp4Exception('不支持的音频样本条目');
   }
   if (entryBox.payloadSize < 28) {
@@ -2036,17 +2067,18 @@ _SampleEntryInfo _parseAudioEntry(
   if (version != 0) {
     throw const Fmp4Exception('不支持的音频样本条目版本');
   }
-  final channelCount = reader.u16(p + 16, entryBox.end);
+  var channelCount = reader.u16(p + 16, entryBox.end);
   final sampleSize = reader.u16(p + 18, entryBox.end);
   if (channelCount <= 0 || sampleSize <= 0) {
     throw const Fmp4Exception('音频声道或样本宽度无效');
   }
   final sampleRateRaw = reader.u32(p + 24, entryBox.end);
-  final sampleRate = sampleRateRaw >> 16;
-  if (sampleRate <= 0) {
+  var sampleRate = sampleRateRaw >> 16;
+  if ((sampleRate == 0 && type != 'fLaC') ||
+      (type != 'mp4a' && sampleRateRaw & 0xffff != 0)) {
     throw const Fmp4Exception('音频采样率无效');
   }
-  _EsdsInfo? esds;
+  _Box? config;
   var cursor = p + 28;
   var boxCount = 0;
   while (cursor < entryBox.end) {
@@ -2058,10 +2090,12 @@ _SampleEntryInfo _parseAudioEntry(
     }
     switch (child.type) {
       case 'esds':
-        if (esds != null) {
-          throw const Fmp4Exception('音频解码配置重复');
+      case 'dfLa':
+      case 'dec3':
+        if (child.type != configType || config != null) {
+          throw const Fmp4Exception('音频解码配置重复或与样本条目不匹配');
         }
-        esds = _parseEsds(reader, child);
+        config = child;
         break;
       case 'btrt':
         if (child.payloadSize != 12) {
@@ -2081,8 +2115,24 @@ _SampleEntryInfo _parseAudioEntry(
     }
     cursor = child.end;
   }
-  if (esds == null) {
+  if (config == null) {
     throw const Fmp4Exception('音频样本条目缺少解码配置');
+  }
+  _Ec3Config? ec3;
+  int? objectType;
+  if (type == 'fLaC') {
+    sampleRate = _parseFlac(
+      reader,
+      config,
+      sampleRate,
+      channelCount,
+      sampleSize,
+    );
+  } else if (type == 'ec-3') {
+    ec3 = _parseEc3(reader, config, sampleRate, channelCount, sampleSize);
+    channelCount = ec3.channels;
+  } else {
+    objectType = _parseEsds(reader, config).audioObjectType;
   }
   final rawBytes = Uint8List.fromList(
     Uint8List.sublistView(reader.bytes, entryBox.start, entryBox.end),
@@ -2091,7 +2141,8 @@ _SampleEntryInfo _parseAudioEntry(
     type: type,
     width: null,
     height: null,
-    codec: 'mp4a.40.${esds.audioObjectType}',
+    codec: objectType == null ? type : 'mp4a.40.$objectType',
+    ec3: ec3,
     supplementalCodec: null,
     videoRange: null,
     dolbyProfile: null,
@@ -2105,11 +2156,11 @@ _SampleEntryInfo _parseAudioEntry(
     transfer: null,
     matrix: null,
     fullRange: null,
-    bitDepth: sampleSize,
+    bitDepth: ec3 == null ? sampleSize : null,
     sampleRate: sampleRate,
     channelCount: channelCount,
-    audioObjectType: esds.audioObjectType,
-    lengthSize: 4,
+    audioObjectType: objectType,
+    lengthSize: objectType == null ? 0 : 4,
     rawBytes: rawBytes,
   );
 }
@@ -2327,7 +2378,7 @@ final class _BitCursor {
 
   int read(int count) {
     if (count < 0 || count > 32 || _bit + count > _limit) {
-      throw const Fmp4Exception('音频配置数据截断');
+      throw const Fmp4Exception('编码配置数据截断');
     }
     var value = 0;
     for (var i = 0; i < count; i++) {

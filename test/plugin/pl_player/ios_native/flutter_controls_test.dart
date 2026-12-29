@@ -40,70 +40,11 @@ class _Engine implements PlayPauseController {
 }
 
 void main() {
-  test('Flutter UI is opt-in on iOS and never installs the UIKit HUD', () {
-    expect(IosPlayerOptions.resolve('flutter', false), IosPlayerStage.legacy);
-    expect(IosPlayerOptions.resolve('', true), IosPlayerStage.legacy);
-    final ui = IosPlayerOptions(IosPlayerOptions.resolve('flutter', true));
-    expect(ui.reuseFlutterControls, isTrue);
-    expect(ui.useControls, isFalse);
-    expect(ui.useOverlays, isFalse);
+  test('iOS keeps the Flutter controls and a native AVPlayer viewport', () {
+    const ui = IosPlayerOptions(avPlayerOnly: true);
+    expect(ui.reuseFlutterControls && ui.nativeGeometry, isTrue);
+    expect(ui.useNativeMpv || ui.useControls || ui.useOverlays, isFalse);
     expect(ui.separatePlayerGain && ui.allowSystemCapture, isTrue);
-    expect(
-      ui.preferSystemHdr && ui.preferSystemSdr && ui.preferCachedHdr,
-      isTrue,
-    );
-    expect(ui.useNativeMpv && ui.includeLive && ui.nativeGeometry, isTrue);
-    for (final stage in IosPlayerStage.values.where(
-      (s) => s != IosPlayerStage.flutter,
-    )) {
-      final previous = IosPlayerOptions(stage);
-      expect(previous.reuseFlutterControls, isFalse);
-      expect(previous.useControls, stage == IosPlayerStage.native);
-      expect(
-        previous.useOverlays,
-        stage == IosPlayerStage.native || stage == IosPlayerStage.overlays,
-      );
-      expect(previous.allowSystemCapture, previous.useControls);
-      expect(previous.separatePlayerGain, previous.useControls);
-    }
-  });
-
-  test('changing controls preserves native routing and all media opt-outs', () {
-    for (var mask = 0; mask < 256; ++mask) {
-      bool enabled(int bit) => (mask & (1 << bit)) != 0;
-      List<bool> routes(IosPlayerStage stage) {
-        final p = IosPlayerOptions(
-          stage,
-          system: enabled(0),
-          swiftTransport: enabled(1),
-          mpv: enabled(2),
-          sdr: enabled(3),
-          live: enabled(4),
-          systemSdr: enabled(5),
-          cache: enabled(6),
-          strict: enabled(7),
-        );
-        return [
-          p.preferSystemHdr,
-          p.useSwiftDash,
-          p.useNativeMpv,
-          p.nativeGeometry,
-          p.preferSystemSdr,
-          p.preferCachedHdr,
-          p.includeSdr,
-          p.includeLive,
-          p.keepHdrTrack,
-          p.separatePlayerGain,
-          p.allowSystemCapture,
-        ];
-      }
-
-      expect(
-        routes(IosPlayerStage.flutter),
-        routes(IosPlayerStage.native),
-        reason: 'media options mask $mask',
-      );
-    }
   });
 
   testWidgets(

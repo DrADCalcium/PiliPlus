@@ -9,6 +9,7 @@ Future<DashSystemPrepareResult> prepareSelectedDashInput(
   DashSource source, {
   required DashCancelCheck isCancelled,
   bool useSwift = false,
+  bool audioOnly = false,
 }) async {
   bool cancelled() => isCancelled() || !source.isValid;
 
@@ -28,6 +29,7 @@ Future<DashSystemPrepareResult> prepareSelectedDashInput(
         isCancelled: cancelled,
         isLocalVerification: false,
         useSwift: useSwift,
+        audioOnly: audioOnly,
       );
 
   final initial = source.activeTracks;

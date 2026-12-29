@@ -1,11 +1,11 @@
 #if os(iOS)
 import AVFoundation
 import AVKit
+import CoreImage
 import Flutter
 import UIKit
 
-/// Channels and view factory for the system playback path. Independent of
-/// `MpvSurfacePlugin`: an AVPlayerLayer is never handed to mpv.
+/// One view factory for video. Audio sessions have no view.
 final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamHandler {
   private enum PipEnsureResult {
     case ready(AVPlayerPictureInPicture)
@@ -16,9 +16,6 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   static let viewType = "piliplus/avplayer-view"
   static let channelName = "piliplus/avplayer"
   static let eventsName = "piliplus/avplayer/events"
-  /// 与 `PipPlugin` 共用的后端占用通知，避免纹理与系统画中画同时启动。
-  static let pipBackendNotification = Notification.Name("piliplus.ios-pip.backend")
-
   private var sink: FlutterEventSink?
   private var sessions: [Int: AVPlaybackSession] = [:]
   private var wires: [Int: PlayerWire] = [:]
@@ -26,16 +23,20 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   private var pipControllers: [Int: AVPlayerPictureInPicture] = [:]
   private var hostOrder: [Int64: UInt64] = [:]
   private var nextHostOrder: UInt64 = 0
-  private var systemPiPHeld = false
-  private var texturePiPHeld = false
-  private var backendObserver: NSObjectProtocol?
+  private var pipOwner: Int?
   private var channel: FlutterMethodChannel?
   private var events: FlutterEventChannel?
   private var dash: NativeDashPlugin?
   private var viewport: FlutterMethodChannel?
-  private var hud: PlayerHUDFactory?
+  var windowChanged: (() -> Void)?
+  var playbackScreens: [UIScreen] {
+    hosts.values.compactMap { host in
+      guard host.boundSession != nil else { return nil }
+      return host.window?.windowScene?.screen
+    }
+  }
 
-  static func register(with registrar: FlutterPluginRegistrar, surface: MpvSurfacePlugin) -> AVPlayerPlugin {
+  static func register(with registrar: FlutterPluginRegistrar) -> AVPlayerPlugin {
     let plugin = AVPlayerPlugin()
     registrar.register(plugin, withId: viewType)
     let messenger = registrar.messenger()
@@ -50,21 +51,10 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     plugin.events = events
     plugin.dash = NativeDashPlugin(messenger: messenger)
     plugin.viewport = VideoViewport.register(messenger)
-    plugin.hud = PlayerHUDFactory(registrar) { [weak plugin] id in
-      plugin?.sessions[id]?.sdrFrame()
-    }
-    plugin.hud?.restore = { [weak plugin, weak surface] id, hud in
-      if id < 0 { surface?.restoreOverlay(hud, key: id) }
-      else if let player = plugin?.sessions[id]?.player { hud.observe(player) }
-    }
-    plugin.observePiPBackend()
     return plugin
   }
 
   deinit {
-    if let backendObserver {
-      NotificationCenter.default.removeObserver(backendObserver)
-    }
     for session in sessions.values { session.release() }
     for coordinator in Array(pipControllers.values) {
       coordinator.invalidate(emit: false, reason: .release)
@@ -119,28 +109,9 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
 
   // MARK: Picture in Picture
 
-  private func observePiPBackend() {
-    backendObserver = NotificationCenter.default.addObserver(
-      forName: Self.pipBackendNotification, object: nil, queue: .main
-    ) { [weak self] notification in
-      guard let self,
-        let info = notification.userInfo,
-        info["backend"] as? String == "texture",
-        let held = info["held"] as? Bool
-      else { return }
-      self.texturePiPHeld = held
-    }
-    NotificationCenter.default.post(
-      name: Self.pipBackendNotification, object: nil,
-      userInfo: ["backend": "system", "held": false])
-  }
-
-  private func postSystemHeld(_ held: Bool) {
-    guard held != systemPiPHeld else { return }
-    systemPiPHeld = held
-    NotificationCenter.default.post(
-      name: Self.pipBackendNotification, object: nil,
-      userInfo: ["backend": "system", "held": held])
+  private func pipConflict(for sessionId: Int) -> Bool {
+    if let owner = pipOwner { return owner != sessionId }
+    return false
   }
 
   private func currentHost(for session: AVPlaybackSession) -> AVPlayerHostView? {
@@ -174,6 +145,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   }
 
   private func hostWindowChanged(_ host: AVPlayerHostView) {
+    windowChanged?()
     guard let sessionId = host.boundSession, sessions[sessionId] != nil else { return }
     if host.window == nil {
       invalidatePiP(
@@ -229,7 +201,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
         emit: { [weak self] event in
           guard let self else { return }
           var values = event
-          values["conflict"] = self.texturePiPHeld
+          values["conflict"] = self.pipConflict(for: sessionId)
           self.send(values)
         },
         onInvalidated: { [weak self] invalidated in
@@ -239,7 +211,8 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
           }
         },
         onHoldingChanged: { [weak self] held in
-          self?.postSystemHeld(held)
+          if held { self?.pipOwner = sessionId }
+          else if self?.pipOwner == sessionId { self?.pipOwner = nil }
         }
       )
     else { return .controllerUnavailable }
@@ -265,9 +238,6 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
   }
 
   private func send(_ event: [String: Any]) {
-    if event["event"] as? String != "buffer",
-       let id = event["session"] as? Int, let overlay = PlayerHUD.active(id),
-       let player = sessions[id]?.player { overlay.observe(player) }
     if let id = event["session"] as? Int, let w = event["width"] as? Int, let h = event["height"] as? Int {
       for host in hosts.values where host.boundSession == id {
         (host.superview as? VideoViewport)?.setVideoSize(CGSize(width: w, height: h))
@@ -277,6 +247,15 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
       if let event = wire.event(event) { sink?(event) }
     } else {
       sink?(event)
+    }
+  }
+
+  private static func encode(_ frame: CVPixelBuffer) -> Data? {
+    autoreleasepool {
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+      let context = CIContext(options: [.cacheIntermediates: false])
+      return context.pngRepresentation(of: CIImage(cvPixelBuffer: frame), format: .RGBA8,
+                                       colorSpace: space, options: [:])
     }
   }
 
@@ -334,25 +313,10 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
       guard let id else {
         return result(FlutterError(code: "args", message: "缺少参数", details: nil))
       }
-      let pathArg = args["path"]
-      let manifestArg = args["manifestUrl"]
-      guard pathArg != nil || manifestArg != nil else {
-        return result(FlutterError(code: "args", message: "缺少参数", details: nil))
-      }
-      guard (pathArg != nil) != (manifestArg != nil) else {
-        return result(FlutterError(code: "args", message: "只能提供一种输入", details: nil))
-      }
-      if pathArg != nil {
-        guard let path = pathArg as? String, !path.isEmpty else { return result(false) }
-        result(open(id: id, path: path, args: args))
-      } else {
-        guard let raw = manifestArg as? String,
-          let manifestURL = validatedLocalManifestURL(raw)
-        else { return result(false) }
-        result(open(id: id, url: manifestURL, args: args))
-      }
+      guard let url = validatedInput(args) else { return result(false) }
+      result(open(id: id, url: url, args: args))
     case "attach":
-      guard let session, !session.released, let viewId = int64Arg(args["view"]),
+      guard let session, !session.released, !session.audioOnly, let viewId = int64Arg(args["view"]),
         let host = hosts[viewId]
       else { return result(false) }
       if let oldId = host.boundSession, oldId != session.id {
@@ -371,6 +335,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
         }
       }
       host.bind(session)
+      windowChanged?()
       nextHostOrder += 1
       hostOrder[viewId] = nextHostOrder
       refreshPipLayer(for: session.id)
@@ -378,23 +343,21 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     case "play": session?.play(); result(session != nil)
     case "pause": session?.pause(); result(session != nil)
     case "rate":
-      session?.setRate(Float(doubleArg(args["rate"]) ?? 1))
-      if let session { PlayerHUD.active(session.id)?.observe(session.player) }
-      result(session != nil)
+      guard let session, let rate = doubleArg(args["rate"]), rate.isFinite,
+        rate > 0, rate <= 4, session.setRate(Float(rate))
+      else { return result(false) }
+      result(true)
     case "volume":
       session?.setVolume(Float(doubleArg(args["volume"]) ?? 1)); result(session != nil)
     case "seek":
       guard let session, let position = intArg(args["position"]), position >= 0 else {
         return result(false)
       }
-      session.seek(milliseconds: position) { [weak session] finished in
-        if finished, let session { PlayerHUD.active(session.id)?.observe(session.player) }
-        result(finished)
-      }
+      session.seek(milliseconds: position) { finished in result(finished) }
     case "screenshot":
       guard let session, let pixel = session.sdrFrame() else { return result(nil) }
       DispatchQueue.global(qos: .userInitiated).async { [weak session] in
-        let png = SdrDisplay.encode(pixel)
+        let png = Self.encode(pixel)
         DispatchQueue.main.async {
           guard let session, !session.released else { return result(nil) }
           result(png.map { FlutterStandardTypedData(bytes: $0) })
@@ -445,11 +408,11 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
         values = AVPlayerPictureInPicture.idleSnapshot(available: false)
       case .unavailable:
         values = AVPlayerPictureInPicture.idleSnapshot(
-          available: AVPictureInPictureController.isPictureInPictureSupported())
+          available: !session.audioOnly && AVPictureInPictureController.isPictureInPictureSupported())
       }
       values["layerReady"] =
         currentHost(for: session).map { isHostReady($0, session: session) } ?? false
-      values["conflict"] = texturePiPHeld
+      values["conflict"] = pipConflict(for: id)
       result(values)
     case "pipStart":
       guard let session, let id else { return result(false) }
@@ -460,10 +423,10 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
         ])
         return result(false)
       }
-      if texturePiPHeld {
+      if pipConflict(for: id) {
         send([
           "session": id, "event": "pipError", "code": "conflict",
-          "message": "请先退出纹理画中画",
+          "message": "请先退出其他视频的画中画",
         ])
         return result(false)
       }
@@ -504,7 +467,7 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
       if let coordinator = pipControllers[id] {
         result(coordinator.requestStop(reason: .app))
       } else {
-        postSystemHeld(false)
+        if pipOwner == id { pipOwner = nil }
         result(true)
       }
     case "release":
@@ -531,15 +494,54 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     return (value as? NSNumber)?.doubleValue
   }
 
-  /// 本地文件仍走原来的 `path`；`manifestUrl` 只接受 Dart 登记服务生成的
-  /// 本机回环清单，其他远程地址一律拒绝。两种输入共用同一个会话打开路径。
-  private func open(id: Int, path: String, args: [String: Any]) -> Bool {
-    guard !path.isEmpty else { return false }
-    let url = URL(fileURLWithPath: path)
-    guard url.isFileURL, FileManager.default.isReadableFile(atPath: url.path) else {
-      return false
+  /// Keep sample files, registered loopback playlists, and direct media
+  /// mutually exclusive even for callers bypassing the Dart constructors.
+  private func validatedInput(_ args: [String: Any]) -> URL? {
+    let keys = ["path", "manifestUrl", "directPath", "directUrl"].filter { args[$0] != nil }
+    guard keys.count == 1, let key = keys.first, let raw = args[key] as? String,
+      !raw.isEmpty, raw.rangeOfCharacter(from: .controlCharacters) == nil,
+      args["headers"] == nil, args["httpHeaders"] == nil,
+      args["sdrCaptureRate"] == nil || key == "manifestUrl"
+    else { return nil }
+    let audioOnly = args["audioOnly"] as? Bool == true
+    let live = args["live"] as? Bool == true
+    guard !live || key == "directUrl" else { return nil }
+    switch key {
+    case "manifestUrl":
+      return validatedLocalManifestURL(raw)
+    case "directUrl":
+      let accountKeys = ["access_key", "access_token", "refresh_token", "sessdata",
+                         "bili_jct", "authorization", "cookie", "password"]
+      guard raw.range(of: #"^https://[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,63}(?::[0-9]{1,5})?/"#,
+                      options: .regularExpression) != nil,
+        raw.rangeOfCharacter(from: .whitespacesAndNewlines) == nil, !raw.contains("\\"),
+        let components = URLComponents(string: raw),
+        components.queryItems?.contains(where: { accountKeys.contains($0.name.lowercased()) }) != true,
+        let url = components.url, url.absoluteString == raw,
+        url.scheme == "https", let host = url.host?.lowercased(),
+        !host.hasSuffix(".localhost"), !host.hasSuffix(".local"),
+        url.user == nil, url.password == nil, url.fragment == nil,
+        (1...65535).contains(url.port ?? 443), url.path.count > 1,
+        !live || url.pathExtension.lowercased() == "m3u8"
+      else { return nil }
+      return url
+    case "path", "directPath":
+      guard key != "path" || !audioOnly, raw.hasPrefix("/"), !raw.hasPrefix("//"),
+        !raw.split(separator: "/").contains("..")
+      else { return nil }
+      let url = URL(fileURLWithPath: raw)
+      let ext = url.pathExtension.lowercased()
+      let audio = ["m4a", "m4s", "mp3", "aac", "flac", "wav", "caf", "aif", "aiff"]
+      guard ext == "mp4" || ext == "mov" || (audioOnly && audio.contains(ext)),
+        let attributes = try? FileManager.default.attributesOfItem(atPath: raw),
+        attributes[.type] as? FileAttributeType == .typeRegular,
+        (attributes[.size] as? NSNumber)?.int64Value ?? 0 > 0,
+        FileManager.default.isReadableFile(atPath: raw)
+      else { return nil }
+      return url
+    default:
+      return nil
     }
-    return open(id: id, url: url, args: args)
   }
 
   /// 只放行 `http://127.0.0.1:<1..65535>/<64 位小写十六进制令牌>/master.m3u8`，
@@ -595,7 +597,9 @@ final class AVPlayerPlugin: NSObject, FlutterPlatformViewFactory, FlutterStreamH
     let start = doubleArg(args["start"])
     let timeout = doubleArg(args["timeout"]) ?? 15
     let rate = wires[id] == nil ? nil : doubleArg(args["sdrCaptureRate"])
-    session.open(url: url, start: start, timeout: timeout, sdrCaptureRate: rate)
+    session.open(
+      url: url, start: start, timeout: timeout, sdrCaptureRate: rate,
+      audioOnly: args["audioOnly"] as? Bool == true, live: args["live"] as? Bool == true)
     return true
   }
 

@@ -28,6 +28,8 @@ final class AVPlaybackSession {
   private var audioGroup: AVMediaSelectionGroup?
   private var videoEvidence: VideoTrackEvidence?
   private var isLocalFile = false
+  private(set) var audioOnly = false
+  private var live = false
   private var pendingStart: CMTime?
   private var startRequested = false
   private var startSeekInFlight = false
@@ -72,15 +74,46 @@ final class AVPlaybackSession {
 
   // MARK: Open
 
-  /// 本地文件和 Dart 登记服务提供的本机 HLS 清单共用同一个打开入口。
-  func open(url: URL, start: Double?, timeout: TimeInterval, sdrCaptureRate: Double? = nil) {
+  /// Use the app's fixed media headers only for known Bilibili CDN hosts.
+  /// Never accept arbitrary headers or credentials from a channel argument.
+  private static func assetOptions(for url: URL, audioOnly: Bool) -> [String: Any] {
+    var options: [String: Any] = [:]
+    // A standalone Bilibili audio track includes its initialization segment,
+    // but often has a segment extension and a generic binary content type.
+    if #available(iOS 17.0, macOS 14.0, *), audioOnly, url.pathExtension.lowercased() == "m4s" {
+      options[AVURLAssetOverrideMIMETypeKey] = "audio/mp4"
+    }
+    guard url.scheme == "https" else { return options }
+    options[AVURLAssetHTTPCookiesKey] = [HTTPCookie]()
+    guard (try? DashEndpoint(address: url.absoluteString, headers: [:])) != nil
+    else { return options }
+    let agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+      + "(KHTML, like Gecko) Version/15.2 Safari/605.1.15"
+    var fields = ["Referer": "https://www.bilibili.com"]
+    if #available(iOS 16.0, macOS 13.0, *) {
+      options[AVURLAssetHTTPUserAgentKey] = agent
+    } else {
+      fields["User-Agent"] = agent
+    }
+    // AVFoundation has no public Referer option. Forwarding is best effort.
+    options["AVURLAssetHTTPHeaderFieldsKey"] = fields
+    return options
+  }
+
+  func open(
+    url: URL, start: Double?, timeout: TimeInterval, sdrCaptureRate: Double? = nil,
+    audioOnly: Bool = false, live: Bool = false
+  ) {
     guard !released, item == nil else { return }
+    self.audioOnly = audioOnly
+    self.live = live
     isLocalFile = url.isFileURL
-    let asset = AVURLAsset(url: url)
+    let asset = AVURLAsset(url: url, options: Self.assetOptions(for: url, audioOnly: audioOnly))
     let item = AVPlayerItem(asset: asset)
     // An auxiliary output is never attached to HDR, Dolby Vision, or an
     // unclassified file. AVPlayerLayer remains the only continuous renderer.
-    if let fps = sdrCaptureRate, fps.isFinite, (1...120).contains(fps), !isLocalFile {
+    if let fps = sdrCaptureRate, fps.isFinite, (1...120).contains(fps),
+       !audioOnly, url.scheme == "http", url.host == "127.0.0.1" {
       let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
       ])
@@ -91,7 +124,7 @@ final class AVPlaybackSession {
     }
     item.preferredForwardBufferDuration = 0
     self.item = item
-    if let start, start.isFinite, start > 0 {
+    if !live, let start, start.isFinite, start > 0 {
       pendingStart = CMTime(seconds: start, preferredTimescale: 600)
       startRequested = true
     }
@@ -214,13 +247,16 @@ final class AVPlaybackSession {
     readyTimeout?.cancel()
     readyTimeout = nil
     var values: [String: Any] = ["tracks": audioTracks()]
-    if let d = Self.seconds(item.duration) { values["duration"] = Int(d * 1000) }
-    let size = item.presentationSize
-    values["width"] = Int(size.width)
-    values["height"] = Int(size.height)
+    if !live, let d = Self.seconds(item.duration) { values["duration"] = Int(d * 1000) }
+    if !audioOnly {
+      let size = item.presentationSize
+      values["width"] = Int(size.width)
+      values["height"] = Int(size.height)
+    }
     if let p = Self.seconds(player.currentTime()) { values["position"] = Int(p * 1000) }
     send("ready", values)
     sendBuffer()
+    timeControlChanged()
   }
 
   // HLS may issue a burst of incremental changes for a single media segment.
@@ -246,7 +282,8 @@ final class AVPlaybackSession {
 
   private func bufferingChanged() {
     let buffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-      || (item?.isPlaybackBufferEmpty == true && item?.isPlaybackLikelyToKeepUp != true)
+      || (player.timeControlStatus == .playing && item?.isPlaybackBufferEmpty == true
+          && item?.isPlaybackLikelyToKeepUp != true)
     guard buffering != lastBuffering else { return }
     lastBuffering = buffering
     send("buffering", ["buffering": buffering])
@@ -262,12 +299,13 @@ final class AVPlaybackSession {
   }
 
   private func sizeChanged() {
-    guard let size = item?.presentationSize, size.width > 0, size.height > 0 else { return }
+    guard !audioOnly, let size = item?.presentationSize, size.width > 0, size.height > 0
+    else { return }
     send("size", ["width": Int(size.width), "height": Int(size.height)])
   }
 
   private func durationChanged() {
-    guard let item, let d = Self.seconds(item.duration) else { return }
+    guard !live, let item, let d = Self.seconds(item.duration) else { return }
     send("duration", ["duration": Int(d * 1000)])
   }
 
@@ -277,7 +315,7 @@ final class AVPlaybackSession {
   private func loadMetadata(_ item: AVPlayerItem) {
     if isLocalFile {
       loadAudioGroup(item)
-      if videoEvidence == nil {
+      if !audioOnly, videoEvidence == nil {
         videoEvidence = Self.videoEvidence(
           from: item.asset.tracks(withMediaType: .video)
         )
@@ -285,7 +323,7 @@ final class AVPlaybackSession {
       return
     }
     loadAudioGroupAsync(item.asset)
-    loadVideoEvidenceAsync(item.asset)
+    if !audioOnly { loadVideoEvidenceAsync(item.asset) }
   }
 
   private func loadAudioGroup(_ item: AVPlayerItem) {
@@ -375,9 +413,10 @@ final class AVPlaybackSession {
 
   func play() {
     guard !released, item != nil else { return }
-    // iOS 15 has no defaultRate; play() alone would reset the rate to 1.
     pausedFrame = nil
-    player.rate = rate_
+    player.play()
+    // iOS 15 lacks defaultRate, so reapply the selected speed on resume.
+    if #unavailable(iOS 16.0, macOS 13.0), rate_ != 1 { player.rate = rate_ }
   }
 
   func pause() {
@@ -385,11 +424,12 @@ final class AVPlaybackSession {
     player.pause()
   }
 
-  func setRate(_ rate: Float) {
-    guard !released, rate.isFinite, rate > 0, rate <= 4 else { return }
+  func setRate(_ rate: Float) -> Bool {
+    guard !released, item != nil, rate.isFinite, rate > 0, rate <= 4 else { return false }
     rate_ = rate
     if #available(iOS 16.0, macOS 13.0, *) { player.defaultRate = rate }
     if player.timeControlStatus != .paused { player.rate = rate }
+    return true
   }
 
   func setVolume(_ volume: Float) {
@@ -399,7 +439,7 @@ final class AVPlaybackSession {
 
   /// Completes with false when superseded, cancelled or released.
   func seek(milliseconds: Int, done: @escaping (Bool) -> Void) {
-    guard !released, item != nil, milliseconds >= 0 else { return done(false) }
+    guard !released, !live, item != nil, milliseconds >= 0 else { return done(false) }
     pausedFrame = nil
     seeking = true
     seekSerial &+= 1
@@ -471,6 +511,9 @@ final class AVPlaybackSession {
     var values: [String: Any] = [
       "eligibleForHDR": AVPlayer.eligibleForHDRPlayback,
       "itemReady": reportedReady,
+      "audioOnly": audioOnly,
+      "rate": Double(player.rate),
+      "live": live,
       "actualDynamicRange": "unknown",
       "sdrCapture": videoOutput != nil,
     ]

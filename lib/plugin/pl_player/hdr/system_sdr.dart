@@ -1,11 +1,10 @@
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
-import 'package:PiliPlus/plugin/pl_player/models/dash_source.dart';
-import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
+import 'package:PiliPlus/plugin/pl_player/output/dash/fmp4.dart';
 
-/// The AVC path must be able to take a screenshot without replacing the
-/// item. Keep the complete mpv path for anime shaders and other codecs.
+/// Playback accepts compatible SDR tracks. Screenshot eligibility is a
+/// separate, intentionally narrower check on the registered input.
 abstract final class SystemSdr {
   static bool canProbe(TrackSelection track, PlaybackCapabilities caps) {
     final metadata = track.metadata;
@@ -15,43 +14,43 @@ abstract final class SystemSdr {
         track.video.id > 0 &&
         metadata?.dvProfile == null &&
         metadata?.hasDvConfigEvidence != true &&
-        (metadata?.transfer == null || metadata?.transfer == 1) &&
-        VideoDecodeFormatType.tryParse(track.video.codecs) ==
-            VideoDecodeFormatType.AVC;
-  }
-
-  static bool acceptsSource(TrackSelection track, DashSource source) {
-    final rate = source.video.frameRate;
-    return source.isValid &&
-        source.epId == null &&
-        source.seasonId == null &&
-        source.video.id == track.video.id &&
-        rate != null &&
-        rate >= 1 &&
-        rate <= 120 &&
-        source.video.codec.trim().toLowerCase() ==
-            track.video.codecs?.trim().toLowerCase() &&
+        const {null, 1, 2, 6, 7}.contains(metadata?.transfer) &&
         const {
-          'mp4a',
-          'mp4a.40.2',
-        }.contains(source.audio.codec.trim().toLowerCase());
+          VideoDecodeFormatType.AVC,
+          VideoDecodeFormatType.HEVC,
+          VideoDecodeFormatType.AV1,
+        }.contains(VideoDecodeFormatType.tryParse(track.video.codecs));
   }
 
-  static bool confirmedInput(
+  static bool isSdr(Fmp4Track v) =>
+      v.isVideo &&
+      v.segments.firstOrNull?.confirmed == true &&
+      const {'avc1', 'avc3', 'hvc1', 'hev1', 'av01'}.contains(v.sampleEntry) &&
+      const {null, 'SDR'}.contains(v.videoRange) &&
+      const {null, 1, 2, 6, 7}.contains(v.transferCharacteristics) &&
+      v.dolbyProfile == null &&
+      v.compatibilityId == null &&
+      v.supplementalCodec == null &&
+      (v.width ?? 0) > 0 &&
+      (v.height ?? 0) > 0;
+
+  static bool confirmedVideo(
     TrackSelection track,
     PlaybackCapabilities caps,
-    SystemPlaybackInput input,
+    Fmp4Track video,
   ) {
-    if (input is! RegisteredManifestSystemInput ||
-        input.sdrCaptureRate == null ||
-        !canProbe(track, caps)) {
-      return false;
-    }
-    final video = input.video!;
+    if (!canProbe(track, caps) || !isSdr(video)) return false;
     final selected = track.video;
     final codec = selected.codecs!.trim().toLowerCase();
-    return (codec == 'avc1' || codec == video.codec.toLowerCase()) &&
-        ((selected.width ?? 0) <= 0 || selected.width == video.width) &&
-        ((selected.height ?? 0) <= 0 || selected.height == video.height);
+    final expected = VideoDecodeFormatType.tryParse(codec);
+    final actual = video.sampleEntry == 'avc3'
+        ? VideoDecodeFormatType.AVC
+        : VideoDecodeFormatType.tryParse(video.sampleEntry);
+    return actual == expected &&
+        (expected != VideoDecodeFormatType.AVC ||
+            codec == 'avc1' ||
+            codec == video.codec.toLowerCase()) &&
+        ((selected.width ?? 0) <= 1 || selected.width == video.width) &&
+        ((selected.height ?? 0) <= 1 || selected.height == video.height);
   }
 }

@@ -1354,12 +1354,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
           showViewPoints: isLocalVerification ? null : showViewPoints,
         );
         if (system != null) {
-          // AVPlayerLayer host. The mask stays until both the item is ready
-          // and the layer reports a displayable frame.
-          final presented =
-              system.state.itemReady && system.state.layerReady;
-          final native = videoDetailController.hasIosControls;
-          system.viewport?.startup(visible: native && !presented);
+          // Audio has no layer. Its item can be ready without a video frame.
+          final presented = system.ready;
           return SizedBox(
             key: ObjectKey(system),
             width: width,
@@ -1370,7 +1366,7 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                 Obx(
                   () => controller.iosSurface(system.buildView()),
                 ),
-                if (!presented && !native)
+                if (!presented)
                   const ColoredBox(
                     color: Colors.black,
                     child: PlayerBuffering(),

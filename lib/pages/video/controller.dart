@@ -60,6 +60,7 @@ import 'package:PiliPlus/plugin/pl_player/hdr/playback_report.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_tracks.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/verification_matrix.dart';
@@ -173,9 +174,6 @@ class _IosRecoveryAttempt {
     required this.dash,
     required this.colorProcessing,
     required this.label,
-    this.audioTrack,
-    this.backupUrls = const [],
-    this.addressIndex = 0,
   });
 
   final TrackSelection selection;
@@ -185,38 +183,6 @@ class _IosRecoveryAttempt {
   final DashSource? dash;
   final String colorProcessing;
   final String label;
-
-  /// 原音轨组合快照，用于严格核对刷新结果，避免沿用已过期或混入其他音轨。
-  final DashTrackSource? audioTrack;
-
-  /// 同轨备用地址，索引 0 表示当前主地址；只用于 mpv 直接取流失败时的
-  /// 一次备用切换，系统路线继续复用 [DashTransport] 自己的预算。
-  final List<String> backupUrls;
-  final int addressIndex;
-
-  bool get isSystemRoute =>
-      playback.output == VideoOutputKind.avPlayerLayer;
-
-  bool get hasNextBackup =>
-      !isSystemRoute && addressIndex < backupUrls.length;
-
-  _IosRecoveryAttempt withAddress({
-    required String videoSource,
-    required String? audioSource,
-    required int addressIndex,
-    List<String>? backupUrls,
-  }) => _IosRecoveryAttempt(
-    selection: selection,
-    playback: playback,
-    videoSource: videoSource,
-    audioSource: audioSource,
-    dash: dash,
-    colorProcessing: colorProcessing,
-    label: label,
-    audioTrack: audioTrack,
-    backupUrls: backupUrls ?? this.backupUrls,
-    addressIndex: addressIndex,
-  );
 }
 
 class _IosRecoveryContext {
@@ -228,7 +194,7 @@ class _IosRecoveryContext {
     required this.seasonId,
     required this.requested,
     required this.manual,
-    required this.attempts,
+    required this.attempt,
     required this.audioTrackId,
     required this.audioCodec,
     required this.playbackId,
@@ -248,7 +214,7 @@ class _IosRecoveryContext {
   final int? seasonId;
   final int requested;
   final bool manual;
-  final List<_IosRecoveryAttempt> attempts;
+  final _IosRecoveryAttempt attempt;
   final String audioTrackId;
   final String audioCodec;
   final int playbackId;
@@ -315,13 +281,6 @@ class _IosActiveRecovery {
 
   /// markStable 签发的运行期凭据，只允许取消这一张。
   final RecoveryTicket ticket;
-}
-
-class _IosNextAttempt {
-  const _IosNextAttempt({this.ticket, this.attempt});
-
-  final RecoveryTicket? ticket;
-  final _IosRecoveryAttempt? attempt;
 }
 
 /// 一次本地系统播放验证请求的页面、选集和请求身份。
@@ -858,24 +817,7 @@ class VideoDetailController extends GetxController
 
   PlaybackCapabilities _offlineIosCapabilities(
     VerificationContainer container,
-  ) {
-    final base = plPlayerController.iosCapabilities(container: container);
-    return PlaybackCapabilities(
-      windows: base.windows,
-      iosMajor: base.iosMajor,
-      edrAvailable: base.edrAvailable,
-      avPlayerEligible: base.avPlayerEligible,
-      nativeProfiles: base.nativeProfiles,
-      mappedProfiles: base.mappedProfiles,
-      // 离线只走已有验证记录；未验证的动态重塑不在这里试播。
-      trialProfiles: const {},
-      pq: base.pq,
-      hlg: base.hlg,
-      verification: base.verification,
-      verificationEnvironment: base.verificationEnvironment,
-      container: base.container,
-    );
-  }
+  ) => plPlayerController.iosCapabilities(container: container);
 
   VideoItem _offlineVideoItem({
     required int id,
@@ -1102,7 +1044,7 @@ class VideoDetailController extends GetxController
     final meta = probed ?? storedMeta;
     final container = isMp4
         ? VerificationContainer.mp4
-        : VerificationContainer.dashFmp4;
+        : VerificationContainer.hlsFmp4;
 
     if (qualityId == VideoQuality.hdrVivid.code) {
       return (
@@ -1175,20 +1117,15 @@ class VideoDetailController extends GetxController
         capabilities: capabilities,
         diagnostics: [
           '离线本地探测 · Profile ${meta.dolbyVisionProfileLabel ?? '未知'}',
-          if (profile == 5)
-            '杜比视界 Profile 5 仅使用已验证的安全转换路径'
-          else
-            '杜比视界 8.1/8.4 兼容层',
+          'AVPlayer · 实际杜比视界输出待确认',
         ],
       );
-      if (PlaybackPolicy.candidates(selection, capabilities).isEmpty) {
+      if (!SystemTracks.canProbe(selection, capabilities, container: container)) {
         return (
           video: firstVideo,
           selection: null,
           capabilities: null,
-          unsupported: profile == 5
-              ? '该文件为杜比视界 Profile 5，当前没有可用的安全转换路径，需要支持杜比视界转换的播放器'
-              : '当前设备或屏幕无法安全显示该杜比视界兼容层',
+          unsupported: '当前设备或屏幕不支持该杜比视界轨道',
         );
       }
       return (
@@ -1221,11 +1158,7 @@ class VideoDetailController extends GetxController
           '离线 HDR 轨道 · transfer $transfer',
         ],
       );
-      final cachedSystem = hasSeparateAudio &&
-          IosPlayerOptions.current.preferCachedHdr &&
-          plPlayerController.allowIosSystemHdr &&
-          SystemHdr.canProbe(selection, capabilities);
-      if (!cachedSystem && PlaybackPolicy.candidates(selection, capabilities).isEmpty) {
+      if (!SystemTracks.canProbe(selection, capabilities, container: container)) {
         return (
           video: firstVideo,
           selection: null,
@@ -1242,28 +1175,19 @@ class VideoDetailController extends GetxController
     }
 
     if (qualityId == VideoQuality.dolbyVision.code ||
-        qualityId == VideoQuality.hdr.code) {
-      if (meta == null || meta.transfer == null) {
-        return (
-          video: firstVideo,
-          selection: null,
-          capabilities: null,
-          unsupported: qualityId == VideoQuality.dolbyVision.code
-              ? '无法确认该离线杜比视界文件的配置，已停止播放'
-              : '无法确认该离线 HDR 文件的色彩与编码信息，已停止播放',
-        );
-      }
+        qualityId == VideoQuality.hdr.code ||
+        qualityId == VideoQuality.hdrVivid.code) {
+      return (
+        video: firstVideo,
+        selection: null,
+        capabilities: null,
+        unsupported: '离线视频的画质标识与实际色彩配置不匹配，已停止播放',
+      );
     }
 
-    final sdrId =
-        qualityId == VideoQuality.dolbyVision.code ||
-            qualityId == VideoQuality.hdr.code ||
-            qualityId == VideoQuality.hdrVivid.code
-        ? VideoQuality.high1080.code
-        : qualityId;
     return (
       video: _offlineVideoItem(
-        id: sdrId,
+        id: qualityId,
         qualityId: qualityId,
         codecs: meta?.codec ?? stored?.codecs,
         width: stored?.width,
@@ -1988,7 +1912,6 @@ class VideoDetailController extends GetxController
     plPlayerController.setIosPipHandlers(
       owner: this,
       restore: _confirmIosPipRestore,
-      enterFromEdr: _enterIosPipFromMpvEdr,
     );
   }
 
@@ -2022,9 +1945,6 @@ class VideoDetailController extends GetxController
     }
     videoState.value = false;
     _pageShown = false;
-    ++_iosPipRequestId;
-    _iosPipSwitching = false;
-    _activeIosPipAutoRequest = 0;
     ++_pageHiddenTick;
     ++_localVerificationRequestId;
     _clearDashVerificationHandoff();
@@ -2042,240 +1962,6 @@ class VideoDetailController extends GetxController
       unawaited(plPlayerController.stopHdrOutput());
     }
     plPlayerController.cancelOpening(videoPlayerKey);
-  }
-
-  bool _iosPipSystemCandidateReady() {
-    if (!Platform.isIOS ||
-        isClosed ||
-        isFileSource ||
-        plPlayerController.isLive ||
-        plPlayerController.onlyPlayAudio.value ||
-        _isControlledVerification ||
-        _localVerification != null ||
-        plPlayerController.isVerificationSession ||
-        plPlayerController.isLocalVerification) {
-      return false;
-    }
-    final selection = _selection;
-    if (selection == null) return false;
-    final mode = selection.dolbyMode;
-    final capabilities = plPlayerController.iosCapabilities(
-      container: VerificationContainer.dashFmp4,
-    );
-    final dash = _createDashSource(
-      playback: _playbackId,
-      content: cid.value,
-    );
-    if (!plPlayerController.canPrepareSystemTrack(selection, capabilities, dash)) return false;
-    final ctx = _iosRecoveryContext;
-    if (ctx == null || !_iosRecoveryContentMatches(ctx)) return false;
-    final token = capabilities.capabilityVersion;
-    final freshVersion = _iosCapabilityVersionId(token);
-    if (_iosRecovery.capabilityVersion != freshVersion) return true;
-    final playback = PlaybackCandidate(
-      selection,
-      VideoOutputKind.avPlayerLayer,
-      dolbyMode: mode,
-      verificationContainer: VerificationContainer.hlsFmp4,
-    );
-    final candidate = RecoveryCandidate.fromPlayback(
-      playback,
-      audioTrackId: ctx.audioTrackId,
-      audioCodec: ctx.audioCodec,
-      colorProcessing: _iosAttemptColorProcessing(playback, selection),
-      label: _iosAttemptLabel(playback, selection),
-    );
-    final record = _iosRecovery.recordFor(candidate);
-    return record == null || (!record.blocked && !record.attempted);
-  }
-
-  bool _iosPipPageOwned() {
-    if (isClosed || !_isPageControllerCurrent()) return false;
-    final system = plPlayerController.systemSession;
-    if (system != null &&
-        plPlayerController.systemFor(videoPlayerKey) == null) {
-      return false;
-    }
-    if (plPlayerController.hasIosMount &&
-        plPlayerController.mountFor(videoPlayerKey) == null) {
-      return false;
-    }
-    return true;
-  }
-
-  Future<bool> _enterIosPipFromMpvEdr({required bool autoEnter}) async {
-    if (!Platform.isIOS || isClosed) return false;
-    if (plPlayerController.isVerificationSession ||
-        plPlayerController.isLocalVerification ||
-        _isControlledVerification) {
-      if (!autoEnter && _pageShown) {
-        SmartDialog.showToast('验证播放不支持画中画');
-      }
-      return false;
-    }
-    if (plPlayerController.playbackBackend != PlaybackBackend.iosMpvEdr) {
-      return false;
-    }
-    if (plPlayerController.isIosPipActive) return false;
-    if (!_pageShown || !_iosPipPageOwned()) return false;
-    final autoRequestId = autoEnter
-        ? plPlayerController.iosAutoPipRequestId
-        : null;
-    if (autoEnter &&
-        (autoRequestId == null ||
-            !plPlayerController.isIosAutoPipRequestCurrent(autoRequestId))) {
-      return false;
-    }
-    if (_iosPipSwitching) {
-      final activeAuto = _activeIosPipAutoRequest;
-      if (activeAuto == 0 ||
-          plPlayerController.isIosAutoPipRequestCurrent(activeAuto)) {
-        return false;
-      }
-      // 旧自动请求已失效（例如退后台后迅速回前台），允许新请求取代。
-    }
-    final request = ++_iosPipRequestId;
-    _iosPipSwitching = true;
-    _activeIosPipAutoRequest = autoEnter ? (autoRequestId ?? 0) : 0;
-
-    final content = cid.value;
-    final contentAid = aid;
-    final contentBvid = bvid;
-    final contentEp = epId;
-    final contentSeason = seasonId;
-    final selectionId = _selectionId;
-    final selection = _selection;
-    final selectionCapabilities = _selectionCapabilities;
-    final playbackId = _playbackId;
-    final hiddenTick = _pageHiddenTick;
-
-    bool pageBound() =>
-        !isClosed &&
-        request == _iosPipRequestId &&
-        _isPageControllerCurrent() &&
-        _pageShown &&
-        _pageHiddenTick == hiddenTick &&
-        _iosPipPageOwned();
-
-    bool contentBound() =>
-        cid.value == content &&
-        aid == contentAid &&
-        bvid == contentBvid &&
-        epId == contentEp &&
-        seasonId == contentSeason;
-
-    bool autoRequestValid() =>
-        !autoEnter ||
-        (autoRequestId != null &&
-            plPlayerController.isIosAutoPipRequestCurrent(autoRequestId) &&
-            !plPlayerController.visible);
-
-    bool boundBeforeOpen() =>
-        pageBound() &&
-        contentBound() &&
-        _selectionId == selectionId &&
-        identical(_selection, selection) &&
-        identical(_selectionCapabilities, selectionCapabilities) &&
-        _playbackId == playbackId &&
-        autoRequestValid();
-
-    try {
-      final monitor = plPlayerController.iosDisplay;
-      if (monitor != null) {
-        await monitor.refresh(force: true);
-      }
-      if (!boundBeforeOpen()) return false;
-      if (plPlayerController.playbackBackend == PlaybackBackend.avPlayerFormal) {
-        final system = plPlayerController.systemFor(videoPlayerKey);
-        if (system == null) return false;
-        return await plPlayerController.startIosSystemPip(
-          system,
-          autoEnter: autoEnter,
-        );
-      }
-      if (plPlayerController.playbackBackend != PlaybackBackend.iosMpvEdr) {
-        return false;
-      }
-      if (!_iosPipSystemCandidateReady()) {
-        if (!autoEnter && _pageShown) {
-          SmartDialog.showToast('当前画质没有已验证的画中画兼容路径，已保持主画面播放');
-        }
-        return false;
-      }
-      final ctx = _iosRecoveryContext;
-      final current = plPlayerController.currentPosition;
-      final position = current > Duration.zero
-          ? current
-          : ctx != null && _iosRecoveryContentMatches(ctx)
-          ? _captureIosRecoveryPosition(ctx)
-          : (playedTime ?? defaultST ?? plPlayerController.openedSeek);
-      final wasPlaying =
-          plPlayerController.enginePlaying ||
-          plPlayerController.playerStatus.isPlaying ||
-          _playbackIntent;
-      final currentSelection = _selection;
-      if (currentSelection != null) {
-        final freshCapabilities = plPlayerController.iosCapabilities(
-          container: VerificationContainer.dashFmp4,
-        );
-        _selection = TrackSelection(
-          currentSelection.requested,
-          currentSelection.video,
-          metadata: currentSelection.metadata,
-          capabilities: freshCapabilities,
-          diagnostics: currentSelection.diagnostics,
-        );
-        _selectionCapabilities = freshCapabilities;
-      }
-      final openContent = cid.value;
-      final openSelectionId = _selectionId;
-      final beforeInitPlayback = _playbackId;
-      defaultST = position;
-      playedTime = position;
-      _playbackIntent = wasPlaying;
-      _autoPlay.value = true;
-      int? initializedPlayback;
-      await playerInit(
-        autoplay: wasPlaying,
-        onInitSuccess: () => initializedPlayback = _playbackId,
-      );
-      if (!pageBound() ||
-          !contentBound() ||
-          openContent != cid.value ||
-          openSelectionId != _selectionId ||
-          !autoRequestValid()) {
-        return false;
-      }
-      if (initializedPlayback == null || initializedPlayback != _playbackId) {
-        if (initializedPlayback == null &&
-            _playbackId == beforeInitPlayback + 1 &&
-            !autoEnter &&
-            _pageShown) {
-          SmartDialog.showToast('系统画中画兼容输出启动失败，已保持主画面播放');
-        }
-        return false;
-      }
-      final system = plPlayerController.systemFor(videoPlayerKey);
-      if (system == null ||
-          plPlayerController.playbackBackend !=
-              PlaybackBackend.avPlayerFormal ||
-          system.input.isLocalVerification) {
-        if (!autoEnter && _pageShown) {
-          SmartDialog.showToast('系统画中画兼容输出未能启用，已保持主画面播放');
-        }
-        return false;
-      }
-      if (!autoRequestValid()) return false;
-      return await plPlayerController.startIosSystemPip(
-        system,
-        autoEnter: autoEnter,
-      );
-    } finally {
-      if (request == _iosPipRequestId) {
-        _iosPipSwitching = false;
-        _activeIosPipAutoRequest = 0;
-      }
-    }
   }
 
   Future<bool> _confirmIosPipRestore(
@@ -2337,9 +2023,6 @@ class VideoDetailController extends GetxController
   bool _playbackIntent = false;
   bool _playbackStarted = false;
   bool _pageShown = true;
-  bool _iosPipSwitching = false;
-  int _iosPipRequestId = 0;
-  int _activeIosPipAutoRequest = 0;
   int? _requestedVideoQa;
   VideoQuality? _playedVideoQa;
   bool _manualVideoQa = false;
@@ -2505,7 +2188,17 @@ class VideoDetailController extends GetxController
     playedTime = position;
     _playbackIntent = wasPlaying;
     _autoPlay.value = true;
-    if (!await _selectTrack(ctx.requested, manual: ctx.manual)) return;
+    final selected = _selection;
+    if (selected == null) return;
+    final caps = plPlayerController.iosCapabilities();
+    _selectionCapabilities = caps;
+    _selection = TrackSelection(
+      selected.requested,
+      selected.video,
+      metadata: selected.metadata,
+      capabilities: caps,
+      diagnostics: selected.diagnostics,
+    );
     if (isClosed) return;
     await playerInit(autoplay: wasPlaying);
   }
@@ -2646,10 +2339,7 @@ class VideoDetailController extends GetxController
     final isIos = Platform.isIOS;
     final selectable = isWindows || isIos;
     final isIosNormalOnline =
-        isIos &&
-        !isFileSource &&
-        !plPlayerController.isLive &&
-        !plPlayerController.onlyPlayAudio.value;
+        isIos && !isFileSource && !plPlayerController.isLive;
     final rangeMode = isIosNormalOnline
         ? Pref.dynamicRangeMode
         : DynamicRangeMode.auto;
@@ -2685,7 +2375,7 @@ class VideoDetailController extends GetxController
           ? PlaybackCapabilities.windowsDesktop
           : isIos
           ? plPlayerController.iosCapabilities(
-              container: VerificationContainer.dashFmp4,
+              container: VerificationContainer.hlsFmp4,
             )
           : PlaybackCapabilities.texture;
       final forceSdrByMode =
@@ -2693,8 +2383,9 @@ class VideoDetailController extends GetxController
       final avoidHdr =
           forceSdr ||
           forceSdrByMode ||
-          (!manual && _hdrFallbackLatched);
-      final effectiveCapabilities = avoidHdr
+          (!isIos && !manual && _hdrFallbackLatched);
+      // Forced SDR filters tracks. It must not erase the iOS display snapshot.
+      final effectiveCapabilities = avoidHdr && !isIos
           ? PlaybackCapabilities.texture
           : capabilities;
       selectedCapabilities = effectiveCapabilities;
@@ -2702,40 +2393,20 @@ class VideoDetailController extends GetxController
         diagnostics.add('视频动态范围策略 ${rangeMode.label}');
       }
       final verified = <VideoItem, StreamMetadata>{};
-      bool canUseSystemPrecheck(DolbyPlayback mode) =>
-          isIos &&
-          !avoidHdr &&
-          mode != DolbyPlayback.hdr10 &&
-          mode != DolbyPlayback.hlg &&
-          effectiveCapabilities.canPrepareSystemPlayback(mode);
       bool canUseCandidateRoute(TrackSelection candidate) {
-        if (PlaybackPolicy.candidates(
-          candidate,
-          effectiveCapabilities,
-        ).isNotEmpty) {
-          return true;
+        if (isIos) {
+          if (avoidHdr && candidate.requiresHdrOutput) return false;
+          return SystemTracks.canProbe(candidate, effectiveCapabilities);
         }
-        final mode = candidate.dolbyMode;
-        if (mode == null) {
-          return isIosNormalOnline && plPlayerController.allowIosSystemHdr &&
-              SystemHdr.canProbe(candidate, effectiveCapabilities);
-        }
-        if (mode != DolbyPlayback.profile5 &&
-            candidate.metadata?.hasVerifiedBaseLayer != true) {
-          return false;
-        }
-        return canUseSystemPrecheck(mode);
+        return PlaybackPolicy.candidates(candidate, effectiveCapabilities).isNotEmpty;
       }
 
-      final canTryDvOutput =
-          isWindows ||
-          (effectiveCapabilities.canUseEdr &&
-              (effectiveCapabilities.pq || effectiveCapabilities.hlg)) ||
-          const [
+      final canTryDvOutput = isWindows ||
+          (!avoidHdr && const [
             DolbyPlayback.profile5,
             DolbyPlayback.profile81,
             DolbyPlayback.profile84,
-          ].any(canUseSystemPrecheck);
+          ].any((mode) => SystemTracks.canAttemptDolby(effectiveCapabilities, mode)));
       final exactRequested = tracks.any(
         (e) => e.id == requested && TrackSelection.ordinary(e),
       );
@@ -2793,10 +2464,7 @@ class VideoDetailController extends GetxController
             VideoDecodeFormatType.tryParse(e.codecs) != null,
       );
       final canUseHdrOutput =
-          isWindows ||
-          (capabilities.canUseEdr && (capabilities.pq || capabilities.hlg)) ||
-          (isIosNormalOnline && plPlayerController.allowIosSystemHdr &&
-              SystemHdr.eligible(effectiveCapabilities));
+          isWindows || (isIosNormalOnline && SystemHdr.eligible(effectiveCapabilities));
       final hasHdrHint =
           data.supportFormats?.any(
                 (e) => e.quality == VideoQuality.hdr.code,
@@ -2941,8 +2609,7 @@ class VideoDetailController extends GetxController
           isFileSource &&
           (firstVideo.id == VideoQuality.dolbyVision.code ||
               firstVideo.id == VideoQuality.hdr.code));
-
-  /// Both control surfaces must reopen AVPlayer as a headless mpv session.
+  /// Reopen the same representation as an audio-only AVPlayer item.
   /// Keep the selected tracks so switching back can restore the same video.
   void reopenIosAudioMode(bool audioOnly) {
     final player = plPlayerController;
@@ -3046,270 +2713,28 @@ class VideoDetailController extends GetxController
     return '';
   }
 
-  List<String> _recoveryBackupUrls(VideoItem item, String primary) {
-    final seen = <String>{primary};
-    final result = <String>[];
-    for (final raw in item.playUrls) {
-      final value = raw.trim();
-      if (value.isEmpty || value == primary) continue;
-      if (seen.add(value)) result.add(value);
-    }
-    return result;
-  }
-
-  String _iosAttemptColorProcessing(
-    PlaybackCandidate candidate,
+  /// Recovery may replace expired addresses, never the representation,
+  /// engine or dynamic range selected by the user.
+  _IosRecoveryAttempt _iosAttempt(
     TrackSelection selection,
+    DashSource? dash,
   ) {
+    final candidate = SystemTracks.candidate(selection);
+    final listening = plPlayerController.onlyPlayAudio.value;
     final mode = candidate.dolbyMode;
-    if (candidate.output == VideoOutputKind.avPlayerLayer) {
-      return 'system:${mode?.name ?? selection.video.id}';
-    }
-    if (candidate.output == VideoOutputKind.iosEdr) {
-      if (mode != null) {
-        return '${mode.useBaseLayer ? 'base' : 'dynamic'}:${mode.name}';
-      }
-      return 'hdr:${selection.video.id}';
-    }
-    return 'sdr:${selection.video.id}';
-  }
-
-  String _iosAttemptLabel(
-    PlaybackCandidate candidate,
-    TrackSelection selection, {
-    bool independentHdr = false,
-    bool sdrFallback = false,
-  }) {
-    if (candidate.output == VideoOutputKind.avPlayerLayer) {
-      if (!selection.requiresHdrOutput) return 'AVPlayer SDR（待核验 AVC 与 AAC）';
-      return candidate.dolbyMode == null
-          ? 'AVPlayer 普通 HDR（实际显示待验证）'
-          : '系统原生候选（未确认原生杜比视界）';
-    }
-    final mode = candidate.dolbyMode;
-    if (mode != null) {
-      return mode.useBaseLayer
-          ? '${mode.label}（未应用动态元数据）'
-          : '${mode.label} 动态映射';
-    }
-    if (candidate.output == VideoOutputKind.iosEdr) {
-      return independentHdr ? '独立 HDR 真彩 125' : 'HDR 输出';
-    }
-    if (sdrFallback) return 'SDR 备用轨道';
-    return IosPlayerOptions.current.includeSdr ? 'Swift mpv SDR' : 'SDR 纹理输出';
-  }
-
-  List<_IosRecoveryAttempt> _buildIosRecoveryAttempts({
-    required TrackSelection? initialSelection,
-    required PlaybackCapabilities capabilities,
-    required String? initialVideoUrl,
-    required String? initialAudioUrl,
-    required DashSource? dashSource,
-    required int requested,
-    required bool manual,
-    required bool preferMpvForGain,
-  }) {
-    final attempts = <_IosRecoveryAttempt>[];
-    if (initialSelection == null) return attempts;
-    final initialVideo =
-        initialVideoUrl ?? VideoUtils.getCdnUrl(initialSelection.video.playUrls);
-    final initialBackups = _recoveryBackupUrls(
-      initialSelection.video,
-      initialVideo,
+    return _IosRecoveryAttempt(
+      selection: selection,
+      playback: candidate,
+      videoSource: videoUrl ?? VideoUtils.getCdnUrl(selection.video.playUrls),
+      audioSource: audioUrl,
+      dash: dash,
+      colorProcessing: listening ? 'audio' : 'system:${mode?.name ?? selection.video.id}',
+      label: listening
+          ? 'AVPlayer 仅音频'
+          : mode != null
+          ? 'AVPlayer · ${mode.label}（实际输出待确认）'
+          : selection.requiresHdrOutput ? 'AVPlayer HDR' : 'AVPlayer SDR',
     );
-    final initialAudioTrack =
-        dashSource?.audio ?? _recoveryOriginalAudioTrack(initialAudioUrl);
-    void addInitial(
-      PlaybackCandidate candidate, {
-      bool independentHdr = false,
-      bool sdrFallback = false,
-    }) {
-      final selection = candidate.track ?? initialSelection;
-      attempts.add(
-        _IosRecoveryAttempt(
-          selection: selection,
-          playback: candidate,
-          videoSource: initialVideo,
-          audioSource: initialAudioUrl,
-          dash: selection == initialSelection ? dashSource : null,
-          colorProcessing: _iosAttemptColorProcessing(candidate, selection),
-          label: _iosAttemptLabel(
-            candidate,
-            selection,
-            independentHdr: independentHdr,
-            sdrFallback: sdrFallback,
-          ),
-          audioTrack: initialAudioTrack,
-          backupUrls: initialBackups,
-        ),
-      );
-    }
-
-    if (preferMpvForGain) {
-      final mpv = PlaybackPolicy.matchingIosMpv(initialSelection, capabilities);
-      if (mpv != null) addInitial(mpv);
-    }
-    final mode = initialSelection.dolbyMode;
-    if (plPlayerController.canPrepareSystemTrack(
-      initialSelection, capabilities, dashSource,
-    )) {
-      addInitial(
-        PlaybackCandidate(
-          initialSelection,
-          VideoOutputKind.avPlayerLayer,
-          dolbyMode: mode,
-          verificationContainer: VerificationContainer.hlsFmp4,
-        ),
-      );
-    }
-    // A gain change is a same-track handoff. If EDR failed its masked
-    // checks, restore the previously working system route at the same time.
-    if (preferMpvForGain) return attempts;
-    final directCandidates = PlaybackPolicy.candidates(
-      initialSelection,
-      capabilities,
-      audioOnly: false,
-      live: false,
-    ).toList();
-    for (final candidate in directCandidates) {
-      addInitial(candidate);
-    }
-
-    if (!manual && initialSelection.requiresHdrOutput &&
-        !IosPlayerOptions.current.keepHdrTrack) {
-      final tracks = data.dash?.video ?? const <VideoItem>[];
-      final codecs = [
-        if (_playedVideoQa != null) currentDecodeFormats,
-        ...preferCodecs,
-      ];
-      if (Pref.dynamicRangeMode != DynamicRangeMode.forceSdr &&
-          requested >= VideoQuality.hdr.code) {
-        final hdrItems = tracks
-            .where(
-              (e) =>
-                  e.id == VideoQuality.hdr.code &&
-                  !TrackSelection.dolby(e) &&
-                  e.playUrls.isNotEmpty &&
-                  VideoDecodeFormatType.tryParse(e.codecs) != null,
-            )
-            .toList();
-        if (hdrItems.isNotEmpty) {
-          final hdrItem = VideoUtils.findTargetVideo(
-            hdrItems,
-            VideoQuality.hdr.code,
-            null,
-            data.supportFormats,
-            codecs,
-          ).$4;
-          final sameAsInitial =
-              !TrackSelection.dolby(initialSelection.video) &&
-              initialSelection.video.id == hdrItem.id;
-          if (!sameAsInitial) {
-            final selection = TrackSelection(
-              requested,
-              hdrItem,
-              capabilities: capabilities,
-              diagnostics: const ['独立 HDR 真彩备用轨道'],
-            );
-            final candidates = PlaybackPolicy.candidates(
-              selection,
-              capabilities,
-              audioOnly: false,
-              live: false,
-            ).toList();
-            if (candidates.isNotEmpty) {
-              final videoSource = VideoUtils.getCdnUrl(hdrItem.playUrls);
-              final backups = _recoveryBackupUrls(hdrItem, videoSource);
-              for (final candidate in candidates) {
-                attempts.add(
-                  _IosRecoveryAttempt(
-                    selection: selection,
-                    playback: candidate,
-                    videoSource: videoSource,
-                    audioSource: initialAudioUrl,
-                    dash: null,
-                    colorProcessing: _iosAttemptColorProcessing(
-                      candidate,
-                      selection,
-                    ),
-                    label: _iosAttemptLabel(
-                      candidate,
-                      selection,
-                      independentHdr: true,
-                    ),
-                    audioTrack: initialAudioTrack,
-                    backupUrls: backups,
-                  ),
-                );
-              }
-            }
-          }
-        }
-      }
-      final ordinary = tracks
-          .where(
-            (e) =>
-                e.id <= requested &&
-                TrackSelection.ordinary(e) &&
-                e.playUrls.isNotEmpty &&
-                VideoDecodeFormatType.tryParse(e.codecs) != null,
-          )
-          .toList();
-      if (ordinary.isNotEmpty) {
-        final sdrItem = VideoUtils.findTargetVideo(
-          ordinary,
-          requested,
-          null,
-          data.supportFormats,
-          codecs,
-        ).$4;
-        final sameAsInitial =
-            !TrackSelection.dolby(initialSelection.video) &&
-            !initialSelection.requiresHdrOutput &&
-            initialSelection.video.id == sdrItem.id;
-        if (!sameAsInitial) {
-          final selection = TrackSelection(
-            requested,
-            sdrItem,
-            capabilities: capabilities,
-            diagnostics: const ['SDR 备用轨道'],
-          );
-          final candidates = PlaybackPolicy.candidates(
-            selection,
-            capabilities,
-            audioOnly: false,
-            live: false,
-          ).toList();
-          if (candidates.isNotEmpty) {
-            final videoSource = VideoUtils.getCdnUrl(sdrItem.playUrls);
-            final backups = _recoveryBackupUrls(sdrItem, videoSource);
-            for (final candidate in candidates) {
-              attempts.add(
-                _IosRecoveryAttempt(
-                  selection: selection,
-                  playback: candidate,
-                  videoSource: videoSource,
-                  audioSource: initialAudioUrl,
-                  dash: null,
-                  colorProcessing: _iosAttemptColorProcessing(
-                    candidate,
-                    selection,
-                  ),
-                  label: _iosAttemptLabel(
-                    candidate,
-                    selection,
-                    sdrFallback: true,
-                  ),
-                  audioTrack: initialAudioTrack,
-                  backupUrls: backups,
-                ),
-              );
-            }
-          }
-        }
-      }
-    }
-    return attempts;
   }
 
   void _syncIosRecoveryContent(PlaybackCapabilities capabilities) {
@@ -3330,14 +2755,6 @@ class VideoDetailController extends GetxController
     }
   }
 
-  PlaybackBackend _iosRecoveryBackendForOutput(VideoOutputKind output) =>
-      switch (output) {
-        VideoOutputKind.texture => IosPlayerOptions.current.includeSdr
-            ? PlaybackBackend.iosMpvSdr : PlaybackBackend.texture,
-        VideoOutputKind.windowsD3d11 => PlaybackBackend.windowsNative,
-        VideoOutputKind.iosEdr => PlaybackBackend.iosMpvEdr,
-        VideoOutputKind.avPlayerLayer => PlaybackBackend.avPlayerFormal,
-      };
 
   String? _cleanIosReportText(String? value, {int max = 160}) {
     if (value == null) return null;
@@ -3443,13 +2860,12 @@ class VideoDetailController extends GetxController
     required int playback,
     required int requested,
     required bool manual,
-    required TrackSelection? initialSelection,
+    required TrackSelection initialSelection,
     required DashSource? dashSource,
     required Duration? seekTo,
     required bool shouldPlay,
     required bool retryRecovery,
     required bool retrySelection,
-    required bool preferMpvForGain,
     required VoidCallback onAttemptInit,
   }) async {
     final previousCancel = _iosAttemptCancel;
@@ -3465,21 +2881,12 @@ class VideoDetailController extends GetxController
     _iosAttemptCancel = Completer<void>();
     _iosTerminalRunId = -1;
     final capabilities =
-        initialSelection?.capabilities ??
+        initialSelection.capabilities ??
         _selectionCapabilities ??
         plPlayerController.iosCapabilities(
-          container: VerificationContainer.dashFmp4,
+          container: VerificationContainer.hlsFmp4,
         );
-    final attempts = _buildIosRecoveryAttempts(
-      initialSelection: initialSelection,
-      capabilities: capabilities,
-      initialVideoUrl: videoUrl,
-      initialAudioUrl: audioUrl,
-      dashSource: dashSource,
-      requested: requested,
-      manual: manual,
-      preferMpvForGain: preferMpvForGain,
-    );
+    final attempt = _iosAttempt(initialSelection, dashSource);
     final ctx = _IosRecoveryContext(
       cid: content,
       aid: aid,
@@ -3488,7 +2895,7 @@ class VideoDetailController extends GetxController
       seasonId: seasonId,
       requested: requested,
       manual: manual,
-      attempts: attempts,
+      attempt: attempt,
       audioTrackId: currentAudioQa?.code.toString() ?? '',
       audioCodec: _currentAudioCodecForRecovery(),
       playbackId: playback,
@@ -3500,19 +2907,14 @@ class VideoDetailController extends GetxController
     _iosRecoveryContext = ctx;
     plPlayerController.bindPlaybackReportContext(ctx.report);
     _syncIosRecoveryContent(capabilities);
-    if (attempts.isEmpty) {
-      _handleIosRecoveryExhausted(ctx, run, '没有可用的播放候选');
-      return false;
-    }
     final candidates = [
-      for (final attempt in attempts)
-        RecoveryCandidate.fromPlayback(
-          attempt.playback,
-          audioTrackId: ctx.audioTrackId,
-          audioCodec: ctx.audioCodec,
-          colorProcessing: attempt.colorProcessing,
-          label: attempt.label,
-        ),
+      RecoveryCandidate.fromPlayback(
+        attempt.playback,
+        audioTrackId: ctx.audioTrackId,
+        audioCodec: ctx.audioCodec,
+        colorProcessing: attempt.colorProcessing,
+        label: attempt.label,
+      ),
     ];
     final ticket = retrySelection
         ? _iosRecovery.retrySelection(candidates)
@@ -3530,347 +2932,53 @@ class VideoDetailController extends GetxController
     return _driveIosRecovery(ctx, ticket, run);
   }
 
-  _IosRecoveryAttempt? _attemptForTicket(
-    _IosRecoveryContext ctx,
-    RecoveryTicket ticket,
-  ) {
-    for (final attempt in ctx.attempts) {
-      if (identical(attempt.playback, ticket.candidate.playback)) {
-        return attempt;
-      }
-    }
-    return null;
-  }
-
+  /// The transport owns retries and renews the selected audio/video pair.
+  /// A fresh AVPlayer item is allowed only for an explicit retry or resume.
   Future<bool> _driveIosRecovery(
     _IosRecoveryContext ctx,
-    RecoveryTicket firstTicket,
-    int run, {
-    _IosRecoveryAttempt? initialPending,
-  }) async {
-    var ticket = firstTicket;
-    _IosRecoveryAttempt? pendingAttempt = initialPending;
-    while (true) {
-      if (!_iosRecoveryRunCurrent(ctx, run)) {
-        _iosRecovery.cancel(ticket, reason: '已取消');
-        return false;
-      }
-      final rawAttempt = pendingAttempt ?? _attemptForTicket(ctx, ticket);
-      pendingAttempt = null;
-      final attempt = rawAttempt == null
-          ? null
-          : _resolveIosRecoveryAttempt(rawAttempt);
-      if (attempt == null) {
-        _iosRecovery.cancel(ticket, reason: '候选已失效');
-        _handleIosRecoveryExhausted(ctx, run, '播放候选已失效');
-        return false;
-      }
-      final attemptSeq = ++_iosRecoveryAttemptSeq;
-      final result = await _openIosRecoveryAttempt(
-        ctx,
-        attempt,
-        ticket,
-        run,
-        attemptSeq,
-      );
-      if (!_iosRecoveryRunCurrent(ctx, run)) {
-        _cancelIosRecoveryAttempt(ctx, run, attemptSeq, ticket);
-        return false;
-      }
-      if (result.cancelled) {
-        ctx.report.freezeOpenDuration();
-        _cancelIosRecoveryAttempt(ctx, run, attemptSeq, ticket);
-        return false;
-      }
-      if (result.success) return true;
-      final failure = result.failure ?? RecoveryFailure.output;
-      final reason = result.reason ?? failure.message;
-      _recordIosReportFailure(
-        ctx.report,
-        stage: result.stage ?? PlaybackAttemptStage.startup,
-        reason: reason,
-        failure: failure,
-      );
-      // 系统路线的传输预算已由 DashTransport 自己消耗：按真实网络类型
-      // 记账并消耗同轨预算，不记成封装失败，也不重复备用或续期，只沿
-      // 回退链有界推进到原分轨 mpv。
-      final decision = _iosRecovery.recordFailure(
-        ticket,
-        failure,
-        hasBackupAddress: attempt.hasNextBackup,
-        transportBudgetConsumed: attempt.isSystemRoute && failure.isTransport,
-      );
-      if (!decision.accepted) {
-        ctx.report.freezeOpenDuration();
-        return false;
-      }
-      if (decision.downgradeNotice case final notice?) {
-        if (_iosRecoveryRunCurrent(ctx, run)) {
-          SmartDialog.showToast(notice);
-        }
-      }
-      if (decision.action == RecoveryAction.stale) return false;
-      if (decision.action == RecoveryAction.exhausted) {
-        _handleIosRecoveryExhausted(
-          ctx,
-          run,
-          decision.reason ?? reason,
-        );
-        return false;
-      }
-      final next = await _nextIosRecoveryAttempt(
-        ctx,
-        decision,
-        attempt,
-        run,
-      );
-      if (!_iosRecoveryRunCurrent(ctx, run)) return false;
-      if (next?.ticket == null) return false;
-      ticket = next!.ticket!;
-      pendingAttempt = next.attempt;
-    }
-  }
-
-  Future<_IosNextAttempt?> _nextIosRecoveryAttempt(
-    _IosRecoveryContext ctx,
-    RecoveryDecision decision,
-    _IosRecoveryAttempt attempt,
+    RecoveryTicket ticket,
     int run,
   ) async {
-    final nextTicket = decision.next;
-    if (nextTicket == null) return null;
-    switch (decision.action) {
-      case RecoveryAction.stale:
-      case RecoveryAction.exhausted:
-        return null;
-      case RecoveryAction.nextCandidate:
-        return _IosNextAttempt(ticket: nextTicket);
-      case RecoveryAction.switchBackupAddress:
-        if (!attempt.hasNextBackup) {
-          return _IosNextAttempt(ticket: nextTicket, attempt: attempt);
-        }
-        final nextIndex = attempt.addressIndex + 1;
-        final url = attempt.backupUrls[nextIndex - 1];
-        return _IosNextAttempt(
-          ticket: nextTicket,
-          attempt: attempt.withAddress(
-            videoSource: url,
-            audioSource: attempt.audioSource,
-            addressIndex: nextIndex,
-          ),
-        );
-      case RecoveryAction.refreshAddress:
-        final refreshed = await _refreshRecoveryAttemptAddress(
-          ctx,
-          attempt,
-          run,
-        );
-        if (!_iosRecoveryRunCurrent(ctx, run)) {
-          _iosRecovery.cancel(nextTicket, reason: '已取消');
-          return null;
-        }
-        if (refreshed == null) {
-          final failed = _iosRecovery.recordFailure(
-            nextTicket,
-            RecoveryFailure.renewal,
-          );
-          if (!failed.accepted) return null;
-          ctx.report.beginAttempt(
-            backend: _iosRecoveryBackendForOutput(attempt.playback.output),
-            outputKind: attempt.playback.output,
-            candidateLabel: _cleanIosReportText(attempt.label, max: 80),
-            addressPhase: nextTicket.addressPhase,
-          );
-          _recordIosReportFailure(
-            ctx.report,
-            stage: PlaybackAttemptStage.renewal,
-            reason: '播放地址续期失败',
-            failure: RecoveryFailure.renewal,
-            overrideReason: PlaybackFallbackReason.sourceUnavailable,
-          );
-          if (failed.action == RecoveryAction.exhausted ||
-              failed.next == null) {
-            _handleIosRecoveryExhausted(
-              ctx,
-              run,
-              failed.reason ?? '刷新播放地址失败',
-            );
-            return null;
-          }
-          return _nextIosRecoveryAttempt(ctx, failed, attempt, run);
-        }
-        return _IosNextAttempt(ticket: nextTicket, attempt: refreshed);
-    }
-  }
-
-  Future<_IosRecoveryAttempt?> _refreshRecoveryAttemptAddress(
-    _IosRecoveryContext ctx,
-    _IosRecoveryAttempt attempt,
-    int run,
-  ) async {
-    final original = attempt.selection.video;
-    final content = cid.value;
-    final LoadingState<PlayUrlModel> result;
-    try {
-      result = await _getVideoUrl(
-        original.id,
-      ).timeout(const Duration(seconds: 4));
-    } catch (_) {
-      return null;
-    }
+    final attempt = ctx.attempt;
     if (!_iosRecoveryRunCurrent(ctx, run) ||
-        isClosed ||
-        content != cid.value) {
-      return null;
+        !identical(attempt.playback, ticket.candidate.playback)) {
+      _iosRecovery.cancel(ticket, reason: '已取消');
+      return false;
     }
-    if (result is! Success<PlayUrlModel>) return null;
-    final dash = result.response.dash;
-    if (dash == null) return null;
-    final matchVideo = _findRecoveryRenewedVideo(dash.video, original);
-    if (matchVideo == null) return null;
-    final videoPrimary = _renewedDashPrimary(matchVideo, isAudio: false);
-    if (videoPrimary == null) return null;
-    final videoSource = videoPrimary.toString();
-    final expectedAudio =
-        attempt.audioTrack ?? _recoveryOriginalAudioTrackFor(attempt, ctx);
-    String? audioSource;
-    if (expectedAudio != null) {
-      final matchAudio = _findRecoveryRenewedAudio(dash.audio, expectedAudio);
-      if (matchAudio == null) return null;
-      final audioPrimary = _renewedDashPrimary(matchAudio, isAudio: true);
-      if (audioPrimary == null) return null;
-      audioSource = audioPrimary.toString();
-    } else if ((attempt.audioSource ?? '').isNotEmpty) {
-      return null;
-    }
-    return attempt.withAddress(
-      videoSource: videoSource,
-      audioSource: audioSource,
-      addressIndex: attempt.addressIndex,
-      backupUrls: _recoveryAuthorizedBackupUrls(matchVideo, videoSource),
+    final attemptSeq = ++_iosRecoveryAttemptSeq;
+    final result = await _openIosRecoveryAttempt(
+      ctx, attempt, ticket, run, attemptSeq,
     );
-  }
-
-  VideoItem? _findRecoveryRenewedVideo(
-    List<VideoItem>? tracks,
-    VideoItem original,
-  ) {
-    if (tracks == null || original.codecid == null) return null;
-    final expectedCodec = original.codecs?.trim() ?? '';
-    if (expectedCodec.isEmpty) return null;
-    final expectedInitialization = original.initialization?.trim() ?? '';
-    final expectedIndexRange = original.indexRange?.trim() ?? '';
-    for (final item in tracks) {
-      if (item.id != original.id ||
-          item.codecid == null ||
-          item.codecid != original.codecid) {
-        continue;
-      }
-      if ((item.codecs?.trim() ?? '') != expectedCodec) continue;
-      if ((item.initialization?.trim() ?? '') != expectedInitialization) {
-        continue;
-      }
-      if ((item.indexRange?.trim() ?? '') != expectedIndexRange) continue;
-      if (item.playUrls.isEmpty) continue;
-      return item;
+    if (!_iosRecoveryRunCurrent(ctx, run) || result.cancelled) {
+      ctx.report.freezeOpenDuration();
+      _cancelIosRecoveryAttempt(ctx, run, attemptSeq, ticket);
+      return false;
     }
-    return null;
+    if (result.success) return true;
+    final failure = result.failure ?? RecoveryFailure.output;
+    _finishIosFailure(
+      ctx, ticket, run, failure, result.reason ?? failure.message,
+      result.stage ?? PlaybackAttemptStage.startup,
+    );
+    return false;
   }
 
-  AudioItem? _findRecoveryRenewedAudio(
-    List<AudioItem>? tracks,
-    DashTrackSource expected,
-  ) {
-    if (tracks == null) return null;
-    final expectedCodec = expected.codec.trim();
-    if (expectedCodec.isEmpty) return null;
-    final expectedInitialization = expected.initialization.trim();
-    final expectedIndexRange = expected.indexRange.trim();
-    for (final item in tracks) {
-      if (item.id != expected.id ||
-          item.codecid == null ||
-          item.codecid != expected.codecid) {
-        continue;
-      }
-      if ((item.codecs?.trim() ?? '') != expectedCodec) continue;
-      if ((item.initialization?.trim() ?? '') != expectedInitialization) {
-        continue;
-      }
-      if ((item.indexRange?.trim() ?? '') != expectedIndexRange) continue;
-      if (item.playUrls.isEmpty) continue;
-      return item;
-    }
-    return null;
-  }
-
-  List<String> _recoveryAuthorizedBackupUrls(
-    VideoItem item,
-    String primary,
-  ) {
-    final seen = <String>{primary};
-    final result = <String>[];
-    for (final raw in item.playUrls) {
-      final uri = DashSource.tryMediaUri(raw);
-      if (uri == null) continue;
-      final value = uri.toString();
-      if (!seen.add(value)) continue;
-      result.add(value);
-    }
-    return result;
-  }
-
-  DashTrackSource? _recoveryOriginalAudioTrack(String? audioSource) {
-    try {
-      if (audioSource == null || audioSource.isEmpty) return null;
-      final uri = DashSource.tryMediaUri(audioSource);
-      if (uri == null) return null;
-      final list = data.dash?.audio;
-      if (list == null) return null;
-      final audioCode = currentAudioQa?.code;
-      for (final item in list) {
-        if (item.playUrls.isEmpty) continue;
-        if (audioCode != null && item.id != audioCode) continue;
-        if (!_dashTrackMatchesUri(item, uri, isAudio: true)) continue;
-        return _buildDashTrackSource(item: item, primary: uri, video: false);
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  DashTrackSource? _recoveryOriginalAudioTrackFor(
-    _IosRecoveryAttempt attempt,
+  void _finishIosFailure(
     _IosRecoveryContext ctx,
+    RecoveryTicket ticket,
+    int run,
+    RecoveryFailure failure,
+    String reason,
+    PlaybackAttemptStage stage,
   ) {
-    final direct = attempt.audioTrack ?? attempt.dash?.audio;
-    if (direct != null) return direct;
-    try {
-      final audioSource = attempt.audioSource;
-      if (audioSource == null || audioSource.isEmpty) return null;
-      final uri = DashSource.tryMediaUri(audioSource);
-      if (uri == null) return null;
-      final list = data.dash?.audio;
-      if (list == null) return null;
-      final idText = ctx.audioTrackId.trim();
-      final expectedId = idText.isEmpty ? null : int.tryParse(idText);
-      if (idText.isNotEmpty && expectedId == null) return null;
-      final expectedCodec = ctx.audioCodec.trim().toLowerCase();
-      for (final item in list) {
-        if (item.playUrls.isEmpty) continue;
-        if (expectedId != null && item.id != expectedId) continue;
-        if (expectedCodec.isNotEmpty &&
-            (item.codecs?.trim().toLowerCase() ?? '') != expectedCodec) {
-          continue;
-        }
-        if (!_dashTrackMatchesUri(item, uri, isAudio: true)) continue;
-        final track = _buildDashTrackSource(
-          item: item,
-          primary: uri,
-          video: false,
-        );
-        if (track != null) return track;
-      }
-    } catch (_) {}
-    return null;
+    final decision = _iosRecovery.recordFailure(
+      ticket, failure, transportBudgetConsumed: true,
+    );
+    if (!decision.accepted) return;
+    _recordIosReportFailure(
+      ctx.report, stage: stage, reason: reason, failure: failure,
+    );
+    _handleIosRecoveryExhausted(ctx, run, decision.reason ?? reason);
   }
 
   Future<_IosAttemptResult> _openIosRecoveryAttempt(
@@ -3896,7 +3004,7 @@ class VideoDetailController extends GetxController
     var openingAbandoned = false;
     final lastFailure = ctx.report.lastFailedAttempt;
     final reportAttempt = ctx.report.beginAttempt(
-      backend: _iosRecoveryBackendForOutput(attempt.playback.output),
+      backend: PlaybackBackend.avPlayerFormal,
       outputKind: attempt.playback.output,
       candidateLabel: _cleanIosReportText(attempt.label, max: 80),
       addressPhase: ticket.addressPhase,
@@ -3955,15 +3063,7 @@ class VideoDetailController extends GetxController
       ctx.wasPlaying = playing;
       _playbackIntent = playing;
       unawaited(plPlayerController.stopHdrOutput());
-      unawaited(
-        _resumeIosRecoveryFromRuntime(
-          ctx,
-          run,
-          reason,
-          failure,
-          attemptSeq,
-        ),
-      );
+      _handleIosRuntimeFailure(ctx, run, reason, failure, attemptSeq);
     }
 
     bool reopenAfterSuspension(Duration at, bool play) {
@@ -3984,15 +3084,14 @@ class VideoDetailController extends GetxController
       _playbackIntent = play;
       ctx.report.restartOpenTimer();
       final nextRun = _replaceIosRecoveryRun(ctx);
-      if (attempt.isSystemRoute) attempt.dash?.beginForegroundReopen();
-      unawaited(_driveIosRecovery(ctx, next, nextRun, initialPending: attempt));
+      attempt.dash?.beginForegroundReopen();
+      unawaited(_driveIosRecovery(ctx, next, nextRun));
       return true;
     }
 
     final source = NetworkSource(
       selection: attempt.selection,
       onRecoveryFailure: handleFailure,
-      allowSystemRoute: attempt.isSystemRoute,
       videoSource: attempt.videoSource,
       audioSource: attempt.audioSource,
       dash: attempt.dash,
@@ -4100,7 +3199,7 @@ class VideoDetailController extends GetxController
       return outcome;
     } finally {
       timeoutTimer.cancel();
-      if (attempt.isSystemRoute && attemptCurrent()) {
+      if (attemptCurrent()) {
         attempt.dash?.finishForegroundReopen();
       }
     }
@@ -4122,7 +3221,6 @@ class VideoDetailController extends GetxController
     audioUrl = attempt.audioSource;
     _playbackIntent = ctx.wasPlaying;
     _playbackStarted = ctx.wasPlaying;
-    // 请求档位和是否为手动画质保持不变，自动降级不写回偏好设置。
   }
 
   // Complete the old cancellation future so its listeners do not accumulate
@@ -4136,13 +3234,13 @@ class VideoDetailController extends GetxController
     return run;
   }
 
-  Future<void> _resumeIosRecoveryFromRuntime(
+  void _handleIosRuntimeFailure(
     _IosRecoveryContext ctx,
     int oldRun,
     String reason,
     RecoveryFailure failure,
     int oldAttemptSeq,
-  ) async {
+  ) {
     if (isClosed ||
         _iosRecoveryContext != ctx ||
         _iosRecoveryRunId != oldRun ||
@@ -4159,53 +3257,9 @@ class VideoDetailController extends GetxController
       return;
     }
     _activeIosRecovery = null;
-    final stable = active.ticket;
-    final rawAttempt = _attemptForTicket(ctx, stable);
-    if (rawAttempt == null) return;
-    final attempt = _resolveIosRecoveryAttempt(rawAttempt);
     final newRun = _replaceIosRecoveryRun(ctx);
-    final decision = _iosRecovery.recordFailure(
-      stable,
-      failure,
-      hasBackupAddress: attempt.hasNextBackup,
-      transportBudgetConsumed: attempt.isSystemRoute && failure.isTransport,
-    );
-    if (!decision.accepted) return;
-    _recordIosReportFailure(
-      ctx.report,
-      stage: PlaybackAttemptStage.runtime,
-      reason: reason,
-      failure: failure,
-    );
-    ctx.report.restartOpenTimer();
-    if (decision.downgradeNotice case final notice?) {
-      if (_iosRecoveryRunCurrent(ctx, newRun)) {
-        SmartDialog.showToast(notice);
-      }
-    }
-    if (decision.action == RecoveryAction.exhausted ||
-        decision.action == RecoveryAction.stale) {
-      _handleIosRecoveryExhausted(
-        ctx,
-        newRun,
-        decision.reason ?? reason,
-      );
-      return;
-    }
-    final next = await _nextIosRecoveryAttempt(
-      ctx,
-      decision,
-      attempt,
-      newRun,
-    );
-    if (next?.ticket == null || !_iosRecoveryRunCurrent(ctx, newRun)) {
-      return;
-    }
-    await _driveIosRecovery(
-      ctx,
-      next!.ticket!,
-      newRun,
-      initialPending: next.attempt,
+    _finishIosFailure(
+      ctx, active.ticket, newRun, failure, reason, PlaybackAttemptStage.runtime,
     );
   }
 
@@ -4457,49 +3511,15 @@ class VideoDetailController extends GetxController
   }
 
   Future<bool> setIosPlayerGain(double percent) async {
-    final p = plPlayerController;
-    if (isClosed ||
-        !IosPlayerOptions.current.separatePlayerGain ||
-        _isControlledVerification ||
-        !percent.isFinite ||
-        percent < 100 ||
-        percent > 300) {
+    if (isClosed || _isControlledVerification ||
+        plPlayerController.systemFor(videoPlayerKey) == null) {
       return false;
     }
-    final system = p.systemFor(videoPlayerKey);
-    if (percent <= 100 || system == null) return p.applyIosGain(percent);
-    final selection = isFileSource ? p.dataSource.selection : _selection;
-    if (selection == null || p.onlyPlayAudio.value ||
-        !IosPlayerOptions.current.useNativeMpv || p.isIosPipHolding) {
-      return false;
-    }
-    final caps = selection.capabilities ?? _selectionCapabilities ??
-        p.iosCapabilities(container: VerificationContainer.dashFmp4);
-    if (PlaybackPolicy.matchingIosMpv(selection, caps) == null) return false;
-    final content = cid.value;
-    final id = _selectionId;
-    final before = _playbackId;
-    final position = p.currentPosition;
-    final playing = p.enginePlaying;
-    var opened = false;
-    await playerInit(
-      autoplay: playing,
-      sameTrackMpvPosition: position,
-      onInitSuccess: () => opened = true,
-    );
-    if (!opened || isClosed || content != cid.value || id != _selectionId ||
-        before + 1 != _playbackId || p.systemSession != null ||
-        (selection.requiresHdrOutput
-            ? p.mountFor(videoPlayerKey) == null
-            : p.playbackBackend != PlaybackBackend.iosMpvSdr || p.cid != content)) {
-      return false;
-    }
-    return p.applyIosGain(percent);
+    return plPlayerController.applyIosGain(percent);
   }
 
   Future<void> playerInit({
     bool? autoplay,
-    Duration? sameTrackMpvPosition,
     bool autoFullScreenFlag = false,
     VoidCallback? onInitSuccess,
     bool retryIosRecovery = false,
@@ -4623,24 +3643,11 @@ class VideoDetailController extends GetxController
       local = offline.selection;
       localCapabilities = offline.capabilities;
     }
-    var cachedSystemActive = false;
     void outputFailed(String reason) {
       if (!playbackCurrent()) return;
       if (isFileSource && Platform.isIOS) {
         if (_offlineFailurePlayback == playback) return;
         _offlineFailurePlayback = playback;
-        if (cachedSystemActive && sameTrackMpvPosition == null &&
-            local != null && localCapabilities != null &&
-            PlaybackPolicy.matchingIosMpv(local, localCapabilities) != null) {
-          // Runtime failure has already detached and released the old lease.
-          // Retry these same two files once, never a cached item from another P.
-          final p = plPlayerController;
-          unawaited(playerInit(
-            autoplay: p.recoveryWasPlaying,
-            sameTrackMpvPosition: p.recoveryPosition,
-          ));
-          return;
-        }
         unawaited(
           _showOfflineUnsupported(
             '$reason，已停止播放该离线视频',
@@ -4654,7 +3661,7 @@ class VideoDetailController extends GetxController
       if (_hdrRecovering) return;
       final selected = isFileSource ? local : _selection;
       final canRecover =
-          !isFileSource &&
+          !Platform.isIOS && !isFileSource &&
           selected?.requiresHdrOutput == true &&
           !_manualVideoQa &&
           (!_hdrFallback125Tried || !_hdrFallbackSdrTried);
@@ -4697,12 +3704,11 @@ class VideoDetailController extends GetxController
     );
     Duration? seek = defaultST ?? playedTime;
     if (seek == .zero) seek = null;
-    seek = sameTrackMpvPosition ?? seek ?? getFirstSegment();
+    seek ??= getFirstSegment();
     final useIosRecovery =
         Platform.isIOS &&
         !isFileSource &&
         !plPlayerController.isLive &&
-        !plPlayerController.onlyPlayAudio.value &&
         !_isControlledVerification &&
         _selection != null;
     if (useIosRecovery) {
@@ -4714,13 +3720,12 @@ class VideoDetailController extends GetxController
             currentVideoQa.value?.code ??
             firstVideo.id,
         manual: _manualVideoQa,
-        initialSelection: _selection,
+        initialSelection: _selection!,
         dashSource: dashSource,
         seekTo: seek,
         shouldPlay: shouldPlay,
         retryRecovery: retryIosRecovery,
         retrySelection: retryIosSelection,
-        preferMpvForGain: sameTrackMpvPosition != null,
         onAttemptInit: () {
           if (!current()) return;
           videoState.value = true;
@@ -4735,8 +3740,6 @@ class VideoDetailController extends GetxController
         isFileSource
             ? FileSource(
                 selection: local,
-                allowSystemRoute: sameTrackMpvPosition == null &&
-                    IosPlayerOptions.current.preferCachedHdr,
                 onHdrFailure: outputFailed,
                 dir: args['dirPath'],
                 typeTag: entry.typeTag!,
@@ -4768,13 +3771,10 @@ class VideoDetailController extends GetxController
         bvid: bvid,
         cid: cid.value,
         autoplay: shouldPlay,
-        onIosReopen: !isFileSource || !Platform.isIOS ? null : (at, play) {
+        onIosReopen: !Platform.isIOS ? null : (at, play) {
           if (!initialized || !_pageShown || !current()) return false;
           defaultST = playedTime = at;
-          unawaited(playerInit(
-            autoplay: play,
-            sameTrackMpvPosition: cachedSystemActive ? null : at,
-          ));
+          unawaited(playerInit(autoplay: play));
           return true;
         },
         videoOwner: videoPlayerKey,
@@ -4784,7 +3784,6 @@ class VideoDetailController extends GetxController
         videoType: videoType,
         onInit: () {
           if (!current()) return;
-          cachedSystemActive = isFileSource && plPlayerController.systemFor(videoPlayerKey) != null;
           videoState.value = true;
           setSubtitle(vttSubtitlesIndex.value);
           initialized = true;
@@ -4797,11 +3796,6 @@ class VideoDetailController extends GetxController
         rotate: _rotate,
         capabilities: isFileSource ? localCapabilities : _selectionCapabilities,
       );
-      if (Platform.isIOS &&
-          isFileSource &&
-          plPlayerController.onlyPlayAudio.value) {
-        plPlayerController.videoPlayerController?.setProperty('vid', 'no');
-      }
     }
 
     if (!initialized || !current()) return;
@@ -4929,8 +3923,7 @@ class VideoDetailController extends GetxController
     }
   }
 
-  /// P9-D4: 在线双轨受控验证。先在 mpv 仍播放时准备系统输入，转换与核对
-  /// 成功后才切到 AVPlayer；任何失败都只恢复一次原 mpv，不循环重试。
+  /// 受控验证会先核对新的双轨输入，成功后再交给独立的 AVPlayer 会话。
   Future<void> verifyCurrentDashInSystemPlayer({
     LocalVerificationRequest? request,
   }) async {
@@ -5049,7 +4042,7 @@ class VideoDetailController extends GetxController
     try {
       await input.dispose();
     } on Object {
-      // 页面已保留 mpv，准备输入的清理失败不影响原播放。
+      // 清理准备中的输入不影响当前播放。
     }
   }
 
@@ -5275,7 +4268,6 @@ class VideoDetailController extends GetxController
     if (!Platform.isIOS ||
         isFileSource ||
         plPlayerController.isLive ||
-        plPlayerController.onlyPlayAudio.value ||
         _localVerification != null ||
         _isControlledVerification) {
       return null;
@@ -5389,7 +4381,9 @@ class VideoDetailController extends GetxController
     required bool video,
   }) {
     if (!DashSource.isAuthorizedMediaUri(primary)) return null;
-    final codecid = item.codecid;
+    // Some audio responses omit codecid. Their MPEG-4 codec string, track
+    // id and byte ranges still identify the exact audio representation.
+    final codecid = item.codecid ?? (video ? null : 0);
     final codec = item.codecs;
     final bandwidth = item.bandWidth;
     final initialization = item.initialization;
@@ -5424,7 +4418,7 @@ class VideoDetailController extends GetxController
       initialization: initialization.trim(),
       indexRange: indexRange.trim(),
       uris: uris,
-      frameRate: video ? double.tryParse(item.frameRate?.trim() ?? '') : null,
+      frameRate: video ? DashTrackSource.parseFrameRate(item.frameRate) : null,
       width: video ? item.width : null,
       height: video ? item.height : null,
     );
@@ -5438,7 +4432,7 @@ class VideoDetailController extends GetxController
     if (tracks == null) return null;
     for (final item in tracks) {
       if (item.id == expected.id &&
-          item.codecid == expected.codecid &&
+          (item.codecid ?? (item is AudioItem ? 0 : null)) == expected.codecid &&
           (item.codecs?.trim() ?? '') == expected.codec &&
           (item.initialization?.trim() ?? '') == expected.initialization &&
           (item.indexRange?.trim() ?? '') == expected.indexRange &&
@@ -5453,8 +4447,7 @@ class VideoDetailController extends GetxController
     if (!Platform.isIOS ||
         isClosed ||
         isFileSource ||
-        plPlayerController.isLive ||
-        plPlayerController.onlyPlayAudio.value) {
+        plPlayerController.isLive) {
       return false;
     }
     if (source.cid != cid.value) return false;
@@ -5532,55 +4525,6 @@ class VideoDetailController extends GetxController
     return _dashVerificationSession == verification.session &&
         _dashVerificationPlayback == _playbackId &&
         identical(_dashVerificationSource, source);
-  }
-
-  bool _dashVideoMatchesTrack(VideoItem item, DashTrackSource track) =>
-      item.id == track.id &&
-      item.codecid == track.codecid &&
-      (item.codecs?.trim() ?? '') == track.codec.trim() &&
-      (item.initialization?.trim() ?? '') == track.initialization.trim() &&
-      (item.indexRange?.trim() ?? '') == track.indexRange.trim();
-
-  _IosRecoveryAttempt _resolveIosRecoveryAttempt(
-    _IosRecoveryAttempt attempt,
-  ) {
-    final source = attempt.dash;
-    if (source == null || !_dashSourceSessionCurrent(source)) return attempt;
-    final renewed = source.renewedTracks;
-    if (renewed == null) return attempt;
-    final renewedVideo = renewed.video;
-    final renewedAudio = renewed.audio;
-    if (!_dashVideoMatchesTrack(attempt.selection.video, source.video)) {
-      return attempt;
-    }
-    final originalAudio = attempt.audioTrack;
-    if (originalAudio != null &&
-        !originalAudio.sameRepresentation(renewedAudio)) {
-      return attempt;
-    }
-    final videoUris = renewedVideo.uris;
-    final audioUris = renewedAudio.uris;
-    if (videoUris.isEmpty || audioUris.isEmpty) return attempt;
-    if (attempt.addressIndex < 0 ||
-        attempt.addressIndex >= videoUris.length) {
-      return attempt;
-    }
-    final videoUri = videoUris[attempt.addressIndex];
-    final audioUri = audioUris.first;
-    if (!DashSource.isAuthorizedMediaUri(videoUri) ||
-        !DashSource.isAuthorizedMediaUri(audioUri)) {
-      return attempt;
-    }
-    final backups = <String>[
-      for (final uri in videoUris.skip(1))
-        if (DashSource.isAuthorizedMediaUri(uri)) uri.toString(),
-    ];
-    return attempt.withAddress(
-      videoSource: videoUri.toString(),
-      audioSource: audioUri.toString(),
-      addressIndex: attempt.addressIndex,
-      backupUrls: backups,
-    );
   }
 
   Future<DashTrackPair> _performDashRenewal(DashSource source) async {
@@ -6306,9 +5250,6 @@ class VideoDetailController extends GetxController
     _preview?.cancel();
     final wasVerification = _isControlledVerification;
     _pageShown = false;
-    _iosPipSwitching = false;
-    ++_iosPipRequestId;
-    _activeIosPipAutoRequest = 0;
     plPlayerController.removeStatusLister(_onPlaybackStatusChanged);
     if (Platform.isIOS) {
       plPlayerController.clearIosPipHandlers(this);

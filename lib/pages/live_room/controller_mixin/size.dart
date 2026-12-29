@@ -34,13 +34,14 @@ mixin _LiveSizeMixin on GetxController, _LiveDataMixin {
 
   void _syncLiveVideoSize() {
     if (isClosed) return;
-    final system = plPlayerController.systemSession;
+    final system = plPlayerController.systemFor(videoOwner);
     if (system != null) {
       if (system.state.width > 0 && system.state.height > 0) {
         _applyLiveVideoSize(system.state.width, system.state.height);
       }
       return;
     }
+    if (avPlayerOnly) return;
     final player = plPlayerController.videoPlayerController;
     if (player != null) {
       final state = player.state;
@@ -58,7 +59,9 @@ mixin _LiveSizeMixin on GetxController, _LiveDataMixin {
 
   void _bindLiveSizeSources() {
     if (isClosed) return;
-    final player = plPlayerController.videoPlayerController;
+    final player = avPlayerOnly
+        ? null
+        : plPlayerController.videoPlayerController;
     if (!identical(player, _sizePlayer)) {
       _sizeSub?.cancel();
       _sizeSub = null;
@@ -75,7 +78,7 @@ mixin _LiveSizeMixin on GetxController, _LiveDataMixin {
         });
       }
     }
-    final system = plPlayerController.systemSession;
+    final system = plPlayerController.systemFor(videoOwner);
     if (!identical(system, _sizeSystem)) {
       _systemSizeSub?.cancel();
       _systemSizeSub = null;
@@ -84,8 +87,8 @@ mixin _LiveSizeMixin on GetxController, _LiveDataMixin {
         _systemSizeSub = system.changes.listen((name) {
           if (isClosed ||
               !identical(_sizeSystem, system) ||
-              !identical(plPlayerController.systemSession, system) ||
-              name != 'size') {
+              !identical(plPlayerController.systemFor(videoOwner), system) ||
+              (name != 'size' && name != 'ready')) {
             return;
           }
           _applyLiveVideoSize(system.state.width, system.state.height);
@@ -104,7 +107,9 @@ mixin _LiveSizeMixin on GetxController, _LiveDataMixin {
       _bindLiveSizeSources();
     });
     _outputEpochSub = sub;
-    _bindLiveSizeSources();
+    // AVPlayer is about to open. The previous session may still be attached
+    // until the new output epoch, so don't read its dimensions here.
+    if (!avPlayerOnly) _bindLiveSizeSources();
   }
 
   void _stopSizeSub() {

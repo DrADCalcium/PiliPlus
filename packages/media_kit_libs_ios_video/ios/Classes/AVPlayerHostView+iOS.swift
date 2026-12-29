@@ -37,11 +37,11 @@ final class AVPlayerHostView: UIView {
     }
     let id = session.id
     readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) {
-      [weak self] layer, _ in
-      let ready = layer.isReadyForDisplay
+      [weak self, weak session] _, _ in
       DispatchQueue.main.async {
-        guard let self, self.boundSession == id else { return }
-        self.onReadyForDisplay?(id, ready)
+        guard let self, let session, !session.released, self.boundSession == id,
+          self.playerLayer.player === session.player else { return }
+        self.onReadyForDisplay?(id, self.playerLayer.isReadyForDisplay)
       }
     }
   }

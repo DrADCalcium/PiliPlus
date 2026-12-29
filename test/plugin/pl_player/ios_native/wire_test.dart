@@ -66,43 +66,12 @@ void main() {
     await expectLater(wire.send<bool>(channel, 'play', {}), throwsStateError);
   });
 
-  test('staged comparisons fail closed and do not persist rollout changes', () {
-    expect(IosPlayerOptions.resolve('native', false), IosPlayerStage.legacy);
-    expect(IosPlayerOptions.resolve('unknown', true), IosPlayerStage.legacy);
-    const off = IosPlayerOptions(IosPlayerStage.legacy);
-    expect(off.preferSystemHdr || off.useControls || off.includeLive, isFalse);
-    const a = IosPlayerOptions(IosPlayerStage.hdr);
-    expect(a.keepHdrTrack && a.preferSystemHdr, isTrue);
-    expect(a.useSwiftDash || a.useNativeMpv || a.useOverlays, isFalse);
-    const b = IosPlayerOptions(IosPlayerStage.overlays);
-    expect(b.useOverlays && !b.useControls, isTrue);
-    const c = IosPlayerOptions(
-      IosPlayerStage.native,
-      danmaku: false,
-      sdr: false,
-    );
-    expect(c.useControls || c.includeLive, isFalse);
-    const full = IosPlayerOptions(IosPlayerStage.native);
-    expect(full.preferCachedHdr, isTrue);
-    for (final variant in const [
-      off,
-      a,
-      b,
-      c,
-      IosPlayerOptions(IosPlayerStage.native, system: false),
-      IosPlayerOptions(IosPlayerStage.native, mpv: false),
-      IosPlayerOptions(IosPlayerStage.native, swiftTransport: false),
-      IosPlayerOptions(IosPlayerStage.native, cache: false),
-    ]) {
-      expect(variant.preferCachedHdr, isFalse);
-    }
-    const cacheRollback = IosPlayerOptions(IosPlayerStage.native, cache: false);
-    expect(
-      cacheRollback.preferSystemHdr &&
-          cacheRollback.includeLive &&
-          cacheRollback.useSwiftDash &&
-          cacheRollback.useControls,
-      isTrue,
-    );
+  test('all iOS sources use one system player and other platforms opt out', () {
+    const on = IosPlayerOptions(avPlayerOnly: true);
+    const off = IosPlayerOptions(avPlayerOnly: false);
+    expect(on.stage, IosPlayerStage.avplayer);
+    expect(on.includeLive && on.includeSdr && on.useSwiftDash, isTrue);
+    expect(off.stage, IosPlayerStage.legacy);
+    expect(off.enabled || off.nativeGeometry || off.useSwiftDash, isFalse);
   });
 }

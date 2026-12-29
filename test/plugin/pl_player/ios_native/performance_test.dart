@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('playback diagnostics record only the first source milestone and explicit numeric fields', () {
-    final metrics = IosPlaybackMetrics(stage: IosPlayerStage.native)
+    final metrics = IosPlaybackMetrics(stage: IosPlayerStage.avplayer)
       ..frame(IosFramePoint.avLayer)
       ..frame(IosFramePoint.sdr)
       ..bound(
@@ -40,7 +40,7 @@ void main() {
   test(
     'mpv counters retain their own units and seek P95 needs thirty completions',
     () {
-      final metrics = IosPlaybackMetrics(stage: IosPlayerStage.engines);
+      final metrics = IosPlaybackMetrics(stage: IosPlayerStage.legacy);
       final result = metrics.report(
         backend: PlaybackBackend.iosMpvEdr,
         fallbacks: 1,

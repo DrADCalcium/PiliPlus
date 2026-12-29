@@ -39,6 +39,18 @@ final class DashTrackSource {
   final int? width;
   final int? height;
 
+  /// DASH frame rates may be rational, for example 60000/1001.
+  static double? parseFrameRate(String? raw) {
+    if (raw == null) return null;
+    final parts = raw.trim().split('/');
+    if (parts.length > 2) return null;
+    final numerator = double.tryParse(parts.first);
+    final denominator = parts.length == 1 ? 1 : double.tryParse(parts.last);
+    if (numerator == null || denominator == null || denominator <= 0) return null;
+    final result = numerator / denominator;
+    return result.isFinite && result > 0 ? result : null;
+  }
+
   static final RegExp _rangePattern = RegExp(r'^([0-9]+)-([0-9]+)$');
 
   /// 必要字段、区间、尺寸与地址均有效时才可交给系统播放路径。

@@ -9,7 +9,6 @@ import 'package:PiliPlus/pages/setting/models/play_settings.dart'
     show showPlayerVolumeDialog;
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
-import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/common_btn.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart'
     show shutdownTimerService;
@@ -72,6 +71,10 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
     final isFullScreen = this.isFullScreen;
     showCurrTimeIfNeeded(isFullScreen);
     final liveController = widget.liveController;
+    final system = plPlayerController.systemFor(liveController.videoOwner);
+    final player = liveController.avPlayerOnly
+        ? null
+        : plPlayerController.videoPlayerController;
     Widget child;
     child = Obx(
       key: titleKey,
@@ -165,7 +168,9 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
               onTap: widget.onSendDanmaku,
             ),
           if ((Platform.isAndroid && PiliAndroidHelper.isPipAvailable) ||
-              (Platform.isIOS && IOSPipHelper.isAvailable) ||
+              (Platform.isIOS &&
+                  IOSPipHelper.isAvailable &&
+                  system?.input.audioOnly != true) ||
               (PlatformUtils.isDesktop && !isFullScreen))
             ComBtn(
               height: btnHeight,
@@ -239,7 +244,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
               color: Colors.white,
             ),
           ),
-          if (plPlayerController.videoPlayerController case final player?)
+          if (system != null || player != null)
             SizedBox.square(
               dimension: 30,
               child: PopupMenuButton(
@@ -270,9 +275,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                     onTap: () => HeaderControlState.showPlayerInfo(
                       context,
                       player: player,
-                      controller: IosPlayerOptions.current.reuseFlutterControls
-                          ? plPlayerController
-                          : null,
+                      controller: system != null ? plPlayerController : null,
                     ),
                   ),
                   if (PlatformUtils.isMobile)
@@ -283,14 +286,14 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                         children: [
                           const Icon(Icons.volume_up, size: 17),
                           Text(
-                            IosPlayerOptions.current.reuseFlutterControls
+                            system != null
                                 ? '播放器音量: ${plPlayerController.iosPlayerGain.toStringAsFixed(0)}%'
-                                : '播放器音量: ${player.getProperty('volume').subLength(3)}%',
+                                : '播放器音量: ${player!.getProperty('volume').subLength(3)}%',
                             style: const TextStyle(fontSize: 14),
                           ),
                         ],
                       ),
-                      onTap: () => IosPlayerOptions.current.reuseFlutterControls
+                      onTap: () => system != null
                           ? HeaderControlState.showIosGainDialog(
                               context,
                               plPlayerController,
@@ -298,7 +301,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                           : showPlayerVolumeDialog(
                               context,
                               () {},
-                              onChanged: player.setVolume,
+                              onChanged: player!.setVolume,
                             ),
                     ),
                 ],
@@ -311,6 +314,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
 
   void _showLiveStreamDialog() {
     final controller = widget.liveController;
+    final streams = controller.stream;
     showModalBottomSheet(
       context: context,
       useSafeArea: true,
@@ -360,7 +364,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                     padding: .only(
                       bottom: MediaQuery.viewPaddingOf(context).bottom + 100,
                     ),
-                    children: controller.stream.mapIndexed((si, stream) {
+                    children: streams.mapIndexed((si, stream) {
                       final isCurrStream = si == controller.streamIndex;
                       final streamColor = isCurrStream
                           ? secondary
@@ -427,6 +431,14 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                                         ? null
                                         : () {
                                             Get.back();
+                                            if (controller.avPlayerOnly &&
+                                                (!mounted ||
+                                                    !identical(
+                                                      streams,
+                                                      controller.stream,
+                                                    ))) {
+                                              return;
+                                            }
                                             controller.initLiveUrl(
                                               streamIndex: si,
                                               formatIndex: fi,

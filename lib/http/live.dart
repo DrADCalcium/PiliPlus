@@ -85,14 +85,15 @@ abstract final class LiveHttp {
     required Object roomId,
     int? qn,
     bool onlyAudio = false,
+    bool hlsOnly = false,
   }) async {
     final res = await Request().get(
       Api.liveRoomInfo,
       queryParameters: await WbiSign.makSign({
         'room_id': roomId,
-        'protocol': '0,1',
-        'format': '0,1,2',
-        'codec': '0,1,2',
+        'protocol': hlsOnly ? '1' : '0,1',
+        'format': hlsOnly ? '1,2' : '0,1,2',
+        'codec': hlsOnly ? '0,1' : '0,1,2',
         'qn': ?qn,
         'platform': 'web',
         'ptype': 8,

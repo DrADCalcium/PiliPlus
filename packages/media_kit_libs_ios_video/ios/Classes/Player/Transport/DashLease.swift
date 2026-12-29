@@ -23,10 +23,22 @@ final class DashLease {
   private static func checkMaster(_ master: String) throws {
     guard master.utf8.count <= 4096 else { throw DashError.resource }
     var lines = master.components(separatedBy: "\n")
+    if lines.count == 5 {
+      // Audio-only playback must never request the video rendition. Accept
+      // only a single local audio playlist and the codecs we can describe.
+      let pattern = #"^#EXT-X-STREAM-INF:BANDWIDTH=[1-9][0-9]*,CODECS="(mp4a\.40\.([1-5]|29)|fLaC|ec-3)"$"#
+      guard lines[0] == "#EXTM3U", lines[1] == "#EXT-X-VERSION:7",
+            lines[2].range(of: pattern, options: .regularExpression) != nil,
+            lines[3] == "audio.m3u8", lines[4].isEmpty else { throw DashError.resource }
+      return
+    }
     if lines.count == 7, lines[2] == "#EXT-X-INDEPENDENT-SEGMENTS" { lines.remove(at: 2) }
+    // Only allow the local audio rendition. An E-AC-3 JOC complexity
+    // index is an unsigned byte, a plain channel count is in 1...8.
+    let audio = #"^#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",LANGUAGE="und",DEFAULT=YES,AUTOSELECT=YES,(CHANNELS="([1-8]|([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])/JOC)",)?URI="audio\.m3u8"$"#
     guard lines.count == 6, lines[0] == "#EXTM3U",
           ["#EXT-X-VERSION:7","#EXT-X-VERSION:8","#EXT-X-VERSION:10"].contains(lines[1]),
-          lines[2] == "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"audio\",LANGUAGE=\"und\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"",
+          lines[2].range(of: audio, options: .regularExpression) != nil,
           lines[3].hasPrefix("#EXT-X-STREAM-INF:BANDWIDTH="),
           lines[3].hasSuffix(",AUDIO=\"audio\""), !lines[3].contains("URI="),
           lines[3].utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),

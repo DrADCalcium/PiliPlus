@@ -171,10 +171,6 @@ final class IosDisplayInfo {
         : visible && potential != null
         ? potential! > 1
         : null;
-    final canTryEdr = visible &&
-        major != null &&
-        major >= 16 &&
-        edrAvailable == true;
     final environment = verificationEnvironment(device: device ?? '');
     final mpvContainer = container ?? VerificationContainer.dashFmp4;
     final matrixNative = environment != null
@@ -221,22 +217,13 @@ final class IosDisplayInfo {
       iosMajor: major,
       edrAvailable: edrAvailable,
       avPlayerEligible: visible ? eligible : null,
+      dolbyVision: visible && dolbyVision == true,
       pq: visible && hdr10 == true,
       hlg: visible && hlg == true,
       nativeProfiles: dolbyVision == true
           ? Set.unmodifiable({...verifiedNative, ...matrixNative})
           : const {},
       mappedProfiles: Set.unmodifiable({...verifiedMapping, ...matrixMapping}),
-      // The bundled mpv/libplacebo EDR path can request a reshaping pass on
-      // iOS 16+. This only permits a masked trial; it is never recorded as a
-      // verified native or device-proven mapping capability.
-      trialProfiles: canTryEdr
-          ? const {
-              DolbyPlayback.profile5,
-              DolbyPlayback.profile81,
-              DolbyPlayback.profile84,
-            }
-          : const {},
       verification: verification,
       verificationEnvironment: environment,
       container: mpvContainer,
@@ -264,8 +251,8 @@ final class IosDisplayInfo {
     return [
       'iOS ${osVersion ?? "未知"} · 前台 ${flag(active)} · $screen ${screenId ?? ""}',
       'AVPlayer HDR 资格 ${flag(eligible)} · HDR10 ${flag(hdr10)} · HLG ${flag(hlg)} · Dolby Vision ${flag(dolbyVision)}',
-      'EDR 余量 当前 ${number(current)} / 潜在 ${number(potential)} · EDR 候选 ${flag(edr)}',
-      'SDR 纹理可用 · 原生 DV Profile 与实际 HDR 输出未验证',
+      'EDR 余量 当前 ${number(current)} / 潜在 ${number(potential)} · 屏幕 EDR 可用 ${flag(edr)}',
+      'AVPlayer 播放 · 实际 Dolby Vision 和 HDR 输出需真机确认',
     ].join('\n');
   }
 }

@@ -3,6 +3,7 @@ import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/stream_metadata.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/system_hdr.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr/system_tracks.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/track_selection.dart';
 import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_input.dart';
@@ -34,30 +35,12 @@ void main() {
     pq: true,
     hlg: true,
   );
-  test('higher gain needs a same-track EDR path before releasing AVPlayer', () {
-    final track = select(transfer: 16);
-    final choice = PlaybackPolicy.matchingIosMpv(track, screen);
-    expect(choice?.track, same(track));
-    expect(choice?.output, VideoOutputKind.iosEdr);
-    expect(
-      PlaybackPolicy.matchingIosMpv(track, PlaybackCapabilities.texture),
-      isNull,
-    );
-    expect(
-      PlaybackPolicy.matchingIosMpv(
-        track,
-        const PlaybackCapabilities(
-          iosMajor: 15,
-          avPlayerEligible: true,
-          pq: true,
-          edrAvailable: true,
-        ),
-      ),
-      isNull,
-    );
-    expect(PlaybackPolicy.matchingIosMpv(select(id: 80), screen), isNull);
-    expect(PlaybackPolicy.matchingIosMpv(select(id: 126), screen), isNull);
+  test('iOS has no mpv candidates even on an EDR display', () {
+    expect(PlaybackPolicy.candidates(select(transfer: 16), screen), isEmpty);
+    expect(PlaybackPolicy.candidates(select(id: 80), screen), isEmpty);
+    expect(PlaybackPolicy.candidates(null, screen, live: true), isEmpty);
   });
+
   test(
     'ordinary HDR eligibility never enables Dolby, HDR Vivid, AV1 or SDR',
     () {
@@ -93,7 +76,7 @@ void main() {
 
   for (final name in ['pq', 'hlg']) {
     test(
-      '$name requires a live inspected manifest and keeps same-track EDR fallback',
+      '$name requires a live inspected manifest and uses only AVPlayer',
       () async {
         final video = await RangeFixture(name).inspect();
         final audio = await RangeFixture('aac').inspect();
@@ -117,57 +100,25 @@ void main() {
         );
         final selected = select();
         final formal = build();
-        List<VideoOutputKind> routes({
-          SystemPlaybackInput? input,
+        bool matches(
+          RegisteredManifestSystemInput input, [
           TrackSelection? track,
-          bool enabled = true,
-          bool live = false,
-          bool audioOnly = false,
-        }) => PlaybackPolicy.candidates(
-          track ?? selected,
-          screen,
-          systemInput: input,
-          enableSystemHdr: enabled,
-          audioOnly: audioOnly,
-          live: live,
-        ).map((e) => e.output).toList();
-        const edr = [VideoOutputKind.iosEdr];
-        expect(routes(), edr);
-        expect(routes(input: formal, enabled: false), edr);
-        expect(routes(input: build(local: true)), edr);
-        expect(routes(input: build(hasAudio: false)), edr);
-        expect(routes(input: formal, track: select(width: 3840)), edr);
+        ]) => SystemTracks.matches(track ?? selected, screen, input);
+        expect(matches(build(local: true)), isFalse);
+        expect(matches(build(hasAudio: false)), isFalse);
+        expect(matches(formal, select(width: 3840)), isFalse);
         expect(
-          routes(
-            input: formal,
-            track: select(transfer: name == 'pq' ? 18 : 16),
-          ),
-          edr,
+          matches(formal, select(transfer: name == 'pq' ? 18 : 16)),
+          isFalse,
         );
-        expect(routes(input: formal, live: true), [VideoOutputKind.texture]);
-        expect(routes(input: formal, audioOnly: true), [
-          VideoOutputKind.texture,
-        ]);
-        expect(routes(input: formal, track: select(id: 80)), [
-          VideoOutputKind.texture,
-        ]);
-        expect(routes(input: formal), [VideoOutputKind.avPlayerLayer, ...edr]);
-        final systemOnly = PlaybackPolicy.candidates(
-          selected,
-          const PlaybackCapabilities(
-            iosMajor: 15,
-            avPlayerEligible: true,
-            pq: true,
-            hlg: true,
-          ),
-          systemInput: formal,
-          enableSystemHdr: true,
-        ).single;
+        expect(matches(formal, select(id: 80)), isFalse);
+        expect(matches(formal), isTrue);
+        final systemOnly = SystemTracks.candidate(selected, input: formal);
         expect(systemOnly.output, VideoOutputKind.avPlayerLayer);
         expect(systemOnly.dolbyMode, isNull);
         expect(systemOnly.track, same(selected));
         await formal.dispose();
-        expect(routes(input: formal), edr);
+        expect(matches(formal), isFalse);
       },
     );
   }

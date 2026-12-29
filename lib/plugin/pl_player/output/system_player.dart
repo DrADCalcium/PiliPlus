@@ -69,6 +69,7 @@ final class SystemPlayerSession {
   final PlayerWire? _wire;
   int? _view;
   int _seekSerial = 0;
+  int _rateSerial = 0;
   bool _opened = false;
   String? _fit;
 
@@ -146,24 +147,35 @@ final class SystemPlayerSession {
   /// buffer, size, tracks, completed, error, pip, pipError, pipRestore.
   Stream<String> get changes => _changes.stream;
   bool get released => _released;
+  bool get ready =>
+      !_released &&
+      state.error == null &&
+      state.itemReady &&
+      (input.audioOnly || state.layerReady);
 
   static SystemPlayerSession create(SystemPlaybackInput input, Object owner) =>
       SystemPlayerSession._(++_nextId, input, owner);
 
-  final IosViewport? viewport=IosPlayerOptions.current.nativeGeometry?IosViewport():null;
+  late final IosViewport? viewport =
+      !input.audioOnly && IosPlayerOptions.current.nativeGeometry
+      ? IosViewport()
+      : null;
 
-  Widget buildView() => IgnorePointer(
-    child: UiKitView(
-      key: ObjectKey(this),
-      viewType: viewType,
-      creationParams: viewport?.arguments,
-      creationParamsCodec: const StandardMessageCodec(),
-      onPlatformViewCreated: (id) {
-        viewport?.attach();
-        _mount(id);
-      },
-    ),
-  );
+  Widget buildView() {
+    if (input.audioOnly) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: UiKitView(
+        key: ObjectKey(this),
+        viewType: viewType,
+        creationParams: viewport?.arguments,
+        creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: (id) {
+          viewport?.attach();
+          _mount(id);
+        },
+      ),
+    );
+  }
 
   Future<T?> _call<T>(String method, [Map<String, Object?> args = const {}]) {
     if (_released) return Future<T?>.value();
@@ -176,8 +188,7 @@ final class SystemPlayerSession {
     return Future.any<T?>([native, _cancelled.future.then<T?>((_) => null)]);
   }
 
-  /// Opens the input and resolves once the item is ready and the layer has a
-  /// displayable frame. Throws [TimeoutException] or [StateError] otherwise.
+  /// Audio opens without a view. Video also requires a displayable frame.
   /// Every step is raced against [release], so a replaced or closed session
   /// stops waiting immediately instead of running into its timeout.
   Future<void> open({
@@ -186,6 +197,9 @@ final class SystemPlayerSession {
   }) async {
     try {
       await _open(start: start, timeout: timeout);
+    } on PlatformException {
+      await release();
+      throw StateError('系统播放器打开失败');
     } on Object {
       await release();
       rethrow;
@@ -206,19 +220,20 @@ final class SystemPlayerSession {
       );
     }
     _check();
-    final view = await _guard(
-      _created.future.timeout(
-        const Duration(seconds: 5),
-        onTimeout: () => throw TimeoutException('系统播放器图层未就绪'),
-      ),
-    );
-    _check();
-    if (view == null) throw StateError('系统播放器宿主已取消');
+    if (!input.audioOnly) {
+      await _guard(
+        _created.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => throw TimeoutException('系统播放器图层未就绪'),
+        ),
+      );
+      _check();
+    }
     _subscription = (_shared ??= _events.receiveBroadcastStream()).listen(
       _onEvent,
       onError: (Object _) => _fail('系统播放器事件通道中断'),
     );
-    final ms = start?.inMilliseconds;
+    final ms = input.live ? null : start?.inMilliseconds;
     if (_wire case final wire?) {
       await _guard(wire.negotiate(_channel, 'avPlayer'));
       _check();
@@ -242,15 +257,15 @@ final class SystemPlayerSession {
     );
     _check();
     if (opened != true) throw StateError('系统播放器拒绝此输入');
-    final target = _view ?? view;
     _opened = true;
-    final attached = await _guard(_call<bool>('attach', {'view': target}));
-    _check();
-    if (attached != true && target == _view) throw StateError('系统播放器图层未绑定');
-    await _waitFor(
-      () => state.itemReady && state.layerReady,
-      timeout + const Duration(seconds: 2),
-    );
+    if (!input.audioOnly) {
+      final target = _view;
+      if (target == null) throw StateError('系统播放器宿主已取消');
+      final attached = await _guard(_call<bool>('attach', {'view': target}));
+      _check();
+      if (attached != true && target == _view) throw StateError('系统播放器图层未绑定');
+    }
+    await _waitFor(() => ready, timeout + const Duration(seconds: 2));
   }
 
   /// Completes when [release] runs; used to abandon pending open steps.
@@ -309,6 +324,8 @@ final class SystemPlayerSession {
     if (_released || state.error != null) return;
     state
       ..error = reason
+      ..playing = false
+      ..buffering = false
       ..failureKind = kind
       ..failureStatusCode = statusCode;
     _changes.add('error');
@@ -358,16 +375,21 @@ final class SystemPlayerSession {
     if (_wire?.accept(raw) == false) return;
     final name = raw['event'];
     if (name is! String) return;
+    // PiP may still need to close or restore its UI after a playback failure.
+    if (state.error != null && !name.startsWith('pip')) return;
     switch (name) {
       case 'ready':
         state
           ..itemReady = true
           ..audioTracks = _tracks(raw['tracks']);
-        if (_ms(raw['duration']) case final d?) state.duration = d;
+        if (!input.live) state.duration = _ms(raw['duration']) ?? state.duration;
         if (_ms(raw['position']) case final p?) state.position = p;
-        if (raw['width'] case final int w when w > 0) state.width = w;
-        if (raw['height'] case final int h when h > 0) state.height = h;
+        if (!input.audioOnly) {
+          if (raw['width'] case final int w when w > 0) state.width = w;
+          if (raw['height'] case final int h when h > 0) state.height = h;
+        }
       case 'layer':
+        if (input.audioOnly) return;
         state.layerReady = raw['readyForDisplay'] == true;
       case 'playing':
         state.playing = raw['playing'] == true;
@@ -379,6 +401,7 @@ final class SystemPlayerSession {
         if (p == null) return;
         state.position = p;
       case 'duration':
+        if (input.live) return;
         final d = _ms(raw['duration']);
         if (d == null) return;
         state.duration = d;
@@ -387,6 +410,7 @@ final class SystemPlayerSession {
         if (b == null) return;
         state.buffer = b;
       case 'size':
+        if (input.audioOnly) return;
         if (raw['width'] case final int w) state.width = w;
         if (raw['height'] case final int h) state.height = h;
       case 'tracks':
@@ -394,6 +418,7 @@ final class SystemPlayerSession {
       case 'completed':
         state
           ..completed = true
+          ..buffering = false
           ..playing = false;
       case 'error':
         final message = raw['message'];
@@ -445,16 +470,20 @@ final class SystemPlayerSession {
 
   Future<void> pause() => _call<bool>('pause');
 
-  Future<void> setRate(double rate) async {
-    if (_released || !rate.isFinite || rate <= 0) return;
+  Future<bool> setRate(double rate) async {
+    if (_released || !rate.isFinite || rate <= 0 || rate > 4) return false;
+    final serial = ++_rateSerial;
+    final accepted = await _call<bool>('rate', {'rate': rate});
+    if (_released || serial != _rateSerial || accepted != true) return false;
     state.rate = rate;
-    await _call<bool>('rate', {'rate': rate});
+    return true;
   }
 
   Future<void> setVolume(double volume) =>
       _call<bool>('volume', {'volume': volume.isFinite ? volume : 1.0});
 
   Future<bool> seek(Duration position) async {
+    if (input.live) return false;
     final serial = ++_seekSerial;
     if (_released) return false;
     final ms = position.isNegative ? 0 : position.inMilliseconds;
@@ -491,7 +520,7 @@ final class SystemPlayerSession {
 
   /// 查询原生画中画协调器当前状态；原生会按需创建协调器。
   Future<Map<Object?, Object?>> queryPipState() async {
-    if (_released) return const {};
+    if (_released || input.audioOnly) return const {};
     final raw = await _call<Map<Object?, Object?>>('pipState');
     if (raw == null || _released) return const {};
     _applyPipSnapshot(raw);
@@ -501,7 +530,7 @@ final class SystemPlayerSession {
 
   /// 只代表原生受理了启动请求，不等于已经进入画中画。
   Future<bool> startPip() async {
-    if (_released) return false;
+    if (_released || input.audioOnly) return false;
     state
       ..lastPipErrorCode = null
       ..lastPipErrorMessage = null;
@@ -545,7 +574,8 @@ final class SystemPlayerSession {
       position: _ms(snapshot?['position']) ?? state.position,
       playing: snapshot?['playing'] == true,
       waiting: snapshot?['waiting'] == true,
-      ready: snapshot?['ready'] == true && snapshot?['layerReady'] == true,
+      ready: snapshot?['ready'] == true &&
+          (input.audioOnly || snapshot?['layerReady'] == true),
       failed: _released || state.error != null ||
           snapshot == null || snapshot['failed'] == true,
     );

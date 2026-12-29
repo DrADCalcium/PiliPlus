@@ -223,7 +223,7 @@ List<SettingsModel> get playSettings => [
     NormalModel(
       title: '播放器音量',
       leading: const Icon(Icons.volume_up),
-      getSubtitle: () => '当前:「${Pref.playerVolume.toStringAsFixed(0)}%」',
+      getSubtitle: () => '当前:「${_playerVolume.toStringAsFixed(0)}%」',
       onTap: showPlayerVolumeDialog,
     )
   else
@@ -505,7 +505,7 @@ Future<void> showPlayerVolumeDialog(
   return showVolumeDialog(
     context,
     title: const Text('播放器音量'),
-    value: Pref.playerVolume,
+    value: _playerVolume,
     onChanged: (value) => GStorage.setting
         .put(SettingBoxKey.playerVolume, value)
         .whenComplete(() {
@@ -535,6 +535,10 @@ Future<void> _showMaxVolumeDialog(
   );
 }
 
+double get _playerVolume => Platform.isIOS
+    ? Pref.playerVolume.clamp(0, 100).toDouble()
+    : Pref.playerVolume;
+
 const kMinVolume = 100.0;
 const kMaxVolume = 300.0;
 
@@ -548,11 +552,11 @@ Future<void> showVolumeDialog(
     context: context,
     builder: (context) => SliderDialog(
       title: title,
-      min: kMinVolume,
-      max: kMaxVolume,
-      divisions: 40,
+      min: Platform.isIOS ? 0 : kMinVolume,
+      max: Platform.isIOS ? 100 : kMaxVolume,
+      divisions: Platform.isIOS ? 100 : 40,
       precise: 0,
-      value: value,
+      value: Platform.isIOS ? value.clamp(0, 100).toDouble() : value,
       suffix: '%',
     ),
   );

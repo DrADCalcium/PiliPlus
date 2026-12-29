@@ -13,22 +13,22 @@ PODS:
   - GT3Captcha-iOS (0.15.9)
   - live_photo_maker (0.0.3):
     - Flutter
-  - media_kit_libs_ios_video (1.1.4):
-    - Flutter
   - media_kit_native_event_loop (1.0.0):
     - Flutter
   - media_kit_video (0.0.1):
     - Flutter
   - OrderedSet (6.0.3)
+  - piliplus_avplayer (1.1.4):
+    - Flutter
 
 DEPENDENCIES:
   - Flutter (from `Flutter`)
   - flutter_inappwebview_ios (from `.symlinks/plugins/flutter_inappwebview_ios/ios`)
   - gt3_flutter_plugin (from `.symlinks/plugins/gt3_flutter_plugin/ios`)
   - live_photo_maker (from `.symlinks/plugins/live_photo_maker/ios`)
-  - media_kit_libs_ios_video (from `.symlinks/plugins/media_kit_libs_ios_video/ios`)
   - media_kit_native_event_loop (from `.symlinks/plugins/media_kit_native_event_loop/ios`)
   - media_kit_video (from `.symlinks/plugins/media_kit_video/ios`)
+  - piliplus_avplayer (from `.symlinks/plugins/piliplus_avplayer/ios`)
 
 SPEC REPOS:
   trunk:
@@ -44,12 +44,12 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/gt3_flutter_plugin/ios"
   live_photo_maker:
     :path: ".symlinks/plugins/live_photo_maker/ios"
-  media_kit_libs_ios_video:
-    :path: ".symlinks/plugins/media_kit_libs_ios_video/ios"
   media_kit_native_event_loop:
     :path: ".symlinks/plugins/media_kit_native_event_loop/ios"
   media_kit_video:
     :path: ".symlinks/plugins/media_kit_video/ios"
+  piliplus_avplayer:
+    :path: ".symlinks/plugins/piliplus_avplayer/ios"
 
 SPEC CHECKSUMS:
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
@@ -57,10 +57,10 @@ SPEC CHECKSUMS:
   gt3_flutter_plugin: 37090e5fa66ff2a52939eb9d208fc36fa49d36e5
   GT3Captcha-iOS: aeb6fed2e8594099821430a89208679e5a55b740
   live_photo_maker: 29280ca88323bd5a33aafd00d98624d5cf522176
-  media_kit_libs_ios_video: 45a2ca594c718886bad28b571b47503fc7595cff
   media_kit_native_event_loop: 5fba1a849a6c87a34985f1e178a0de5bd444a0cf
   media_kit_video: 1746e198cb697d1ffb734b1d05ec429d1fcd1474
   OrderedSet: e539b66b644ff081c73a262d24ad552a69be3a94
+  piliplus_avplayer: ac0c5e9efa0c15879e4874e0608ddd9645bdea2c
 
 PODFILE CHECKSUM: a9d0d1f65b2b442eb9f86352de863e6ec9d7c80f
 

@@ -23,7 +23,7 @@ import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart'
-    show kMaxVolume, kMinVolume, showPlayerVolumeDialog, showVolumeDialog;
+    show showPlayerVolumeDialog, showVolumeDialog;
 import 'package:PiliPlus/pages/setting/widgets/popup_item.dart';
 import 'package:PiliPlus/pages/setting/widgets/select_dialog.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -901,16 +901,13 @@ class HeaderControlState extends State<HeaderControl>
     return showVolumeDialog(
       context,
       title: const Text('播放器音量'),
-      value: player.iosPlayerGain.clamp(kMinVolume, kMaxVolume).toDouble(),
+      value: player.iosPlayerGain,
       onChanged: (value) async {
         if (!context.mounted ||
             session != player.playbackSessionId ||
             detail?.isClosed == true ||
             content != detail?.cid.value) {
           return;
-        }
-        if (detail != null && player.systemSession != null && value > 100) {
-          Get.back();
         }
         try {
           final applied = detail == null

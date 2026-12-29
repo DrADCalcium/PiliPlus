@@ -17,6 +17,8 @@ final RegExp _dolbyCodecPattern = RegExp(
 /// 样本时长取得，单位为音频轨的时间基。传入时允许首尾各有一帧误差；不传
 /// 时只接受精确对齐。首段已确认且 DTS 有效时，有界的 B 帧重排偏移会按
 /// 解码时间轴起止校验，原始 PTS 与样本数据保持不变。
+///
+/// [audioOnly] 仅让主清单指向音频，保留本地服务所需的双轨资源。
 Map<String, String> buildHlsManifests({
   required Fmp4Track video,
   required Fmp4Track audio,
@@ -24,6 +26,7 @@ Map<String, String> buildHlsManifests({
   required int audioBandwidth,
   double? frameRate,
   int? audioFrameDurationTicks,
+  bool audioOnly = false,
 }) {
   if (videoBandwidth <= 0) {
     throw const FormatException('视频带宽必须大于 0');
@@ -35,6 +38,9 @@ Map<String, String> buildHlsManifests({
     throw const FormatException('帧率必须是正的有限数值');
   }
 
+  if (!video.isVideo || audio.isVideo) {
+    throw const FormatException('音视频轨道类型不匹配');
+  }
   final width = video.width;
   final height = video.height;
   if (width != null || height != null) {
@@ -66,9 +72,14 @@ Map<String, String> buildHlsManifests({
     masterVersion = 10;
   }
 
-  final totalBandwidth =
-      _peakBandwidth(video, videoBandwidth) +
-      _peakBandwidth(audio, audioBandwidth);
+  final audioPeak = _peakBandwidth(audio, audioBandwidth);
+  final totalBandwidth = _peakBandwidth(video, videoBandwidth) + audioPeak;
+  final channels = switch (audio.sampleEntry) {
+    'ec-3' when audio.jocComplexity != null => '${audio.jocComplexity}/JOC',
+    'ec-3' || 'fLaC' => '${audio.channelCount}',
+    _ => null,
+  };
+  final channelAttribute = channels == null ? '' : 'CHANNELS="$channels",';
   final streamAttributes = <String>[
     'BANDWIDTH=$totalBandwidth',
     if (width != null && height != null) 'RESOLUTION=${width}x$height',
@@ -80,14 +91,21 @@ Map<String, String> buildHlsManifests({
       'VIDEO-RANGE=${videoDeclaration.videoRange}',
     'AUDIO="audio"',
   ];
-  final master = <String>[
-    '#EXTM3U',
-    '#EXT-X-VERSION:$masterVersion',
-    if (allIndependent) '#EXT-X-INDEPENDENT-SEGMENTS',
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",LANGUAGE="und",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"',
-    '#EXT-X-STREAM-INF:${streamAttributes.join(',')}',
-    'video.m3u8',
-  ].join('\n');
+  final master = audioOnly
+      ? <String>[
+          '#EXTM3U',
+          '#EXT-X-VERSION:7',
+          '#EXT-X-STREAM-INF:BANDWIDTH=$audioPeak,CODECS="$audioCodec"',
+          'audio.m3u8',
+        ].join('\n')
+      : <String>[
+          '#EXTM3U',
+          '#EXT-X-VERSION:$masterVersion',
+          if (allIndependent) '#EXT-X-INDEPENDENT-SEGMENTS',
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="audio",LANGUAGE="und",DEFAULT=YES,AUTOSELECT=YES,${channelAttribute}URI="audio.m3u8"',
+          '#EXT-X-STREAM-INF:${streamAttributes.join(',')}',
+          'video.m3u8',
+        ].join('\n');
 
   return {
     'master.m3u8': '$master\n',
@@ -500,7 +518,7 @@ String _formatDuration(int ticks, int timescale) {
   final bigTimescale = BigInt.from(timescale);
   final micros =
       (BigInt.from(ticks) * bigScale + bigTimescale ~/ BigInt.from(2)) ~/
-          bigTimescale;
+      bigTimescale;
   if (micros <= BigInt.zero) {
     throw const FormatException('分片时长过短，无法写入清单');
   }

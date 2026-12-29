@@ -26,6 +26,7 @@ import 'package:PiliPlus/pages/video/widgets/header_control.dart'
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
@@ -627,7 +628,28 @@ class _AudioPageState extends State<AudioPage> {
                   PageUtils.reportVideo(_controller.oid.toInt());
                 },
               ),
-              if (_controller.player case final player?) ...[
+              if (_controller.usesAVPlayer) ...[
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.info_outline, size: 20),
+                  title: const Text('播放信息', style: TextStyle(fontSize: 14)),
+                  subtitle: Text('AVPlayer · 仅音频 · ${_controller.speed}×'),
+                ),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.volume_up, size: 20),
+                  title: Text('播放器音量: ${Pref.playerVolume.clamp(0, 100).round()}%',
+                      style: const TextStyle(fontSize: 14)),
+                  onTap: () {
+                    Get.back();
+                    showPlayerVolumeDialog(
+                      context,
+                      () {},
+                      onChanged: _controller.setSystemVolume,
+                    );
+                  },
+                ),
+              ] else if (_controller.player case final player?) ...[
                 ListTile(
                   dense: true,
                   leading: const Icon(Icons.info_outline, size: 20),
@@ -836,7 +858,7 @@ class _AudioPageState extends State<AudioPage> {
           children: [
             Obx(() {
               final position = _controller.position.value;
-              if (_controller.player != null) {
+              if (_controller.hasPlayer) {
                 return Text(
                   DurationUtils.formatDuration(position),
                 );
@@ -845,7 +867,7 @@ class _AudioPageState extends State<AudioPage> {
             }),
             Obx(() {
               final duration = _controller.duration.value;
-              if (_controller.player != null) {
+              if (_controller.hasPlayer) {
                 return Text(
                   DurationUtils.formatDuration(duration),
                 );

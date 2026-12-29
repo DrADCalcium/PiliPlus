@@ -38,6 +38,7 @@ Future<DashSystemPrepareResult> prepareCachedDashSystemInput({
   required DashCancelCheck isCancelled,
   required bool isLocalVerification,
   double? frameRate,
+  bool audioOnly = false,
 }) async {
   final cancelled = _safeCancelCheck(isCancelled);
   _throwIfCancelled(cancelled);
@@ -53,6 +54,7 @@ Future<DashSystemPrepareResult> prepareCachedDashSystemInput({
     final videoTrack = tracks.first;
     final audioTrack = tracks.last;
     final lists = buildHlsManifests(
+      audioOnly: audioOnly,
       video: videoTrack,
       audio: audioTrack,
       // The builder computes peak bandwidth from each actual segment.
@@ -65,6 +67,7 @@ Future<DashSystemPrepareResult> prepareCachedDashSystemInput({
     _throwIfCancelled(cancelled);
     return DashSystemPrepareResult(
       input: RegisteredManifestSystemInput(
+        audioOnly: audioOnly,
         transport: native,
         manifestUri: uri,
         video: videoTrack,
@@ -105,6 +108,7 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
   required int videoBandwidth,
   required int audioBandwidth,
   double? frameRate,
+  bool audioOnly = false,
   DashHeaderCallback? headersFor,
   DashRenewCallback? renewTrack,
   required DashCancelCheck isCancelled,
@@ -156,6 +160,7 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
     }
     _throwIfCancelled(cancelled);
     final manifests = buildHlsManifests(
+      audioOnly: audioOnly,
       video: videoTrack,
       audio: audioTrack,
       videoBandwidth: videoBandwidth,
@@ -176,6 +181,7 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       _throwIfCancelled(cancelled);
       return DashSystemPrepareResult(
         input: RegisteredManifestSystemInput(
+          audioOnly: audioOnly,
           transport: native,
           manifestUri: url,
           video: videoTrack,
@@ -218,6 +224,7 @@ Future<DashSystemPrepareResult> prepareDashSystemInput({
       throw DashTransportException(DashFailureKind.closed, '传输已关闭');
     }
     final input = RegisteredManifestSystemInput(
+      audioOnly: audioOnly,
       transport: transport,
       manifestUri: manifestUri,
       video: videoTrack,
