@@ -91,7 +91,8 @@ jobs:
   startup:
     if: inputs.simulator
     name: iOS full app cold launch
-    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
+    # The IPA's GT3Captcha pod only supplies x86_64 for the simulator.
+    runs-on: macos-26-intel
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7

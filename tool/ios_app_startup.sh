@@ -13,7 +13,17 @@ print(next(d["udid"] for runtime in sorted(devices, reverse=True)
            if d["name"].startswith("iPhone") and d["state"] == "Shutdown"))
 ')
 
-# Keep the process and its data on the selected simulator, not an XCTest clone.
+# Xcode shuts down devices it boots before we can inspect the app's logs.
+# Own this simulator's lifetime until both XCTest and the log check finish.
+xcrun simctl bootstatus "$device" -b
+trap 'xcrun simctl shutdown "$device" || true' EXIT
+bundle=com.example.piliplus
+if xcrun simctl get_app_container "$device" "$bundle" data >/dev/null 2>&1; then
+  echo "Expected a fresh simulator without a previous PiliPlus installation." >&2
+  exit 1
+fi
+
+# Disable parallel clones so both processes and the log share one container.
 results=$(mktemp -d "${RUNNER_TEMP:-$TMPDIR}/startup.XXXXXX")/Runner.xcresult
 xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner \
   -configuration Debug -destination "platform=iOS Simulator,id=$device" \
@@ -27,7 +37,7 @@ summary = json.load(sys.stdin)
 if summary["passedTests"] != 1 or summary["failedTests"] != 0:
     sys.exit("Expected the Runner cold-launch test to pass")
 '
-container=$(xcrun simctl get_app_container "$device" com.example.piliplus data)
+container=$(xcrun simctl get_app_container "$device" "$bundle" data)
 test -f "$container/Documents/.pili_logs.json" || {
   echo "The default startup path did not initialize the app log." >&2
   exit 1
