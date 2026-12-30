@@ -178,6 +178,8 @@ final class SystemPlayerSession {
   final _created = Completer<int?>();
   StreamSubscription<dynamic>? _subscription;
   StreamSubscription<DashTransportFailure>? _failuresSubscription;
+  ({DashTransportFailure failure, String reason, int endMs})? _pendingSegment;
+  Timer? _segmentStall;
   Future<void>? _releasing;
   Future<void>? _nativeRelease;
   bool _released = false;
@@ -361,6 +363,7 @@ final class SystemPlayerSession {
     int? statusCode,
   }) {
     if (_released || state.error != null) return;
+    _clearSegmentFailure();
     state
       ..error = reason
       ..playing = false
@@ -370,7 +373,7 @@ final class SystemPlayerSession {
     _changes.add('error');
   }
 
-  /// Maps fatal manifest failures to fixed, redacted Chinese messages.
+  /// Map manifest failures to fixed, redacted Chinese messages.
   /// Cancellation, a closed transport and local read congestion (HTTP 503)
   /// are transient and must not fail the playback session.
   void _onManifestFailure(DashTransportFailure failure) {
@@ -384,14 +387,103 @@ final class SystemPlayerSession {
       DashFailureKind.contentMismatch => '分片内容不一致',
       DashFailureKind.upstreamTimeout => '上游分片读取超时',
       DashFailureKind.upstreamUnavailable => '上游分片暂不可用',
+      DashFailureKind.upstreamStatus when failure.statusCode == 416 =>
+        '上游拒绝分片字节范围',
       DashFailureKind.upstreamStatus => '上游分片请求失败',
       DashFailureKind.requestInvalid => '分片请求无效',
       DashFailureKind.invalidResponse => '上游响应无效',
       DashFailureKind.localServer => '本地分轨服务异常',
     };
-    if (reason != null) {
-      _fail(reason, kind: failure.kind, statusCode: failure.statusCode);
+    if (reason == null) return;
+    final number = failure.segment;
+    final video = failure.video;
+    final manifest = input;
+    if (number != null &&
+        video != null &&
+        manifest is RegisteredManifestSystemInput) {
+      final track = video ? manifest.video : manifest.audio;
+      if (track != null && number >= 0 && number < track.segments.length) {
+        final detail = [
+          reason,
+          video ? '视频轨' : '音频轨',
+          '第 ${number + 1} 段',
+          if (failure.check case final check?) check.label,
+        ].join(' · ');
+        // A rejected HTTP request can be an abandoned prefetch or a range
+        // AVPlayer will retry. Never fail a healthy or paused item on it.
+        if (state.itemReady) {
+          if (_seeking || state.completed) return;
+          final segment = track.segments[number];
+          final end = segment.pts - track.segments.first.pts + segment.duration;
+          // Match AVPlayer's whole-millisecond position and buffer events.
+          final endMs = (end * 1000 / track.timescale).floor();
+          if (state.position.inMilliseconds >= endMs) return;
+          if (_pendingSegment == null || endMs <= _pendingSegment!.endMs) {
+            _pendingSegment = (failure: failure, reason: detail, endMs: endMs);
+          }
+          _updateSegmentStall();
+          return;
+        }
+        return _fail(
+          detail,
+          kind: failure.kind,
+          statusCode: failure.statusCode,
+        );
+      }
     }
+    _fail(reason, kind: failure.kind, statusCode: failure.statusCode);
+  }
+
+  void _clearSegmentFailure() {
+    _pendingSegment = null;
+    _segmentStall?.cancel();
+    _segmentStall = null;
+  }
+
+  void _failPendingSegment() {
+    final pending = _pendingSegment;
+    if (pending == null) return;
+    _fail(
+      pending.reason,
+      kind: pending.failure.kind,
+      statusCode: pending.failure.statusCode,
+    );
+  }
+
+  // A native item error is authoritative. Also bound a continuous stall
+  // when the system keeps retrying without reporting an item error.
+  void _updateSegmentStall({bool advanced = false}) {
+    final pending = _pendingSegment;
+    if (pending == null) return;
+    if (state.position.inMilliseconds >= pending.endMs) {
+      _clearSegmentFailure();
+      return;
+    }
+    if (advanced || !state.playing || !state.buffering) {
+      _segmentStall?.cancel();
+      _segmentStall = null;
+    }
+    if (!state.playing || !state.buffering || _segmentStall != null) return;
+    final position = state.position;
+    _segmentStall = Timer(const Duration(seconds: 15), () async {
+      final timer = _segmentStall;
+      // After suspension the buffered Dart events may trail the native clock.
+      IosPlaybackHealth? health;
+      try {
+        health = await playbackHealth();
+      } on Object {
+        // The native command is itself time-bounded.
+      }
+      if (_segmentStall != timer || _pendingSegment == null) return;
+      _segmentStall = null;
+      if (health == null ||
+          health.failed ||
+          (health.waiting && health.position <= position)) {
+        _failPendingSegment();
+      } else if (health.waiting) {
+        _updateSegmentStall();
+      }
+    });
   }
 
   static Duration? _ms(Object? value) =>
@@ -433,13 +525,17 @@ final class SystemPlayerSession {
       case 'playing':
         state.playing = raw['playing'] == true;
         if (state.playing) state.completed = false;
+        _updateSegmentStall();
       case 'buffering':
         state.buffering = raw['buffering'] == true;
+        _updateSegmentStall();
       case 'position':
         if (_seeking) return;
         final p = _ms(raw['position']);
         if (p == null) return;
+        final advanced = p > state.position;
         state.position = p;
+        _updateSegmentStall(advanced: advanced);
       case 'duration':
         if (input.live) return;
         final d = _ms(raw['duration']);
@@ -449,6 +545,12 @@ final class SystemPlayerSession {
         final b = _ms(raw['buffer']);
         if (b == null) return;
         state.buffer = b;
+        // The native buffer reports contiguous coverage from the playhead.
+        // A successful retry must not explain a later unrelated item error.
+        if (_pendingSegment case final pending?
+            when b.inMilliseconds >= pending.endMs) {
+          _clearSegmentFailure();
+        }
       case 'size':
         if (input.audioOnly) return;
         if (raw['width'] case final int w) state.width = w;
@@ -456,11 +558,17 @@ final class SystemPlayerSession {
       case 'tracks':
         state.audioTracks = _tracks(raw['tracks']);
       case 'completed':
+        _clearSegmentFailure();
         state
           ..completed = true
           ..buffering = false
           ..playing = false;
       case 'error':
+        if (_pendingSegment != null &&
+            (raw['code'] == 'item' || raw['code'] == 'playback')) {
+          _failPendingSegment();
+          return;
+        }
         final message = raw['message'];
         _fail(_safeSystemMessage(message, fallback: '系统播放器错误'));
         return;
@@ -534,6 +642,7 @@ final class SystemPlayerSession {
   Future<bool> seek(Duration position) async {
     if (input.live || _released || state.error != null) return false;
     final serial = ++_seekSerial;
+    _clearSegmentFailure();
     _seeking = true;
     try {
       return await _performSeek(position, serial);
@@ -693,6 +802,7 @@ final class SystemPlayerSession {
   Future<void> release() {
     if (_released) return _releasing ?? Future<void>.value();
     _released = true;
+    _clearSegmentFailure();
     state
       ..playing = false
       ..buffering = false

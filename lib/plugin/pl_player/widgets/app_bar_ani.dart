@@ -9,6 +9,7 @@ class PlayerControlBars extends StatelessWidget {
     required this.controller,
     required this.isFullScreen,
     required this.removeSafeArea,
+    this.useBottomSafeArea = false,
     required this.header,
     required this.bottom,
   });
@@ -18,14 +19,18 @@ class PlayerControlBars extends StatelessWidget {
   final AnimationController controller;
   final bool isFullScreen;
   final bool removeSafeArea;
+  final bool useBottomSafeArea;
   final Widget header;
   final Widget bottom;
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = useBottomSafeArea && isFullScreen && !removeSafeArea
+        ? MediaQuery.viewPaddingOf(context).bottom
+        : 0.0;
     return Positioned.fill(
       top: -1,
-      bottom: -1,
+      bottom: bottomInset > 0 ? 0 : -1,
       child: ClipRect(
         child: RepaintBoundary(
           child: Column(
@@ -43,7 +48,12 @@ class PlayerControlBars extends StatelessWidget {
                 controller: controller,
                 isFullScreen: isFullScreen,
                 removeSafeArea: removeSafeArea,
-                child: bottom,
+                child: useBottomSafeArea
+                    ? Padding(
+                        padding: EdgeInsets.only(bottom: bottomInset),
+                        child: bottom,
+                      )
+                    : bottom,
               ),
             ],
           ),

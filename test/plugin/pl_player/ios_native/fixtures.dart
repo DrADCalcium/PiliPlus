@@ -57,6 +57,7 @@ final class RangeFixture {
     video: !const {
       'aac',
       'silence',
+      'silence24',
       'eac3',
       'eac36',
       'flac',

@@ -3,11 +3,17 @@ import Foundation
 /// A small closed set shared with DashFailureKind. Never propagate an upstream
 /// response, URL, token, local path or NSError into the Flutter event stream.
 enum DashError: Error, Equatable {
+  enum Check: String {
+    case timing, layout, identity, range
+  }
+
+  case mismatch(Check)
   case contentMismatch, resource, limit, requestInvalid, invalidResponse
   case upstreamStatus(Int), upstreamTimeout, upstreamUnavailable, renewalFailed
   case cancelled, closed, localServer
 
   var kind: String {
+    if case .mismatch = self { return "contentMismatch" }
     if case .upstreamStatus = self { return "upstreamStatus" }
     return String(describing: self)
   }
@@ -195,7 +201,7 @@ struct DashIndex {
     let version = try decode.number()
     guard tf.position == tf.end, version == 0 || version == 0x01000000,
           try decode.number(version == 0 ? 4 : 8) == fragment.dts, decode.position == decode.end
-    else { throw DashError.contentMismatch }
+    else { throw DashError.mismatch(.timing) }
 
     var samples = 0
     var offset = mdat.payload
@@ -240,12 +246,20 @@ struct DashIndex {
     }
     // Keep in sync with fmp4_segment.dart. Only reordered variable-duration
     // video may round presentation boundaries. Never accumulate PTS error.
-    guard samples > 0, offset == mdat.end, dts - fragment.dts == fragment.duration
-    else { throw DashError.contentMismatch }
+    guard samples > 0, offset == mdat.end else { throw DashError.contentMismatch }
     let rounding = isVideo && fragment.pts > fragment.dts ? min(maxDuration - minDuration, scale / 1000) : 0
     let expectedEnd = try checked(fragment.pts, plus: fragment.duration)
+    // sidx can describe the final presentation interval rather than the
+    // decode span. Keep every tfdt and every interior boundary anchored.
+    let decoded = dts - fragment.dts
+    if decoded != fragment.duration {
+      guard fragment.start == fragments.last?.start,
+            first == fragment.pts, end == expectedEnd,
+            abs(decoded - fragment.duration) <= rounding
+      else { throw DashError.mismatch(.timing) }
+    }
     guard abs(first - fragment.pts) <= (fragment.start == fragments.first?.start ? 0 : rounding),
           abs(end - expectedEnd) <= rounding
-    else { throw DashError.contentMismatch }
+    else { throw DashError.mismatch(.timing) }
   }
 }

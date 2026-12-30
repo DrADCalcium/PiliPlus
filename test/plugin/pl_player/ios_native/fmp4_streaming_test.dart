@@ -57,6 +57,80 @@ Map<String, String> lists(Fmp4Track v, Fmp4Track a) => buildHlsManifests(
 
 void main() {
   test(
+    'portrait 60 fps keeps all five presentation intervals through EOF',
+    () async {
+      final source = RangeFixture('portrait60');
+      final video = await source.inspect();
+      final audio = await RangeFixture('silence24').inspect();
+      expect(video.editMediaTime, 533);
+      expect(video.segments.map((s) => s.duration), [
+        80000,
+        80000,
+        80000,
+        80000,
+        59201,
+      ]);
+      expect(
+        lists(video, audio)['master.m3u8'],
+        contains('RESOLUTION=1080x1920'),
+      );
+      for (final (track, fixture) in [
+        (video, source),
+        (audio, RangeFixture('silence24')),
+      ]) {
+        expect(track.segments, hasLength(5));
+        for (final segment in track.segments) {
+          final actual = await track.validateSegment(
+            segment,
+            read: fixture.read,
+            cancelled: () => false,
+          );
+          expect(actual.duration, segment.duration);
+          expect(actual.pts, segment.pts);
+        }
+      }
+    },
+  );
+
+  test(
+    'a final decode discrepancy requires exact presentation boundaries',
+    () async {
+      final source = RangeFixture('portrait60');
+      final track = await source.inspect();
+      final trun = source.payload('trun', last: true);
+      final lastCto = trun + 24 + 12 * (source.data.getUint32(trun + 4) - 1);
+      final tfdt = source.payload('tfdt', last: true);
+      for (final offset in [lastCto, tfdt + 8, trun + 20, trun + 24]) {
+        final original = source.data.getUint32(offset);
+        source.data.setUint32(offset, original + 1);
+        await expectLater(
+          track.validateSegment(
+            track.segments.last,
+            read: source.read,
+            cancelled: () => false,
+          ),
+          throwsA(isA<Fmp4Exception>()),
+          reason: 'modified field at $offset',
+        );
+        source.data.setUint32(offset, original);
+      }
+      // Even a matching PTS interval cannot exceed the observed 1-tick spread.
+      source.data
+        ..setUint32(source.payload('sidx') + 36 + 4 * 12, 59202)
+        ..setUint32(lastCto, 535);
+      final changed = await source.inspect();
+      await expectLater(
+        changed.validateSegment(
+          changed.segments.last,
+          read: source.read,
+          cancelled: () => false,
+        ),
+        throwsA(isA<Fmp4Exception>()),
+      );
+    },
+  );
+
+  test(
     '125 preference selects 116 SDR with B-frames and no false A/V delay',
     () async {
       final source = RangeFixture('avc60');

@@ -52,6 +52,7 @@ import 'package:PiliPlus/pages/video/widgets/intro_layout.dart';
 import 'package:PiliPlus/pages/video/widgets/ios_video_mask.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/player_buffering.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
+import 'package:PiliPlus/pages/video/widgets/split_video_player.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/options.dart';
 import 'package:PiliPlus/plugin/pl_player/ios_native/playback_route.dart';
@@ -867,20 +868,18 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
   );
 
   Widget childSplit(double ratio) {
-    final double videoHeight = maxHeight - padding.vertical;
-    final double width = videoHeight * ratio;
+    final double width = (maxHeight - padding.vertical) * ratio;
     final videoWidth = isFullScreen ? maxWidth : width;
     final introWidth = maxWidth - width - padding.horizontal;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
+        buildSplitVideoPlayer(
           width: videoWidth,
-          height: videoHeight,
-          child: videoPlayer(
-            width: videoWidth,
-            height: videoHeight,
-          ),
+          screenHeight: maxHeight,
+          padding: padding,
+          isFullScreen: isFullScreen,
+          builder: videoPlayer,
         ),
         Offstage(
           offstage: isFullScreen,
@@ -919,8 +918,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     if (enableVerticalExpand) {
       return Obx(() {
         if (videoDetailController.isVertical.value && !isPortrait) {
-          final double videoHeight = maxHeight - padding.vertical;
-          final double width = videoHeight / Style.aspectRatio16x9;
+          final double width =
+              (maxHeight - padding.vertical) / Style.aspectRatio16x9;
           final videoWidth = isFullScreen ? maxWidth : width;
           final introWidth = (maxWidth - padding.horizontal - width) / 2;
           final introHeight = maxHeight - padding.top;
@@ -938,13 +937,12 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                   ),
                 ),
               ),
-              SizedBox(
+              buildSplitVideoPlayer(
                 width: videoWidth,
-                height: videoHeight,
-                child: videoPlayer(
-                  width: videoWidth,
-                  height: videoHeight,
-                ),
+                screenHeight: maxHeight,
+                padding: padding,
+                isFullScreen: isFullScreen,
+                builder: videoPlayer,
               ),
               Offstage(
                 offstage: isFullScreen,

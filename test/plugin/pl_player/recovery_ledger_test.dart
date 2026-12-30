@@ -1,5 +1,6 @@
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
 import 'package:PiliPlus/plugin/pl_player/hdr/recovery_ledger.dart';
+import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 RecoveryCandidate _candidate({
@@ -32,6 +33,37 @@ void main() {
       colorProcessing: 'sdr:80',
       label: 'SDR 纹理输出',
     );
+  });
+
+  test('分片校验失败不会提示网络断开、封禁格式或消耗续期次数', () {
+    for (final failure in [
+      RecoveryFailure.fromDash(DashFailureKind.contentMismatch, null),
+      RecoveryFailure.fromDash(DashFailureKind.upstreamStatus, 416),
+    ]) {
+      expect(failure, RecoveryFailure.integrity);
+      expect(failure.isFormat, isFalse);
+    }
+    for (final status in [401, 403, 404, 410]) {
+      expect(
+        RecoveryFailure.fromDash(DashFailureKind.upstreamStatus, status),
+        RecoveryFailure.expired,
+      );
+    }
+    expect(
+      RecoveryFailure.fromDash(DashFailureKind.upstreamTimeout, null),
+      RecoveryFailure.network,
+    );
+    final ticket = ledger.markStable(ledger.startChain([sdr])!)!;
+    final decision = ledger.recordFailure(
+      ticket,
+      RecoveryFailure.integrity,
+      hasBackupAddress: true,
+      transportBudgetConsumed: true,
+    );
+    expect(decision.action, RecoveryAction.exhausted);
+    expect(decision.reason, '分片内容校验失败，已无可用候选');
+    expect(ledger.isBlocked(sdr), isFalse);
+    expect(ledger.consumeTrackRenewal(ticket.key.track), isTrue);
   });
 
   test('锁屏重建只轮换已出画凭据，不重置同轨预算，旧回调无效', () {

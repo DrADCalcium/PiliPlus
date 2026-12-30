@@ -7,14 +7,14 @@ import subprocess
 OUT = Path(__file__).resolve().parents[1] / "test/fixtures/ios"
 
 
-def encode(name, source, options, *, streaming=False, delayed=False):
+def encode(name, source, options, *, streaming=False, delayed=False, fragment_us=1_000_000):
     path = OUT / (name + ".mp4")
     moov_mode = "delay_moov" if delayed else "empty_moov"
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source,
         "-map_metadata", "-1", "-fflags", "+bitexact", *options, "-movflags",
         moov_mode + "+default_base_moof+global_sidx+frag_keyframe+skip_trailer",
-        "-frag_duration", "1000000", str(path)
+        "-frag_duration", str(fragment_us), str(path)
     ], check=True)
     # Drop the muxer-specific user metadata. Padding keeps every offset intact.
     data = bytearray(path.read_bytes())
@@ -84,6 +84,43 @@ def sdr60():
     assert audio["codec_name"] == "aac" and audio["channels"] == 2
 
 
+def portrait60():
+    # A 23.7 s portrait clip with five 5 s / partial segments. Use the
+    # source time base so samples alternate between 266 and 267 ticks.
+    encode(
+        "portrait60",
+        "color=size=1080x1920:rate=60:color=0x0a2645:duration=23.7[bg];"
+        "color=size=160x160:rate=60:color=0xf5aa2c:duration=23.7[box];"
+        "[bg][box]overlay=x=460:y='100+t*60':shortest=1",
+        ["-fps_mode", "passthrough", "-video_track_timescale", "16000",
+         "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+         "-tag:v", "avc1", "-color_range", "tv", "-color_primaries", "bt709",
+         "-color_trc", "bt709", "-colorspace", "bt709", "-x264-params",
+         "threads=2:bframes=3:keyint=300:scenecut=0:open-gop=0:"
+         "colorprim=bt709:transfer=bt709:colormatrix=bt709"],
+        streaming=True, delayed=True, fragment_us=5_000_000,
+    )
+    # End the last displayed sample one tick later, as seen in an online
+    # VFR stream. Keep tfdt, sample sizes and the whole decode timeline.
+    path = OUT / "portrait60.mp4"
+    data = bytearray(path.read_bytes())
+    index = data.index(b"sidx") - 4
+    assert struct.unpack_from(">I", data, index)[0] == 100
+    last_duration = index + 40 + 4 * 12 + 4
+    assert struct.unpack_from(">I", data, last_duration)[0] == 59200
+    run = data.rindex(b"trun") + 4
+    assert struct.unpack_from(">II", data, run) == (0xb05, 222)
+    last_offset = run + 24 + 221 * 12
+    assert struct.unpack_from(">I", data, last_offset)[0] == 533
+    struct.pack_into(">I", data, last_duration, 59201)
+    struct.pack_into(">I", data, last_offset, 534)
+    path.write_bytes(data)
+    encode(
+        "silence24", "anullsrc=channel_layout=stereo:sample_rate=44100:duration=23.67",
+        ["-c:a", "aac", "-b:a", "96k"], streaming=True, fragment_us=5_000_000,
+    )
+
+
 def avc_control():
     stream = encode(
         "avc", "testsrc2=size=160x96:rate=25:duration=2",
@@ -100,6 +137,7 @@ def avc_control():
 if __name__ == "__main__":
     avc_control()
     sdr60()
+    portrait60()
     # Legal-range *code values* with a moving marker. No SDR footage is relabelled.
     for name, transfer in (("pq", "smpte2084"), ("hlg", "arib-std-b67")):
         stream = encode(

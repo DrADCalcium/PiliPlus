@@ -12,6 +12,7 @@ struct PlayerTests {
     try testWire()
     try testDashIndex()
     try testReorderedVideo()
+    try await testPortraitTail()
     try await testTransport()
     try await testLease()
     testGeometry()
@@ -355,16 +356,24 @@ struct PlayerTests {
 
   private actor MediaFixture {
     let bytes: Data
+    var corruptOnce: Int?
     var downloads = 0
     var renewals = 0
 
     init(_ data: Data) { bytes = data }
 
+    func corrupt(at offset: Int) { corruptOnce = offset }
+
     func fetch(_ endpoint: DashEndpoint, _ range: Range<Int>) async throws -> DashReply {
       if endpoint.url.path == "/expired" { throw DashError.upstreamStatus(403) }
       downloads += 1
       try await Task.sleep(nanoseconds: 5_000_000)
-      return DashReply(data: bytes.subdata(in: range), total: bytes.count)
+      var data = bytes.subdata(in: range)
+      if let at = corruptOnce, range.contains(at) {
+        corruptOnce = nil
+        data[at - range.lowerBound] ^= 1
+      }
+      return DashReply(data: data, total: bytes.count)
     }
 
     func refresh() throws -> [DashEndpoint] {
@@ -439,7 +448,7 @@ struct PlayerTests {
     do {
       _ = try await invalidMedia.bytes(0, offset: 0, end: 1, initial: true)
       preconditionFailure("accepted another source with the same length")
-    } catch DashError.contentMismatch {}
+    } catch DashError.mismatch(.identity) {}
     let interrupted = try DashMedia(index: index, identity: identity, endpoints: fresh,
       read: { _, _ in
         try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -628,6 +637,98 @@ struct PlayerTests {
         } catch is DashError {}
       }
     }
+  }
+
+  static func testPortraitTail() async throws {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "test/fixtures/ios/portrait60.mp4"))
+    let start = data.range(of: Data("sidx".utf8))!.lowerBound - 4
+    let end = data.range(of: Data("moof".utf8))!.lowerBound - 4
+    let sidx = data.subdata(in: start..<end)
+    func makeIndex(_ bytes: Data) throws -> DashIndex {
+      try DashIndex(sidx: bytes, start: start, trackID: 1, scale: 16000, pts: 533, dts: 0, isVideo: true)
+    }
+    let index = try makeIndex(sidx)
+    precondition(index.fragments.map(\.duration) == [80000, 80000, 80000, 80000, 59201])
+    for f in index.fragments {
+      try index.validate(data.subdata(in: f.start..<(f.start + f.length)), fragment: f)
+    }
+    let f = index.fragments.last!
+    let tail = data.subdata(in: f.start..<(f.start + f.length))
+    let trun = tail.range(of: Data("trun".utf8))!.upperBound
+    let tfdt = tail.range(of: Data("tfdt".utf8))!.upperBound
+    try await testPortraitRequests(index, data, sidx: start, corrupt: f.start + tfdt + 11)
+    let lastOffset = trun + 24 + 221 * 12
+    for offset in [lastOffset, tfdt + 8, trun + 20, trun + 24] {
+      var bad = tail
+      bad[offset + 3] &+= 1
+      do {
+        try index.validate(bad, fragment: f)
+        preconditionFailure("invalid final fragment accepted at \(offset)")
+      } catch is DashError {}
+    }
+    var changed = sidx
+    changed[40 + 4 * 12 + 7] += 1
+    let longer = try makeIndex(changed)
+    var bad = tail
+    bad[lastOffset + 3] += 1
+    do {
+      try longer.validate(bad, fragment: longer.fragments.last!)
+      preconditionFailure("accepted decode difference above measured sample spread")
+    } catch is DashError {}
+  }
+
+  private final class RequestFailures: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values = [DashRequestFailure]()
+    func append(_ value: DashRequestFailure) {
+      lock.lock()
+      defer { lock.unlock() }
+      values.append(value)
+    }
+    var reported: [DashRequestFailure] {
+      lock.lock()
+      defer { lock.unlock() }
+      return values
+    }
+  }
+
+  static func testPortraitRequests(_ index: DashIndex, _ data: Data, sidx: Int, corrupt: Int) async throws {
+    let identity = try DashSourceIdentity(total: data.count, initialization: data.prefix(sidx),
+      initOffset: 0, sidx: data.subdata(in: sidx..<index.fragments[0].start), indexOffset: sidx)
+    let fixture = MediaFixture(data)
+    let media = try DashMedia(index: index, identity: identity, endpoints: await fixture.refresh(),
+      read: { try await fixture.fetch($0, $1) }, renew: { [] })
+    let failures = RequestFailures()
+    let resources = Dictionary(uniqueKeysWithValues: index.fragments.indices.map {
+      ("video-\($0).m4s", DashResource.segment(media, $0))
+    })
+    let server = try DashServer(resources: resources, failure: failures.append)
+    let session = URLSession(configuration: .ephemeral)
+    defer {
+      session.invalidateAndCancel()
+      server.cancel(closing: true)
+    }
+    func request(_ i: Int, suffix: Bool = false) async throws -> (Int, Data) {
+      let base = URL(string: server.manifest)!.deletingLastPathComponent()
+      var request = URLRequest(url: base.appendingPathComponent("video-\(i).m4s"), timeoutInterval: 4)
+      if suffix { request.setValue("bytes=-8", forHTTPHeaderField: "Range") }
+      let (body, response) = try await session.data(for: request)
+      return ((response as! HTTPURLResponse).statusCode, body)
+    }
+    await fixture.corrupt(at: corrupt)
+    let bad = try await request(4, suffix: true)
+    precondition(bad.0 == 502 && bad.1.isEmpty)
+    // A retry must read a fresh header. A seek can also visit the same tail.
+    for i in [4, 0, 1, 2, 3, 4] {
+      let reply = try await request(i)
+      let f = index.fragments[i]
+      precondition(reply.0 == 200 && reply.1 == data.subdata(in: f.start..<(f.start + f.length)))
+    }
+    let reported = failures.reported
+    precondition(reported.count == 1 && reported[0].segment?.video == true &&
+      reported[0].segment?.number == 4 && reported[0].error == .mismatch(.timing) &&
+      reported[0].error.kind == "contentMismatch")
+    await media.cancel(closing: true)
   }
 
   static func testReorderedVideo() throws {

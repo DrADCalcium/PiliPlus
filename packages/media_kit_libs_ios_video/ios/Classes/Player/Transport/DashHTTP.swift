@@ -37,7 +37,7 @@ struct DashReply {
     let prefix = "bytes \(range.lowerBound)-\(range.upperBound - 1)/"
     guard let raw = response.value(forHTTPHeaderField: "Content-Range"),
           raw.hasPrefix(prefix), let total = Int(raw.dropFirst(prefix.count)),
-          total >= range.upperBound else { throw DashError.contentMismatch }
+          total >= range.upperBound else { throw DashError.mismatch(.range) }
     guard response.expectedContentLength < 0 || response.expectedContentLength == Int64(range.count),
           (response.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity",
           !(response.mimeType ?? "").hasPrefix("text/"), response.mimeType != "application/json"
@@ -160,7 +160,7 @@ final class DashHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
     guard let op = operation(dataTask.taskIdentifier) else { return }
     guard op.total != nil, data.count <= op.range.count - op.data.count else {
-      op.error = .contentMismatch
+      op.error = .mismatch(.range)
       dataTask.cancel()
       return
     }
@@ -182,7 +182,8 @@ final class DashHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     } else if let total = op.total, op.data.count == op.range.count {
       op.continuation.resume(returning: DashReply(data: op.data, total: total))
     } else {
-      op.continuation.resume(throwing: DashError.contentMismatch)
+      // An incomplete transfer can be retried. It is not proof of a bad index.
+      op.continuation.resume(throwing: DashError.upstreamUnavailable)
     }
   }
 }

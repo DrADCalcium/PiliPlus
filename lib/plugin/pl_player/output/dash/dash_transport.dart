@@ -33,6 +33,16 @@ enum DashFailureKind {
   cancelled,
 }
 
+enum DashFailureCheck {
+  timing('时间轴'),
+  layout('分片结构'),
+  identity('片源身份'),
+  range('字节范围');
+
+  const DashFailureCheck(this.label);
+  final String label;
+}
+
 /// 交给集成层的运行时失败通知，不携带任何地址或凭据。
 final class DashTransportFailure {
   const DashTransportFailure(
@@ -40,12 +50,18 @@ final class DashTransportFailure {
     this.message, {
     this.video,
     this.statusCode,
+    this.segment,
+    this.check,
   });
 
   final DashFailureKind kind;
   final String message;
   final bool? video;
   final int? statusCode;
+
+  /// 原生 HLS 单次请求的分片序号，从 0 开始。会话级错误无此字段。
+  final int? segment;
+  final DashFailureCheck? check;
 
   @override
   String toString() => 'DashTransportFailure(${kind.name}): $message';

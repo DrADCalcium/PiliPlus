@@ -2801,6 +2801,7 @@ class VideoDetailController extends GetxController
         case RecoveryFailure.expired:
         case RecoveryFailure.renewal:
           return PlaybackFallbackReason.sourceUnavailable;
+        case RecoveryFailure.integrity:
         case RecoveryFailure.container:
           return PlaybackFallbackReason.invalidContainer;
         case RecoveryFailure.decode:

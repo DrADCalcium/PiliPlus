@@ -69,6 +69,7 @@ Future<void> main() async {
     }
     record('Flutter controls and AVPlayer selected');
     await exercise(testSdr60(docs, record), 35);
+    await exercise(testPortrait60(docs, record), 55);
     await exercise(testSystem(docs, record), 75);
     await exercise(testListening(docs, record), 45);
     await exercise(testRouteReturn(docs, record), 60);
@@ -140,6 +141,80 @@ Future<void> testSdr60(String docs, void Function(String) record) async {
     }
     record(
       'AVPlayer 1080p60 SDR B-frames, stereo AAC, 2x, paused seek and end OK',
+    );
+  } finally {
+    await session.release();
+    runApp(const SizedBox.expand());
+    await WidgetsBinding.instance.endOfFrame;
+  }
+}
+
+Future<void> testPortrait60(String docs, void Function(String) record) async {
+  final prepared = await prepareCachedDashSystemInput(
+    video: File('$docs/portrait60.mp4'),
+    audio: File('$docs/silence24.mp4'),
+    frameRate: 60,
+    isCancelled: () => false,
+    isLocalVerification: false,
+  );
+  final session = SystemPlayerSession.create(prepared.input, Object());
+  final state = session.state;
+  Future<void> until(bool Function() condition) async {
+    if (!condition() && state.error == null && !state.completed) {
+      await session.changes.firstWhere(
+        (_) => condition() || state.error != null || state.completed,
+      );
+    }
+    if (state.error != null || !condition()) {
+      throw StateError(
+        'Portrait stopped at ${state.position} (${state.error})',
+      );
+    }
+  }
+
+  try {
+    runApp(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(width: 180, height: 320, child: session.buildView()),
+        ),
+      ),
+    );
+    await session.open();
+    if (!session.ready ||
+        prepared.videoTrack.segments.length != 5 ||
+        prepared.audioTrack.segments.length != 5 ||
+        prepared.videoTrack.width != 1080 ||
+        prepared.videoTrack.height != 1920) {
+      throw StateError('Missing portrait layer or five-segment HLS tracks');
+    }
+    await session.setVolume(0);
+    await session.play();
+    await until(() => state.position.inMilliseconds >= 4000);
+    await session.pause();
+    final at = (await session.playbackHealth()).position;
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    final paused = await session.playbackHealth();
+    if (paused.failed ||
+        !paused.ready ||
+        paused.playing ||
+        (paused.position - at).abs().inMilliseconds > 150 ||
+        at.inMilliseconds >= 5000 ||
+        state.error != null) {
+      throw StateError('Portrait pause did not hold before segment 2 at $at');
+    }
+    await session.play();
+    await until(() => state.position.inMilliseconds >= 5500);
+    if (!await session.setRate(2)) throw StateError('Portrait 2x rejected');
+    await until(() => state.position.inMilliseconds >= 20500);
+    if ((await session.evidence())['rate'] != 2 || !session.ready) {
+      throw StateError('Portrait final segment did not play at 2x');
+    }
+    await until(() => state.completed);
+    record(
+      'AVPlayer portrait 1080x1920 60fps, paused at ${at.inMilliseconds} ms, '
+      'resumed through 5s, 2x through all 5 segments and EOF OK',
     );
   } finally {
     await session.release();

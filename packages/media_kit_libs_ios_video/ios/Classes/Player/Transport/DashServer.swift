@@ -144,6 +144,17 @@ private enum Loopback {
     }
   }
 
+  // AVPlayer can abandon an in-flight prefetch without an explicit seek.
+  // Probe only on the error path, without consuming bytes or blocking.
+  static func disconnected(_ client: Int32) -> Bool {
+    var byte: UInt8 = 0
+    while true {
+      let count = recv(client, &byte, 1, Int32(MSG_PEEK | MSG_DONTWAIT))
+      if count >= 0 { return count == 0 }
+      if errno != EINTR { return errno != EAGAIN && errno != EWOULDBLOCK }
+    }
+  }
+
   static func write(_ client: Int32, _ data: Data) async throws {
     try await io {
       try data.withUnsafeBytes { bytes in
@@ -164,6 +175,13 @@ private enum Loopback {
   }
 }
 
+/// One HTTP request can fail while the AVPlayerItem continues to play.
+/// Carry only the track and zero-based segment number across the channel.
+struct DashRequestFailure {
+  let error: DashError
+  let segment: (video: Bool, number: Int)?
+}
+
 /// A private, single-session HTTP/1.1 server. Closing the lease revokes the
 /// random path, shuts down active sockets and cancels outstanding CDN work.
 final class DashServer: @unchecked Sendable {
@@ -172,12 +190,12 @@ final class DashServer: @unchecked Sendable {
   private let resources: [String: DashResource]
   private let listener: DispatchSourceRead
   private let queue = DispatchQueue(label: "piliplus.dash.loopback")
-  private let failure: (DashError) -> Void
+  private let failure: (DashRequestFailure) -> Void
   private var clients = [Int32: Task<Void, Never>]()
   private var stopped = false
   var manifest: String { "http://127.0.0.1:\(port)/\(token)/master.m3u8" }
 
-  init(resources: [String: DashResource], failure: @escaping (DashError) -> Void) throws {
+  init(resources: [String: DashResource], failure: @escaping (DashRequestFailure) -> Void) throws {
     let (fd, port) = try Loopback.open()
     self.port = port
     self.resources = resources
@@ -222,18 +240,30 @@ final class DashServer: @unchecked Sendable {
   }
 
   private func respond(_ client: Int32) async {
-    func reject(_ status: String, _ extra: String = "") async {
+    @discardableResult
+    func reject(_ status: String, _ extra: String = "") async -> Bool {
       let lines = "HTTP/1.1 \(status)\r\n\(extra)Connection: close\r\nContent-Length: 0\r\n\r\n"
-      try? await Loopback.write(client, Data(lines.utf8))
+      do {
+        try await Loopback.write(client, Data(lines.utf8))
+        return true
+      } catch { return false }
     }
     var started = false
+    var segment: (video: Bool, number: Int)?
     do {
       let header = try await Loopback.header(client)
       let request = try DashRequest(header: header, token: token, port: port)
-      guard let resource = resources[request.name] else { return await reject("404 Not Found") }
+      guard let resource = resources[request.name] else {
+        await reject("404 Not Found")
+        return
+      }
+      if case .segment(let media, let number) = resource {
+        segment = (media.index.isVideo, number)
+      }
       let length = resource.length
       guard let span = try? request.bounds(length) else {
-        return await reject("416 Range Not Satisfiable", "Content-Range: bytes */\(length)\r\n")
+        await reject("416 Range Not Satisfiable", "Content-Range: bytes */\(length)\r\n")
+        return
       }
       var response = "HTTP/1.1 "
       if request.range != nil {
@@ -267,8 +297,10 @@ final class DashServer: @unchecked Sendable {
       case .limit:
         if !started { await reject("503 Service Unavailable") }
       default:
-        if !started { await reject("502 Bad Gateway") }
-        failure(kind)
+        let abandoned = Loopback.disconnected(client)
+        if !started, !(await reject("502 Bad Gateway")) { return }
+        guard !abandoned, !Task.isCancelled else { return }
+        failure(DashRequestFailure(error: kind, segment: segment))
       }
     }
   }

@@ -2302,6 +2302,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
           controller: _animationController,
           isFullScreen: isFullScreen,
           removeSafeArea: plPlayerController.removeSafeArea,
+          useBottomSafeArea: Platform.isIOS && !isLive,
           header: plPlayerController.isDesktopPip
               ? GestureDetector(
                   behavior: HitTestBehavior.translucent,

@@ -12,6 +12,7 @@ import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/output/selected_dash_input.dart';
 import 'package:PiliPlus/plugin/pl_player/output/system_player.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fixtures.dart';
@@ -281,6 +282,169 @@ void main() {
       expect(reads, 0);
     },
   );
+
+  group('native segment requests', () {
+    const av = MethodChannel('piliplus/avplayer');
+    const events = MethodChannel('piliplus/avplayer/events');
+    late SystemPlayerSession session;
+    late int id;
+    late int healthReads;
+
+    Future<void> event(
+      String name, [
+      Map<String, Object> values = const {},
+    ]) async {
+      await messenger.handlePlatformMessage(
+        events.name,
+        events.codec.encodeSuccessEnvelope({
+          'session': session.id,
+          'event': name,
+          ...values,
+        }),
+        (_) {},
+      );
+    }
+
+    Future<void> rejectTail() async {
+      await callback('failure', {
+        'id': id,
+        'kind': 'contentMismatch',
+        'video': true,
+        'segment': 4,
+        'check': 'timing',
+      });
+      await Future<void>.value();
+    }
+
+    setUp(() async {
+      final source = await prepareCachedDashSystemInput(
+        video: File('test/fixtures/ios/portrait60.mp4'),
+        audio: File('test/fixtures/ios/silence24.mp4'),
+        frameRate: 60,
+        isCancelled: () => false,
+        isLocalVerification: false,
+      );
+      id = calls.last.arguments['id'] as int;
+      session = SystemPlayerSession.create(source.input, Object());
+      healthReads = 0;
+      messenger
+        ..setMockMethodCallHandler(events, (_) async => null)
+        ..setMockMethodCallHandler(av, (call) async {
+          if (call.method == 'open') {
+            await event('ready', {'duration': 23700, 'position': 4000});
+            await event('layer', {'readyForDisplay': true});
+          } else if (call.method == 'playbackHealth') {
+            healthReads++;
+            return {
+              'ready': true,
+              'layerReady': true,
+              'waiting': true,
+              'position': 4000,
+            };
+          }
+          return true;
+        });
+      final host = (session.buildView() as IgnorePointer).child as UiKitView;
+      host.onPlatformViewCreated!(42);
+    });
+    tearDown(() async {
+      await session.release();
+      messenger
+        ..setMockMethodCallHandler(av, null)
+        ..setMockMethodCallHandler(events, null);
+    });
+
+    test(
+      'pause, resume and finish despite an abandoned tail prefetch',
+      () async {
+        await session.open();
+        await rejectTail();
+        expect(session.ready, isTrue);
+        await event('playing', {'playing': true});
+        await event('position', {'position': 5500});
+        await event('position', {'position': 21000});
+        await event('completed');
+        expect(session.state.completed, isTrue);
+        expect(session.state.error, isNull);
+        expect(healthReads, 0);
+      },
+    );
+
+    test(
+      'a real item failure retains the exact track, segment and check',
+      () async {
+        await session.open();
+        await event('playing', {'playing': true});
+        await rejectTail();
+        expect(session.state.error, isNull);
+        await event('error', {'code': 'playback', 'message': '系统播放器播放中断'});
+        expect(session.state.failureKind, DashFailureKind.contentMismatch);
+        expect(session.state.error, '分片内容不一致 · 视频轨 · 第 5 段 · 时间轴');
+      },
+    );
+
+    test('successful rebuffer clears a rejected audio request', () async {
+      await session.open();
+      await callback('failure', {
+        'id': id,
+        'kind': 'upstreamTimeout',
+        'video': false,
+        'segment': 1,
+      });
+      await event('buffer', {'buffer': 15000});
+      await event('error', {'code': 'item', 'message': '播放器错误'});
+      expect(session.state.failureKind, isNull);
+      expect(session.state.error, '播放器错误');
+    });
+
+    test(
+      'seek clears an old rejection before an unrelated item failure',
+      () async {
+        await session.open();
+        await rejectTail();
+        expect(await session.seek(const Duration(seconds: 12)), isTrue);
+        await event('error', {'code': 'item', 'message': '播放器错误'});
+        expect(session.state.failureKind, isNull);
+        expect(session.state.error, '播放器错误');
+      },
+    );
+
+    test('untrusted callbacks cannot inject diagnostic fields', () async {
+      await session.open();
+      await callback('failure', {
+        'id': id,
+        'kind': 'contentMismatch',
+        'video': 'private',
+        'segment': -1,
+        'status': 'private',
+        'check': 'https://private.example.org',
+      });
+      await Future<void>.value();
+      expect(session.state.error, '分片内容不一致');
+      expect(session.state.failureStatusCode, isNull);
+    });
+
+    testWidgets('only a continuous active stall can time out a request', (
+      tester,
+    ) async {
+      // Subscribe inside the test clock so queued platform events and their
+      // stall timers advance with pump(), including across pauses.
+      await session.open();
+      await event('buffering', {'buffering': true});
+      await rejectTail();
+      await tester.pump(const Duration(seconds: 20));
+      expect(session.state.error, isNull);
+      await event('playing', {'playing': true});
+      await tester.pump(const Duration(seconds: 10));
+      await event('playing', {'playing': false});
+      await tester.pump(const Duration(seconds: 20));
+      expect(healthReads, 0);
+      await event('playing', {'playing': true});
+      await tester.pump(const Duration(seconds: 16));
+      expect(healthReads, 1);
+      expect(session.state.failureKind, DashFailureKind.contentMismatch);
+    });
+  });
 
   test(
     'a failed seek after release cannot report a fault on the next session',

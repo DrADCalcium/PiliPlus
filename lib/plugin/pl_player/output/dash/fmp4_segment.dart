@@ -394,9 +394,6 @@ Future<(Fmp4Segment, _ColorInfo?)> _validateSegmentData(
     mdatPayloadEndAbs: mdatPayloadEndAbs,
     cancelled: cancelled,
   );
-  if (result.duration != expected.duration) {
-    throw const Fmp4Exception('分片时长与索引不一致');
-  }
   final int expectedPts;
   final int expectedDts;
   if (index == 0) {
@@ -433,6 +430,16 @@ Future<(Fmp4Segment, _ColorInfo?)> _validateSegmentData(
   final rounding = track.isVideo && expectedPts > expectedDts
       ? result.durationSpread.clamp(0, track.timescale ~/ 1000)
       : 0;
+  // The last sidx interval can end at the last presented sample. With
+  // B-frames that sample need not be the last one in decode order.
+  // Require both presentation boundaries to match exactly in this case.
+  if (result.duration != expected.duration &&
+      (index != track.segments.length - 1 ||
+          result.minPts != expectedPts ||
+          result.maxPtsEnd != expectedEnd ||
+          (result.duration - expected.duration).abs() > rounding)) {
+    throw const Fmp4Exception('分片时长与索引不一致');
+  }
   if ((result.minPts - expectedPts).abs() > (index == 0 ? 0 : rounding) ||
       (result.maxPtsEnd - expectedEnd).abs() > rounding) {
     throw const Fmp4Exception('分片展示区间与索引不一致');
@@ -483,7 +490,7 @@ Future<(Fmp4Segment, _ColorInfo?)> _validateSegmentData(
       start: expected.start,
       end: expected.end,
       pts: result.minPts,
-      duration: result.duration,
+      duration: expected.duration,
       independent: result.independent,
       dts: result.decodeTime,
       sequenceNumber: result.sequenceNumber,

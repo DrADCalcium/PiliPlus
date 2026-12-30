@@ -259,10 +259,25 @@ final class NativeDashTransport implements ManifestTransport {
               .where((k) => k.name == input['kind'])
               .firstOrNull ??
           DashFailureKind.resource;
+      final status = input['status'];
+      final video = input['video'];
+      final segment = input['segment'];
       final failure = DashTransportFailure(
         kind,
         '原生分片服务异常',
-        statusCode: input['status'] as int?,
+        statusCode: status is int && status >= 100 && status < 600
+            ? status
+            : null,
+        video: video is bool ? video : null,
+        segment:
+            video is bool && segment is int && segment >= 0 && segment < 65535
+            ? segment
+            : null,
+        check: kind == DashFailureKind.contentMismatch
+            ? DashFailureCheck.values
+                  .where((v) => v.name == input['check'])
+                  .firstOrNull
+            : null,
       );
       lease._failures.add(failure);
       lease.onFailure?.call(failure);

@@ -110,7 +110,7 @@ actor DashMedia {
         try Task.checkCancellation()
         let reply = try await read(source, range)
         guard reply.total == identity.total, reply.data == bytes else {
-          throw DashError.contentMismatch
+          throw DashError.mismatch(.identity)
         }
       }
     })
@@ -151,7 +151,7 @@ actor DashMedia {
           throw DashError.contentMismatch
         }
         return data
-      } catch { throw DashError.contentMismatch }
+      } catch { throw DashError.mismatch(.identity) }
     }
     var failure = DashError.upstreamUnavailable
     var attempts = 0
@@ -165,9 +165,8 @@ actor DashMedia {
           try await confirm(endpoint, epoch: epoch)
           let reply = try await read(endpoint, range)
           try check(epoch)
-          guard reply.total == identity.total, reply.data.count == range.count else {
-            throw DashError.contentMismatch
-          }
+          guard reply.total == identity.total else { throw DashError.mismatch(.identity) }
+          guard reply.data.count == range.count else { throw DashError.mismatch(.range) }
           if known == revision, let match = endpoints.firstIndex(of: endpoint), match != 0 {
             endpoints.swapAt(0, match)
           }
@@ -217,8 +216,19 @@ actor DashMedia {
     let limit = first + entry.length
     let address = first + offset / Self.block * Self.block
     if initial {
-      let head = try await chunk(first..<(first + min(Self.block, entry.length)), epoch: epoch)
-      try index.validate(head, fragment: entry)
+      let prefix = first..<(first + min(Self.block, entry.length))
+      let head = try await chunk(prefix, epoch: epoch)
+      do {
+        try index.validate(head, fragment: entry)
+      } catch let error as DashError {
+        // Never serve a failed header from the block cache on a new request.
+        try check(epoch)
+        cache.removeAll { $0.0 == prefix }
+        switch error {
+        case .contentMismatch, .resource: throw DashError.mismatch(.layout)
+        default: throw error
+        }
+      }
     }
     let range = address..<(address + min(Self.block, limit - address))
     let data = try await chunk(range, epoch: epoch)

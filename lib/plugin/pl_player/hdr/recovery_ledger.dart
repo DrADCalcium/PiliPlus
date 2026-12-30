@@ -1,13 +1,15 @@
 import 'package:PiliPlus/plugin/pl_player/hdr/playback_policy.dart';
+import 'package:PiliPlus/plugin/pl_player/output/dash/dash_transport.dart';
 
 /// 播放恢复失败的分类。
 ///
-/// 网络、地址过期和地址续期属于取流问题，不代表设备或格式不支持；解码、
+/// 网络、地址过期、地址续期和分片一致性属于取流问题，不代表设备或格式不支持。解码、
 /// 封装、输出和显示属于候选组合本身的问题。两类问题分开计数，互不覆盖。
 enum RecoveryFailure {
   network,
   expired,
   renewal,
+  integrity,
   decode,
   container,
   output,
@@ -16,14 +18,36 @@ enum RecoveryFailure {
   bool get isTransport =>
       this == RecoveryFailure.network ||
       this == RecoveryFailure.expired ||
-      this == RecoveryFailure.renewal;
+      this == RecoveryFailure.renewal ||
+      this == RecoveryFailure.integrity;
 
   bool get isFormat => !isTransport;
+
+  static RecoveryFailure fromDash(DashFailureKind kind, int? statusCode) =>
+      switch (kind) {
+        DashFailureKind.renewalFailed => .renewal,
+        DashFailureKind.contentMismatch => .integrity,
+        DashFailureKind.upstreamStatus when statusCode == 416 => .integrity,
+        DashFailureKind.upstreamStatus
+            when const {401, 403, 404, 410}.contains(statusCode) =>
+          .expired,
+        DashFailureKind.resource => .container,
+        DashFailureKind.upstreamStatus ||
+        DashFailureKind.invalidResponse ||
+        DashFailureKind.requestInvalid ||
+        DashFailureKind.upstreamTimeout ||
+        DashFailureKind.upstreamUnavailable ||
+        DashFailureKind.limit ||
+        DashFailureKind.localServer ||
+        DashFailureKind.closed ||
+        DashFailureKind.cancelled => .network,
+      };
 
   String get message => switch (this) {
     RecoveryFailure.network => '网络不可用，播放地址无法连接',
     RecoveryFailure.expired => '播放地址已过期',
     RecoveryFailure.renewal => '播放地址续期失败或权限不足',
+    RecoveryFailure.integrity => '分片内容校验失败',
     RecoveryFailure.decode => '当前设备无法解码该视频轨道',
     RecoveryFailure.container => '音视频封装或分片校验失败',
     RecoveryFailure.output => '视频输出启动失败',
@@ -511,6 +535,9 @@ class RecoveryLedger {
     record.failures[failure] = (record.failures[failure] ?? 0) + 1;
     record.lastFailure = failure;
 
+    // A rejected segment neither proves codec incompatibility nor calls for
+    // refreshing an otherwise valid signed URL.
+    if (failure == RecoveryFailure.integrity) return _advanceCandidate(failure);
     if (failure.isTransport) {
       if (transportBudgetConsumed) {
         _consumeTrackTransportBudget(ticket.key.track);

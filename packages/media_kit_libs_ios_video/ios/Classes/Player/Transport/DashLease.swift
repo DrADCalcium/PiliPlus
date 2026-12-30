@@ -46,7 +46,7 @@ final class DashLease {
   }
 
   init(_ input: [String: Any], renew: @escaping Renewal,
-       failure: @escaping (DashError) -> Void) throws {
+       failure: @escaping (DashRequestFailure) -> Void) throws {
     guard let lists = input["manifests"] as? [String: String],
           let master = lists["master.m3u8"] else { throw DashError.requestInvalid }
     try Self.checkMaster(master)

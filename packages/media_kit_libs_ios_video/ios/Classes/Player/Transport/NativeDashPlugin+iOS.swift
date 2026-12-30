@@ -51,8 +51,13 @@ final class NativeDashPlugin {
         }, failure: { [weak self] failure in
           DispatchQueue.main.async {
             guard let self, self.leases[id] != nil else { return }
-            var args: [String: Any] = ["id": id, "kind": failure.kind]
-            if case .upstreamStatus(let status) = failure { args["status"] = status }
+            var args: [String: Any] = ["id": id, "kind": failure.error.kind]
+            if case .upstreamStatus(let status) = failure.error { args["status"] = status }
+            if case .mismatch(let check) = failure.error { args["check"] = check.rawValue }
+            if let segment = failure.segment {
+              args["video"] = segment.video
+              args["segment"] = segment.number
+            }
             self.channel.invokeMethod("failure", arguments: args)
           }
         })

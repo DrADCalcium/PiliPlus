@@ -1584,34 +1584,9 @@ class PlPlayerController
     int? statusCode,
   }) {
     if (kind != null) {
-      switch (kind) {
-        case DashFailureKind.renewalFailed:
-          return RecoveryFailure.renewal;
-        // 上游重定向、Range、响应截断/长度变化和请求头/授权失败都是取流
-        // 故障，不能记为封装格式不支持而淘汰候选组合。
-        case DashFailureKind.contentMismatch:
-        case DashFailureKind.invalidResponse:
-        case DashFailureKind.requestInvalid:
-        case DashFailureKind.upstreamTimeout:
-        case DashFailureKind.upstreamUnavailable:
-        case DashFailureKind.upstreamStatus:
-          if (statusCode == 401 ||
-              statusCode == 403 ||
-              statusCode == 404 ||
-              statusCode == 410) {
-            return RecoveryFailure.expired;
-          }
-          return RecoveryFailure.network;
-        // 本地资源读取或播放器准备阶段的解析校验失败仍属于封装/格式问题。
-        case DashFailureKind.resource:
-          return RecoveryFailure.container;
-        case DashFailureKind.limit:
-        case DashFailureKind.localServer:
-        case DashFailureKind.closed:
-        case DashFailureKind.cancelled:
-          return RecoveryFailure.network;
-      }
+      return RecoveryFailure.fromDash(kind, statusCode);
     }
+    if (reason.contains('分片内容')) return RecoveryFailure.integrity;
     if (reason.contains('续期') || reason.contains('刷新授权地址')) {
       return RecoveryFailure.renewal;
     }
@@ -1631,7 +1606,6 @@ class PlPlayerController
     }
     if (reason.contains('分轨') ||
         reason.contains('上游') ||
-        reason.contains('分片内容') ||
         reason.contains('分片请求') ||
         reason.contains('网络') ||
         reason.contains('传输中断') ||
@@ -1903,6 +1877,7 @@ class PlPlayerController
         case RecoveryFailure.expired:
         case RecoveryFailure.renewal:
           return PlaybackFallbackReason.sourceUnavailable;
+        case RecoveryFailure.integrity:
         case RecoveryFailure.container:
           return PlaybackFallbackReason.invalidContainer;
         case RecoveryFailure.decode:
