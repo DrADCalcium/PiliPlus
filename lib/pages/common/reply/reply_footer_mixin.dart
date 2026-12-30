@@ -7,13 +7,23 @@ import 'package:material_ui/material_ui.dart';
 
 mixin ReplyFooterMixin<T extends StatefulWidget, R> on State<T> {
   ColorScheme get colorScheme;
-  BaseReplyFoldMixin<R> get controller;
+  ReplyFoldMixin<R> get controller;
 
   Widget buildFooter() {
     final fold = controller.foldCard;
     if (fold != null) return _buildFoldItem(fold);
+    if (controller.needsContinuation) {
+      return ViewSafeArea.bottom(
+        child: Center(
+          child: TextButton(
+            onPressed: controller.onLoadMore,
+            child: const Text('继续加载'),
+          ),
+        ),
+      );
+    }
 
-    controller.onLoadMore();
+    if (!controller.isEnd) controller.onLoadMore();
     return _buildFooter(controller.isEnd);
   }
 

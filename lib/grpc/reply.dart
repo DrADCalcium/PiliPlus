@@ -110,7 +110,6 @@ abstract final class ReplyGrpc {
     Int64? rpid,
     required Mode mode,
     required String? offset,
-    // Int64? cursorNext,
   }) async {
     final res = await GrpcReq.request(
       GrpcUrl.mainList,
@@ -118,10 +117,6 @@ abstract final class ReplyGrpc {
         oid: Int64(oid),
         type: Int64(type),
         rpid: rpid,
-        // cursor: CursorReq(
-        //   mode: mode,
-        //   next: cursorNext,
-        // ),
         mode: mode,
         pagination: offset == null ? null : FeedPagination(offset: offset),
       ),
@@ -146,19 +141,6 @@ abstract final class ReplyGrpc {
           }
           return hasMatch;
         });
-      }
-
-      if (response.replies.isEmpty && !response.hasUpTop()) {
-        final offset = response.paginationReply.nextOffset;
-        if (offset.isNotEmpty && !response.cursor.isEnd) {
-          return mainList(
-            type: type,
-            oid: oid,
-            rpid: rpid,
-            mode: mode,
-            offset: offset,
-          );
-        }
       }
     }
     return res;

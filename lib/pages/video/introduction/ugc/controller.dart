@@ -105,7 +105,9 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
   @override
   Future<void> queryVideoIntro() async {
     queryVideoTags();
-    final res = await VideoHttp.videoIntro(bvid: bvid);
+    final requestedBvid = bvid;
+    final res = await VideoHttp.videoIntro(bvid: requestedBvid);
+    if (isClosed || requestedBvid != bvid) return;
     if (res case Success(:final response)) {
       if (response.redirectUrl != null &&
           videoDetailCtr.epId == null &&
@@ -589,10 +591,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
         // 重新请求评论
         if (videoDetailCtr.showReply) {
           try {
-            final replyCtr = Get.find<VideoReplyController>(tag: heroTag);
-            if (replyCtr.loadingState.value is! Loading) {
-              replyCtr.onReload();
-            }
+            Get.find<VideoReplyController>(tag: heroTag).onVideoChanged();
           } catch (_) {}
         }
 

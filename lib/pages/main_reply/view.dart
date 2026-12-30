@@ -116,7 +116,7 @@ class _MainReplyPageState extends State<MainReplyPage>
         ),
       ),
       Success(:final response) =>
-        response != null && response.isNotEmpty
+        response != null && (response.isNotEmpty || controller.hasMoreReplies)
             ? SliverList.builder(
                 itemCount: response.length + 1,
                 itemBuilder: (context, index) {

@@ -2,14 +2,14 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
-    show ReplyInfo, DetailListReply;
+    show ReplyInfo, DetailListReply, DialogListReply;
 import 'package:PiliPlus/grpc/reply.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/common/reply/reply_sort_type.dart';
 import 'package:PiliPlus/models_new/dynamic/dyn_mention/item.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
-import 'package:PiliPlus/pages/common/reply/fold/reply_fold_mixin.dart';
 import 'package:PiliPlus/pages/common/reply/reply_controller.dart';
+import 'package:PiliPlus/pages/common/reply/reply_list_controller.dart';
 import 'package:PiliPlus/pages/video/reply_new/view.dart';
 import 'package:PiliPlus/pages/video/reply_reply/tree.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
@@ -21,10 +21,7 @@ import 'package:get/get.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 class VideoReplyReplyController extends ReplyController
-    with
-        GetSingleTickerProviderStateMixin,
-        ReplyLocateMixin,
-        BaseReplyFoldMixin {
+    with GetSingleTickerProviderStateMixin, ReplyLocateMixin {
   VideoReplyReplyController({
     required this.hasRoot,
     required this.id,
@@ -37,11 +34,11 @@ class VideoReplyReplyController extends ReplyController
   int? id;
   // 视频aid 请求时使用的oid
   @override
-  int oid;
+  final int oid;
   // rpid 请求楼中楼回复
-  int rpid;
+  final int rpid;
   @override
-  int replyType;
+  final int replyType;
 
   bool hasRoot = false;
   final firstFloor = Rxn<ReplyInfo>();
@@ -59,6 +56,7 @@ class VideoReplyReplyController extends ReplyController
   ReplySortType get prefSortType => Pref.reply2SortType;
 
   late final removedReply = HashMap<Int64, ReplyInfo>();
+  late Map<Int64, ReplyInfo> _pendingRemoved;
 
   @override
   void onInit() {
@@ -67,38 +65,52 @@ class VideoReplyReplyController extends ReplyController
   }
 
   @override
-  List<ReplyInfo>? getDataList(response) {
-    return dialog != null ? response.replies : response.root.replies;
+  void onRequestStarted() {
+    // 过期请求仍可能执行过滤，不能让它写入当前评论树的屏蔽记录。
+    _pendingRemoved = {};
   }
 
   @override
-  bool customHandleResponse(bool isRefresh, Success response) {
-    final data = response.response;
+  ReplyListPage readPage(data, {required bool firstPage}) {
+    if (data is DetailListReply) {
+      return (
+        replies: data.root.replies,
+        cards: data.mixedCards,
+        next: data.paginationReply.nextOffset,
+        end: data.cursor.isEnd,
+      );
+    }
+    data as DialogListReply;
+    return (
+      replies: data.replies,
+      cards: const [],
+      next: data.paginationReply.nextOffset,
+      end: data.cursor.isEnd,
+    );
+  }
 
-    if (isRefresh) {
+  @override
+  void onReplyPage(data, List<ReplyInfo> replies, {required bool refresh}) {
+    if (refresh) {
       handleSubjectControl(data.subjectControl);
+      index.value = null;
+      replyTree.value = null;
+      removedReply.clear();
     }
 
     // reply2Reply // isDialogue.not
     if (data is DetailListReply) {
       count.value = data.root.count.toInt();
-      if (isRefresh && !hasRoot) {
-        firstFloor.value ??= data.root;
+      if (refresh && !hasRoot) {
+        firstFloor.value = data.root;
       }
       if (id != null) {
-        setIndexById(Int64(id!), data.root.replies);
+        setIndexById(Int64(id!), replies);
         id = null;
       }
 
-      getFoldCard(data.mixedCards);
+      removedReply.addAll(_pendingRemoved);
     }
-
-    handlePagination(
-      cursor: data.cursor,
-      offset: data.paginationReply.nextOffset,
-    );
-
-    return false;
   }
 
   Iterable<ReplyInfo> getParentChain(int index, ReplyInfo? firstFloor) {
@@ -135,6 +147,7 @@ class VideoReplyReplyController extends ReplyController
   @pragma('vm:notify-debugger-on-exception')
   void jumpToItem(int index) {
     SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (isClosed || this.index.value != index) return;
       colorAnimController.forward(from: 0);
       try {
         // ignore: invalid_use_of_visible_for_testing_member
@@ -151,31 +164,23 @@ class VideoReplyReplyController extends ReplyController
   }
 
   @override
-  Future<LoadingState> customGetData() => dialog != null
+  Future<LoadingState> customGetData([String? offset]) => dialog != null
       ? ReplyGrpc.dialogList(
           type: replyType,
           oid: oid,
           root: rpid,
           dialog: dialog!,
-          offset: nextOffset,
+          offset: offset,
         )
       : ReplyGrpc.detailList(
           type: replyType,
           oid: oid,
           root: rpid,
-          rpid: id ?? 0,
+          rpid: offset == null ? id ?? 0 : 0,
           mode: mode,
-          offset: nextOffset,
-          removed: removedReply,
+          offset: offset,
+          removed: _pendingRemoved,
         );
-
-  @override
-  Future<void> onReload() {
-    if (loadingState.value.isSuccess) {
-      index.value = null;
-    }
-    return super.onReload();
-  }
 
   Future<ReplyInfo?> _sendReply(ReplyInfo replyItem) async {
     final (bool inputDisable, String? hint) = replyHint;
@@ -210,6 +215,7 @@ class VideoReplyReplyController extends ReplyController
 
     if (replyInfo != null) {
       savedReplies.remove(key);
+      if (isClosed || !rememberReply(replyInfo)) return null;
       count.value += 1;
       if (enableCommAntifraud) {
         onCheckReply(replyInfo, isManual: false);
@@ -229,14 +235,20 @@ class VideoReplyReplyController extends ReplyController
     assert(index != -1 || replyItem.root == replyItem.id);
 
     if (await _sendReply(replyItem) case final replyInfo?) {
+      final data = loadingState.value.dataOrNull;
+      if (data == null) return;
+      if (index != -1) {
+        index = data.indexWhere((e) => e.id == replyItem.id);
+      }
       loadingState
-        ..value.dataOrNull?.insert(index + 1, replyInfo)
+        ..value.data!.insert(index + 1, replyInfo)
         ..refresh();
     }
   }
 
   Timer? _replyTimer;
   Future<void>? _inflightReply;
+  bool _treePaused = false;
   final progress = RxDouble(0);
 
   bool get inFetchReply => _replyTimer != null || _inflightReply != null;
@@ -256,38 +268,46 @@ class VideoReplyReplyController extends ReplyController
   }
 
   Future<void> _fetchNextReply() async {
+    _treePaused = false;
+    final generation = requestGeneration;
     try {
-      if (isEnd && foldCard != null) {
+      if (foldCard != null) {
         await loadFoldList(toast: false);
+        if (foldCard != null) return;
       } else {
         await queryData(false);
       }
     } finally {
-      _inflightReply = null;
+      if (generation == requestGeneration) _inflightReply = null;
     }
-    if (!isClosed) {
-      if (isEnd && foldCard == null) {
-        buildTree();
-      } else {
-        _createReplyTimer();
-      }
+    if (!isCurrentRequest(generation) || !loadingState.value.isSuccess) return;
+    if (needsContinuation) {
+      _treePaused = true;
+    } else if (isEnd && foldCard == null) {
+      buildTree();
+    } else {
+      _createReplyTimer();
     }
   }
 
   @override
   Future<void> queryData([bool isRefresh = true]) async {
-    await super.queryData(isRefresh);
+    final request = super.queryData(isRefresh);
+    final generation = requestGeneration;
+    await request;
+    if (!isCurrentRequest(generation)) return;
     if (isEnd) {
       progress.value = 1;
     } else if (count.rawValue > 0) {
       progress.value =
-          (loadingState.rawValue.dataOrNull?.length ?? 0) / count.rawValue;
+          ((loadingState.rawValue.dataOrNull?.length ?? 0) / count.rawValue)
+              .clamp(0.0, 1.0);
     }
   }
 
   @override
   Future<void> onLoadMore() {
-    if (_replyTimer != null) {
+    if (_replyTimer != null || _treePaused) {
       assert(_inflightReply == null);
       _cancelReplyTimer();
       return _inflightReply = _fetchNextReply();
@@ -304,10 +324,11 @@ class VideoReplyReplyController extends ReplyController
   }
 
   @override
-  Future<void> onRefresh() async {
+  Future<void> onRefresh() {
     if (showReplyTree) return Future.syncValue(null);
-    if (_inflightReply != null) await _inflightReply;
     _cancelReplyTimer();
+    _treePaused = false;
+    _inflightReply = null;
     return super.onRefresh();
   }
 
@@ -321,10 +342,12 @@ class VideoReplyReplyController extends ReplyController
   final replyTree = Rxn<ReplyTree>();
 
   void buildTree() {
-    final data = loadingState.rawValue.data!;
-    if (data.isEmpty) return;
+    // 评论树需要可用的节点 ID，构建时保留平铺列表的原始内容。
     final seen = HashSet<Int64>();
-    data.retainWhere((i) => seen.add(i.id));
+    final data = loadingState.rawValue.data!
+        .where((item) => item.id > Int64.ZERO && seen.add(item.id))
+        .toList();
+    if (data.isEmpty) return;
     showReplyTree = true;
     replyTree.value = ReplyTree.build(
       data: data,

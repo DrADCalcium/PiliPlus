@@ -1,8 +1,5 @@
 import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart';
-import 'package:PiliPlus/grpc/reply.dart';
-import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models_new/dynamic/dyn_mention/item.dart';
-import 'package:PiliPlus/pages/common/reply/fold/reply_fold_mixin.dart';
 import 'package:PiliPlus/pages/common/reply/reply_controller.dart';
 import 'package:PiliPlus/pages/common/reply/vote/reply_vote_mixin.dart';
 import 'package:PiliPlus/utils/reply_scheme_helper.dart';
@@ -24,8 +21,8 @@ mixin DynReplyLocateMixin on MainReplyLocateMixin {
   }
 }
 
-abstract class CommonDynController extends ReplyController<MainListReply>
-    with ReplyVoteMixin, BaseReplyFoldMixin<MainListReply>, ReplyFoldMixin {
+abstract class CommonDynController extends MainReplyListController
+    with ReplyVoteMixin {
   CommonDynController({super.count});
 
   MentionItem? get mentionItem => null;
@@ -36,13 +33,4 @@ abstract class CommonDynController extends ReplyController<MainListReply>
   late double ratio = Pref.dynamicDetailRatioV2;
 
   late final showDynActionBar = Pref.showDynActionBar;
-
-  @override
-  Future<LoadingState<MainListReply>> customGetData() => ReplyGrpc.mainList(
-    type: replyType,
-    oid: oid,
-    rpid: rootRpId,
-    mode: mode,
-    offset: nextOffset,
-  );
 }

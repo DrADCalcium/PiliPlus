@@ -1,13 +1,15 @@
 import 'package:PiliPlus/common/widgets/colored_box_transition.dart';
 import 'package:PiliPlus/common/widgets/flutter/text_field/controller.dart';
 import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
-    show MainListReply, ReplyInfo, SubjectControl, Mode, CursorReply;
+    show MainListReply, ReplyInfo, SubjectControl, Mode;
+import 'package:PiliPlus/grpc/reply.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/reply.dart';
 import 'package:PiliPlus/models/common/reply/reply_sort_type.dart';
 import 'package:PiliPlus/models_new/dynamic/dyn_mention/item.dart';
-import 'package:PiliPlus/pages/common/common_list_controller.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
+import 'package:PiliPlus/pages/common/reply/fold/reply_fold_mixin.dart';
+import 'package:PiliPlus/pages/common/reply/reply_list_controller.dart';
 import 'package:PiliPlus/pages/video/reply_new/view.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/reply_scheme_helper.dart';
@@ -24,7 +26,8 @@ mixin MainReplyLocateMixin on ReplyLocateMixin<MainListReply> {
 
   Int64? targetRootRpId; // highlight
   void clearTargetRootRpId() {
-    args.remove(rootRpIdKey);
+    if (args.containsKey(rootRpIdKey)) args.remove(rootRpIdKey);
+    rootRpId = null;
     targetRootRpId = null;
   }
 
@@ -37,25 +40,27 @@ mixin MainReplyLocateMixin on ReplyLocateMixin<MainListReply> {
   }
 
   @override
-  bool customHandleResponse(bool isRefresh, Success<MainListReply> response) {
-    final flag = super.customHandleResponse(isRefresh, response);
-    if (isRefresh && rootRpId != null && args.containsKey(rootRpIdKey)) {
-      final replies = response.response.replies;
+  void onReplyPage(
+    MainListReply data,
+    List<ReplyInfo> replies, {
+    required bool refresh,
+  }) {
+    super.onReplyPage(data, replies, refresh: refresh);
+    if (refresh && rootRpId != null && args.containsKey(rootRpIdKey)) {
       final rootReply = replies.firstWhereOrNull((e) => e.id == rootRpId);
       if (rootReply != null) {
         onAnimRootReply(rootReply);
       }
     }
-    return flag;
   }
 
   void onAnimRootReply(ReplyInfo rootReply) {
     targetRootRpId = rootRpId;
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => colorAnimController
-          .forward(from: 0)
-          .whenComplete(clearTargetRootRpId),
-    );
+    final generation = requestGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!isCurrentRequest(generation)) return;
+      colorAnimController.forward(from: 0).whenComplete(clearTargetRootRpId);
+    });
   }
 }
 
@@ -96,27 +101,19 @@ mixin ReplyLocateMixin<T>
   }
 }
 
-abstract class ReplyController<R> extends CommonListController<R, ReplyInfo> {
-  ReplyController({int count = -1}) : count = RxInt(count);
-
-  int get oid;
-  int get replyType;
+abstract class ReplyController<R> extends ReplyListController<R>
+    with ReplyFoldMixin<R> {
+  ReplyController({super.count});
 
   Int64? rootRpId;
-  late final RxInt count;
 
   late final Rx<ReplySortType> sortType;
-  late Mode mode;
 
   final savedReplies = <Object, List<RichTextItem>?>{};
 
   Int64? upMid;
-  String? nextOffset;
   SubjectControl? subjectControl;
-  late bool hasUpTop = false;
-
-  @override
-  bool get hasFooter => true;
+  bool hasUpTop = false;
 
   // comment antifraud
   late final _enableCommAntifraud = Pref.enableCommAntifraud;
@@ -135,74 +132,13 @@ abstract class ReplyController<R> extends CommonListController<R, ReplyInfo> {
     mode = cacheSortType == .time ? Mode.MAIN_LIST_TIME : Mode.MAIN_LIST_HOT;
   }
 
-  @override
-  bool get endIfNullOrEmpty => false;
-
-  @override
-  void checkIsEnd(int length) {
-    final count = this.count.value;
-    if (count != -1 && length >= count) {
-      isEnd = true;
-    }
-  }
-
-  late final _filterIntro = Pref.filterIntro;
-  String? intro;
-  @pragma('vm:prefer-inline')
-  void _removeIntro(MainListReply data) {
-    final intro = this.intro;
-    if (intro != null &&
-        intro.isNotEmpty &&
-        _filterIntro &&
-        data.replies.isNotEmpty) {
-      data.replies.removeWhere((i) => i.content.message.trim() == intro);
-    }
-  }
-
-  @override
-  bool customHandleResponse(bool isRefresh, Success<R> response) {
-    final data = response.response as MainListReply;
-    count.value = data.subjectControl.count.toInt();
-    if (isRefresh) {
-      handleSubjectControl(data.subjectControl);
-      if (hasUpTop = data.hasUpTop()) {
-        data.replies.insert(0, data.upTop);
-      }
-      if (subjectControl?.title == ReplySortType.select.desc) {
-        sortType.value = .select;
-      }
-    }
-
-    handlePagination(
-      cursor: data.cursor,
-      offset: data.paginationReply.nextOffset,
-    );
-
-    _removeIntro(data);
-
-    return false;
-  }
-
-  void handlePagination({required CursorReply cursor, required String offset}) {
-    if (cursor.isEnd || offset.isEmpty || nextOffset == offset) isEnd = true;
-    nextOffset = offset;
-  }
-
   void handleSubjectControl(SubjectControl control) {
     subjectControl = control;
     upMid = control.upMid;
   }
 
-  @override
-  Future<void> onRefresh() {
-    nextOffset = null;
-    subjectControl = null;
-    return super.onRefresh();
-  }
-
   // 排序搜索评论
   void queryBySort() {
-    if (isLoading) return;
     switch (sortType.value) {
       case ReplySortType.time:
         sortType.value = ReplySortType.hot;
@@ -259,6 +195,7 @@ abstract class ReplyController<R> extends CommonListController<R, ReplyInfo> {
       return;
     }
 
+    final target = (this.oid, this.replyType);
     final key = oid ?? replyItem!.oid + replyItem.id;
     Get.key.currentState!
         .push(
@@ -292,23 +229,9 @@ abstract class ReplyController<R> extends CommonListController<R, ReplyInfo> {
           (replyInfo) {
             if (replyInfo is ReplyInfo) {
               savedReplies.remove(key);
-              if (loadingState.value case Success(:final response)) {
-                if (response == null) {
-                  loadingState.value = Success([replyInfo]);
-                } else {
-                  if (oid != null) {
-                    response.insert(hasUpTop ? 1 : 0, replyInfo);
-                  } else {
-                    replyItem!
-                      ..count += 1
-                      ..replies.add(replyInfo);
-                  }
-                  loadingState.refresh();
-                }
-              } else {
-                loadingState.value = Success([replyInfo]);
-              }
-              count.value += 1;
+              if (isClosed || target != (this.oid, this.replyType)) return;
+              final parent = oid == null ? replyItem : null;
+              if (!addPostedReply(replyInfo, parent: parent)) return;
 
               // check reply
               if (enableCommAntifraud) {
@@ -319,10 +242,45 @@ abstract class ReplyController<R> extends CommonListController<R, ReplyInfo> {
         );
   }
 
-  void onRemove(int index, ReplyInfo item, int? subIndex) {
-    if (subIndex == null) {
-      loadingState.value.data!.removeAt(index);
+  @protected
+  bool addPostedReply(ReplyInfo reply, {ReplyInfo? parent}) {
+    final list = loadingState.value.dataOrNull;
+    if (parent == null) {
+      if (!rememberReply(reply)) return false;
+      if (list == null) {
+        loadingState.value = Success([reply]);
+      } else {
+        list.insert(hasUpTop && list.isNotEmpty ? 1 : 0, reply);
+        loadingState.refresh();
+      }
     } else {
+      final current = list?.firstWhereOrNull((item) => item.id == parent.id);
+      if (current == null ||
+          (reply.id > Int64.ZERO &&
+              current.replies.any((r) => r.id == reply.id))) {
+        return false;
+      }
+      current
+        ..count += 1
+        ..replies.add(reply);
+      loadingState.refresh();
+    }
+    count.value += 1;
+    return true;
+  }
+
+  void onRemove(int index, ReplyInfo item, int? subIndex) {
+    final list = loadingState.value.dataOrNull;
+    if (list == null || isClosed) return;
+    if (index < 0 || index >= list.length || !identical(list[index], item)) {
+      index = list.indexWhere((e) => identical(e, item));
+      if (index == -1) return;
+    }
+    if (subIndex == null) {
+      if (index == 0) hasUpTop = false;
+      forgetReply(list.removeAt(index));
+    } else {
+      if (subIndex < 0 || subIndex >= item.replies.length) return;
       item
         ..count -= 1
         ..replies.removeAt(subIndex);
@@ -353,10 +311,15 @@ abstract class ReplyController<R> extends CommonListController<R, ReplyInfo> {
       rpid: item.id,
       isUpTop: isUpTop,
     );
+    if (isClosed) return;
     if (res.isSuccess) {
+      final list = loadingState.value.dataOrNull;
+      if (list == null) return;
+      index = list.indexWhere((e) => identical(e, item));
+      if (index == -1) return;
+      hasUpTop = !isUpTop;
       item.replyControl.isUpTop = !isUpTop;
       if (!isUpTop && index != 0) {
-        final list = loadingState.value.data!;
         list
           ..first.replyControl.isUpTop = false
           ..insert(0, list.removeAt(index));
@@ -372,5 +335,60 @@ abstract class ReplyController<R> extends CommonListController<R, ReplyInfo> {
   void onClose() {
     savedReplies.clear();
     super.onClose();
+  }
+}
+
+abstract class MainReplyListController extends ReplyController<MainListReply> {
+  MainReplyListController({super.count});
+
+  late final _filterIntro = Pref.filterIntro;
+  String? intro;
+
+  @override
+  Future<LoadingState<MainListReply>> customGetData([String? offset]) =>
+      ReplyGrpc.mainList(
+        type: replyType,
+        oid: oid,
+        rpid: offset == null ? rootRpId : null,
+        mode: mode,
+        offset: offset,
+      );
+
+  @override
+  ReplyListPage readPage(MainListReply data, {required bool firstPage}) {
+    Iterable<ReplyInfo> replies = data.replies;
+    if (firstPage && data.hasUpTop()) {
+      replies = [data.upTop, ...replies];
+    }
+    final intro = this.intro;
+    if (intro != null && intro.isNotEmpty && _filterIntro) {
+      replies = replies.where((i) => i.content.message.trim() != intro);
+    }
+    return (
+      replies: replies,
+      cards: data.mixedCards,
+      next: data.paginationReply.nextOffset,
+      end: data.cursor.isEnd,
+    );
+  }
+
+  @override
+  void onReplyPage(
+    MainListReply data,
+    List<ReplyInfo> replies, {
+    required bool refresh,
+  }) {
+    if (data.subjectControl.hasCount()) {
+      count.value = data.subjectControl.count.toInt();
+    }
+    if (refresh) {
+      handleSubjectControl(data.subjectControl);
+      hasUpTop = data.hasUpTop() && identical(replies.firstOrNull, data.upTop);
+      if (subjectControl?.title == ReplySortType.select.desc) {
+        sortType.value = .select;
+      } else if (sortType.value == .select) {
+        sortType.value = mode == Mode.MAIN_LIST_TIME ? .time : .hot;
+      }
+    }
   }
 }

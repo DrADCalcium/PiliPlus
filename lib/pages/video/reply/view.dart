@@ -154,7 +154,8 @@ class _VideoReplyPanelState extends State<VideoReplyPanel>
           ),
         );
       case Success(:final response):
-        if (response != null && response.isNotEmpty) {
+        if (response != null &&
+            (response.isNotEmpty || controller.hasMoreReplies)) {
           var count = response.length + 1;
           final voteCard = controller.voteCard;
           final hasVote = voteCard != null;

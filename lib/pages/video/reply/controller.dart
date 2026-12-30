@@ -1,9 +1,6 @@
 import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
-    show MainListReply, ReplyInfo;
-import 'package:PiliPlus/grpc/reply.dart';
-import 'package:PiliPlus/http/loading_state.dart';
+    show ReplyInfo;
 import 'package:PiliPlus/models_new/dynamic/dyn_mention/item.dart';
-import 'package:PiliPlus/pages/common/reply/fold/reply_fold_mixin.dart';
 import 'package:PiliPlus/pages/common/reply/reply_controller.dart';
 import 'package:PiliPlus/pages/common/reply/vote/reply_vote_mixin.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -14,14 +11,12 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/widgets.dart' show BoxConstraints, WidgetsBinding;
 import 'package:get/get.dart';
 
-class VideoReplyController extends ReplyController<MainListReply>
+class VideoReplyController extends MainReplyListController
     with
         ReplyVoteMixin,
         GetSingleTickerProviderStateMixin,
         ReplyLocateMixin,
-        MainReplyLocateMixin,
-        BaseReplyFoldMixin<MainListReply>,
-        ReplyFoldMixin {
+        MainReplyLocateMixin {
   VideoReplyController({
     required this.heroTag,
   });
@@ -50,13 +45,24 @@ class VideoReplyController extends ReplyController<MainListReply>
   @override
   dynamic get sourceId => IdUtils.av2bv(videoCtr.aid);
 
+  void onVideoChanged() {
+    clearTargetRootRpId();
+    intro = null;
+    subjectControl = null;
+    upMid = null;
+    hasUpTop = false;
+    count.value = -1;
+    if (hasRequestedReplies) onReload();
+  }
+
   @override
   void onAnimRootReply(ReplyInfo rootReply) {
     if (args[secondRpIdKey] case final int secondRpId) {
       clearTargetRootRpId();
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => replyReply(rootReply, secondRpId),
-      );
+      final generation = requestGeneration;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (isCurrentRequest(generation)) replyReply(rootReply, secondRpId);
+      });
     } else {
       super.onAnimRootReply(rootReply);
     }
@@ -77,13 +83,4 @@ class VideoReplyController extends ReplyController<MainListReply>
       ),
     );
   }
-
-  @override
-  Future<LoadingState<MainListReply>> customGetData() => ReplyGrpc.mainList(
-    oid: oid,
-    rpid: rootRpId,
-    type: replyType,
-    mode: mode,
-    offset: nextOffset,
-  );
 }
