@@ -100,7 +100,9 @@ class PlayUrlModel {
         ? Dash.fromJson(json['dash'], supportFormats)
         : null;
     durl = (json['durl'] as List?)?.map<Durl>((e) => Durl.fromJson(e)).toList();
-    volume = json['volume'] == null ? null : Volume.fromJson(json['volume']);
+    if (json['volume'] case final Map<String, dynamic> value) {
+      volume = Volume.fromJson(value);
+    }
     lastPlayTime = json['last_play_time'];
     lastPlayCid = json['last_play_cid'];
     curLanguage = json['cur_language'];
@@ -411,44 +413,61 @@ class Volume {
     required this.targetOffset,
     required this.targetI,
     required this.targetTp,
-    // required this.multiSceneArgs,
+    this.normalTargetI,
+    this.highDynamicTargetI,
+    this.undersizedTargetI,
   });
 
   final num measuredI;
   final num measuredLra;
-  final num measuredTp;
+  final num? measuredTp;
   final num measuredThreshold;
   final num targetOffset;
   final num targetI;
   final num targetTp;
 
-  // final MultiSceneArgs? multiSceneArgs;
+  final num? normalTargetI;
+  final num? highDynamicTargetI;
+  final num? undersizedTargetI;
 
   // FFmpeg loudnorm 滤镜的标准有效范围（https://ffmpeg.org/ffmpeg-filters.html#loudnorm）
   static const double minTpValue = -9.0;
   static const double maxTpValue = 0.0;
 
   factory Volume.fromJson(Map<String, dynamic> json) {
+    num? finite(dynamic value) => value is num && value.isFinite ? value : null;
+    final scenes = json['multi_scene_args'];
+    num? scene(String key) => scenes is Map ? finite(scenes[key]) : null;
     return Volume(
-      measuredI: json["measured_i"] ?? 0,
-      measuredLra: json["measured_lra"] ?? 0,
-      measuredTp: json["measured_tp"] ?? 0,
-      measuredThreshold: json["measured_threshold"] ?? 0,
-      targetOffset: json["target_offset"] ?? 0,
-      targetI: json["target_i"] ?? 0,
-      targetTp: json["target_tp"] ?? 0,
-      // multiSceneArgs: json["multi_scene_args"] == null ? null : MultiSceneArgs.fromJson(json["multi_scene_args"]),
+      measuredI: finite(json['measured_i']) ?? 0,
+      measuredLra: finite(json['measured_lra']) ?? 0,
+      measuredTp: finite(json['measured_tp']),
+      measuredThreshold: finite(json['measured_threshold']) ?? 0,
+      targetOffset: finite(json['target_offset']) ?? 0,
+      targetI: finite(json['target_i']) ?? 0,
+      targetTp: finite(json['target_tp']) ?? 0,
+      normalTargetI: scene('normal_target_i'),
+      highDynamicTargetI: scene('high_dynamic_target_i'),
+      undersizedTargetI: scene('undersized_target_i'),
     );
   }
 
   Map<String, dynamic> toJson() => {
     'measured_i': measuredI,
     'measured_lra': measuredLra,
-    'measured_tp': measuredTp,
+    'measured_tp': ?measuredTp,
     'measured_threshold': measuredThreshold,
     'target_offset': targetOffset,
     'target_i': targetI,
     'target_tp': targetTp,
+    if (normalTargetI != null ||
+        highDynamicTargetI != null ||
+        undersizedTargetI != null)
+      'multi_scene_args': {
+        'normal_target_i': ?normalTargetI,
+        'high_dynamic_target_i': ?highDynamicTargetI,
+        'undersized_target_i': ?undersizedTargetI,
+      },
   };
 
   static Volume? fromCache(dynamic json) {
@@ -460,6 +479,7 @@ class Volume {
   }
 
   String format(Map<String, num> config) {
+    final measuredTp = this.measuredTp ?? 0;
     final lra = max(config['lra'] ?? 11, measuredLra);
     num i = config['i'] ?? targetI;
     final tp = min(
@@ -483,6 +503,6 @@ class Volume {
   bool get isNotEmpty =>
       measuredI != 0 ||
       measuredLra != 0 ||
-      measuredTp != 0 ||
+      (measuredTp ?? 0) != 0 ||
       measuredThreshold != 0;
 }

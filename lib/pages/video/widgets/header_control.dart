@@ -410,24 +410,24 @@ class HeaderControlState extends State<HeaderControl>
                     geometry: plPlayerController.windowsGeometry,
                     titleStyle: titleStyle,
                   ),
-                if (PlatformUtils.isMobile)
-                  if (plPlayerController.videoPlayerController
-                      case final player?)
-                    Builder(
-                      builder: (context) => ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.volume_up, size: 20),
-                        title: const Text('播放器音量'),
-                        subtitle: Text(
-                          '当前: ${Pref.playerVolume.toStringAsFixed(0)}%',
-                        ),
-                        onTap: () => showPlayerVolumeDialog(
-                          context,
-                          () => (context as Element).markNeedsBuild(),
-                          onChanged: player.setVolume,
-                        ),
+                if (PlatformUtils.isMobile &&
+                    plPlayerController.videoPlayerController != null)
+                  Builder(
+                    builder: (context) => ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.volume_up, size: 20),
+                      title: const Text('播放器音量'),
+                      subtitle: Text(
+                        '当前: ${Pref.playerVolume.toStringAsFixed(0)}%',
+                      ),
+                      onTap: () => showPlayerVolumeDialog(
+                        context,
+                        () => (context as Element).markNeedsBuild(),
+                        onChanged: (_) =>
+                            plPlayerController.applyPlayerVolume(),
                       ),
                     ),
+                  ),
                 if (!isFileSource)
                   ListTile(
                     dense: true,

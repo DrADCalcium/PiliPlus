@@ -844,7 +844,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         await _releaseOutput();
         if (!current()) return;
       }
-      await _createVideoController(dataSource, seekTo, volume, rotate, native);
+      await _createVideoController(
+        dataSource,
+        seekTo,
+        volume,
+        rotate,
+        native,
+        current,
+      );
       if (!current()) return;
       if (_videoController case final WindowsOutput output) {
         final failure = await output.checkOutput(
@@ -978,12 +985,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     );
 
     try {
-      // >100% 的音量走 af 增益+限幅，避免直接放大 mpv volume 导致削波
-      await setVolumeCapped(
-        player,
-        PlatformUtils.isMobile ? Pref.playerVolume / 100 : volume.value,
-      );
-
       assert(_videoController == null);
 
       _videoController = hwnd == null
@@ -1030,6 +1031,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Volume? volume,
     int? rotate,
     bool native,
+    bool Function() current,
   ) async {
     isBuffering.value = false;
     _heartDuration = 0;
@@ -1089,11 +1091,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             // '!delay_open,media_type=audio;'
             '%${isFileSource ? utf8.encode(audio).length : audio.length}%$audio');
       }
-      audioFilterExtras(volume, map: extras);
     }
 
     assert(!isLive || seekTo == null);
-    if (_playerCount == 0) return;
+    if (!current()) return;
+    await prepareAudio(
+      player,
+      extras,
+      isLive ? null : volume,
+      config: isLive ? '0' : AudioNormalization.activeConfig,
+      hasAudioTrack: dataSource.audioSource?.isNotEmpty == true,
+      ratio: isMuted ? 0 : _playerVolume,
+    );
+    if (!current()) return;
     await player.open(
       Media(
         video,
@@ -1109,8 +1119,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return null;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
-      var media = ctr.current.last;
-      if (!isLive) media = media.copyWith(start: ctr.state.position);
+      final last = ctr.current.last;
+      final extras = <String, String>{...?last.extras};
+      addCurrentGain(extras);
+      final media = last.copyWith(
+        start: isLive ? null : ctr.state.position,
+        extras: extras,
+      );
       return ctr.open(media, play: isLive || ctr.state.playing || _autoPlay);
     }
     return null;
@@ -1278,7 +1293,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               event.startsWith("Failed to open https://") ||
               event.startsWith("Can not open external file https://")) {
             _networkRetry?.cancel();
-            _networkRetry = Timer(const Duration(seconds: 3), refreshPlayer);
+            final session = _session;
+            _networkRetry = Timer(const Duration(seconds: 3), () {
+              if (_session == session &&
+                  identical(player, _videoPlayerController)) {
+                refreshPlayer();
+              }
+            });
           }
           return;
         }
@@ -1422,6 +1443,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool volumeInterceptEventStream = false;
 
   final double maxVolume = PlatformUtils.isDesktop ? Pref.maxVolume : 1.0;
+  double get _playerVolume =>
+      PlatformUtils.isMobile ? Pref.playerVolume / 100 : volume.value;
+
+  void applyPlayerVolume() {
+    setVolumeCapped(_videoPlayerController, isMuted ? 0 : _playerVolume);
+  }
+
   Future<void> setVolume(double volume, {bool showIndicator = true}) async {
     if (showIndicator) {
       volumeIndicator.value = true;
@@ -1439,7 +1467,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       this.volume.value = volume;
       try {
         if (PlatformUtils.isDesktop) {
-          await setVolumeCapped(_videoPlayerController, volume);
+          await setVolumeCapped(_videoPlayerController, isMuted ? 0 : volume);
         } else {
           await Future.wait<void>([
             if (FlutterVolumeController.showSystemUI)

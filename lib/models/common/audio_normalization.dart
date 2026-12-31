@@ -21,11 +21,13 @@ enum AudioNormalization {
     '0' => disable.title,
     '1' => dynaudnorm.title,
     '2' => loudnorm.title,
+    standard => '静态均衡（推荐）',
+    highDynamic => '高动态均衡',
     _ => config,
   };
 
   static String getParamFromConfig(String config) => switch (config) {
-    '0' => disable.param,
+    '0' || standard || highDynamic => disable.param,
     '1' => dynaudnorm.param,
     '2' => loudnorm.param,
     _ => config,
@@ -54,81 +56,150 @@ enum AudioNormalization {
       );
     }
   }
+
+  static const standard = '4';
+  static const highDynamic = '5';
+
+  static bool isStatic(String config) =>
+      config == standard || config == highDynamic;
+
+  static bool get supportsStatic => Platform.isAndroid || Platform.isWindows;
+
+  static String get activeConfig {
+    final config = Pref.audioNormalization;
+    if (isStatic(config) ? supportsStatic : Platform.isAndroid) return config;
+    return '0';
+  }
+}
+
+/// 一条媒体的固定响度补偿。真峰值余量也约束没有限幅器时的手动放大。
+class StaticGain {
+  const StaticGain._(this.db, this.headroom);
+
+  static const none = StaticGain._(0, 0);
+  final double db;
+  final double headroom;
+
+  static StaticGain calculate(Volume? volume, String config) {
+    if (volume == null || !AudioNormalization.isStatic(config)) return none;
+    final measured = volume.measuredI;
+    final threshold = volume.undersizedTargetI;
+    final floor = threshold != null && threshold >= -70 && threshold < 0
+        ? threshold
+        : -28;
+    if (!measured.isFinite || measured >= 0 || measured < floor) return none;
+
+    // 忽略无效的目标值，旧缓存可能只有 target_i。
+    num? target(num? value) =>
+        value != null && value >= -70 && value <= -5 ? value : null;
+    final desired = config == AudioNormalization.highDynamic
+        ? target(volume.highDynamicTargetI) ?? -18
+        : target(volume.normalTargetI) ?? target(volume.targetI) ?? -14;
+    final peak = volume.measuredTp;
+    final headroom = peak != null && peak.isFinite && peak >= -99
+        ? (-1.0 - peak).clamp(0.0, 12.0).toDouble()
+        : 0.0;
+    return StaticGain._(
+      math.min((desired - measured).toDouble(), headroom),
+      headroom,
+    );
+  }
+}
+
+/// mpv 音量是三次方曲线。超过 100% 时合并手动和静态增益，避免限幅后再次放大。
+class PlaybackVolume {
+  const PlaybackVolume._(this.volume, this.gainDb, this.limiter);
+
+  final double volume;
+  final double gainDb;
+  final String? limiter;
+
+  factory PlaybackVolume(
+    double ratio,
+    StaticGain gain, {
+    required bool hasLimiter,
+  }) {
+    assert(ratio >= 0);
+    if (ratio <= 1) return PlaybackVolume._(ratio * 100, gain.db, null);
+
+    final db = gain.db + 60 * math.log(ratio) / math.ln10;
+    if (db <= 0) return PlaybackVolume._(100, db, null);
+    // Windows 预编译库没有 alimiter。没有可信真峰值时不额外放大。
+    if (!hasLimiter) {
+      return PlaybackVolume._(100, math.min(db, gain.headroom), null);
+    }
+
+    // 以 0.5 dB 为步长，避免拖动时频繁重建滤镜。level_in 上限为 64，
+    // 300% 叠加 +12 dB 时拆出两倍输出增益，并按比例降低限幅阈值。
+    final factor = math.pow(10, (db * 2).round() / 40);
+    final filter = factor > 64
+        ? 'alimiter=level_in=${(factor / 2).toStringAsFixed(3)}:level_out=2:limit=0.5:level=0'
+        : 'alimiter=level_in=${factor.toStringAsFixed(3)}:limit=1:level=0';
+    return PlaybackVolume._(100, 0, filter);
+  }
 }
 
 mixin AudioNormalizationMixin {
-  late final _audioNormalization = Pref.audioNormalization;
-  late final enableAudioNormalization =
-      Platform.isAndroid && _audioNormalization != '0';
-  late final _param = AudioNormalization.getParamFromConfig(
-    _audioNormalization,
-  );
+  bool get enableAudioNormalization => AudioNormalization.activeConfig != '0';
+  bool get hasAudioLimiter => !Platform.isWindows;
+  bool get supportsVolumeGain => AudioNormalization.supportsStatic;
 
-  static const _kNormalizationKey = 'lavfi-complex';
-
-  Map<String, String>? audioFilterExtras(
-    Volume? volume, {
-    Map<String, String>? map,
-  }) {
-    if (!enableAudioNormalization) return map;
-    var audioNormalization = AudioNormalization.parse(volume, _param);
-    if (audioNormalization.isEmpty) return map;
-    audioNormalization = '"[aid1] $audioNormalization [ao]"';
-    if (map != null) {
-      map[_kNormalizationKey] = audioNormalization;
-      return map;
-    }
-    return {_kNormalizationKey: audioNormalization};
-  }
-
+  StaticGain _gain = StaticGain.none;
   String? _alimiter;
+  double _mpvGain = 0;
 
-  /// mpv 的 volume 属性是三次方曲线（`gain = (volume / 100) ^ 3`），且这层
-  /// 增益直接乘在 PCM 样值上：200% 就是 8 倍（+18dB），300% 是 27 倍
-  /// （+28.6dB）。B 站音频峰值本就接近满刻度，放大后越过 0dBFS 被硬削波，
-  /// 听感就是粗糙、发闷、带毛刺。
-  ///
-  /// 这里让 mpv 的 volume 恒 <= 100，把 >100% 的增益挪进 af 滤镜链，用
-  /// alimiter 自身的 level_in 放大、再限幅在 0dBFS 以内。增益按 mpv 原来的
-  /// 三次方曲线换算，听感响度与旧版一致，只是不再破音。
-  ///
-  /// 只用 alimiter 是因为 Android 版 media_kit 自带的 libmpv 只编进了
-  /// alimiter / aresample / equalizer / dynaudnorm / loudnorm 几个音频滤镜，
-  /// 没有 libavfilter 的 volume 滤镜，用它会导致整条音频链初始化失败（静音）。
-  ///
-  /// mpv 的 af 链作用在 lavfi-complex（音频归一化）之后、实际输出之前
-  /// （见 mpv 手册 --lavfi-complex 一节），两层互不冲突。
-  ///
-  /// [volume] 为线性倍数，1.0 即 100%
-  Future<void>? setVolumeCapped(Player? player, double volume) {
-    assert(volume >= 0);
-    if (player == null) return null;
-    final boost = _boostAf(volume);
-    if (boost == null) {
-      if (_alimiter != null) {
-        player.setProperty('af', '');
-        _alimiter = null;
-      }
-      return player.setVolume(volume * 100);
-    } else {
-      // 拖动音量时增益连续变化，重建滤镜链开销偏大，
-      // 增益按 0.5dB 取整，值未变化时跳过
-      if (_alimiter != boost) {
-        player.setProperty('af', boost);
-        _alimiter = boost;
-      }
-      return player.setVolume(100);
+  Future<void> prepareAudio(
+    Player player,
+    Map<String, String> extras,
+    Volume? volume, {
+    required String config,
+    required bool hasAudioTrack,
+    required double ratio,
+  }) {
+    _gain = StaticGain.calculate(volume, config);
+    if (hasAudioTrack &&
+        config != '0' &&
+        !AudioNormalization.isStatic(config)) {
+      final filter = AudioNormalization.parse(
+        volume,
+        AudioNormalization.getParamFromConfig(config),
+      );
+      if (filter.isNotEmpty) extras['lavfi-complex'] = '"[aid1] $filter [ao]"';
+    }
+    return setVolumeCapped(player, ratio, opening: extras)!;
+  }
+
+  // 重试复用原 Media，期间用户可能已经调整过播放器音量。
+  void addCurrentGain(Map<String, String> extras) {
+    if (supportsVolumeGain) {
+      extras['volume-gain'] = _mpvGain.toStringAsFixed(4);
     }
   }
 
-  /// [volume] > 1.0 时返回防削波的增益滤镜串，否则返回 null。
-  ///
-  /// level=0 关闭 alimiter 的自动电平（不做归一化），limit=1 即 0dBFS。
-  static String? _boostAf(double volume) {
-    if (volume <= 1.0) return null;
-    // mpv 的音量是三次方曲线：gain = v^3
-    final db = (60 * math.log(volume) / math.ln10 * 2).round() / 2;
-    final gain = math.pow(10, db / 20).toDouble();
-    return 'alimiter=level_in=${gain.toStringAsFixed(3)}:limit=1:level=0';
+  Future<void>? setVolumeCapped(
+    Player? player,
+    double ratio, {
+    Map<String, String>? opening,
+  }) {
+    if (player == null) return null;
+    final plan = PlaybackVolume(ratio, _gain, hasLimiter: hasAudioLimiter);
+    final previous = _mpvGain;
+    _mpvGain = plan.gainDb;
+    if (opening != null) {
+      addCurrentGain(opening);
+    } else if (_mpvGain < previous) {
+      player.setProperty('volume-gain', _mpvGain.toStringAsFixed(4));
+    }
+
+    // 新建播放器或重开媒体时，即使限幅参数相同也要重新应用。
+    if (_alimiter != plan.limiter ||
+        (opening != null && plan.limiter != null)) {
+      player.setProperty('af', plan.limiter ?? '');
+      _alimiter = plan.limiter;
+    }
+    if (opening == null && _mpvGain > previous) {
+      player.setProperty('volume-gain', _mpvGain.toStringAsFixed(4));
+    }
+    return player.setVolume(plan.volume);
   }
 }

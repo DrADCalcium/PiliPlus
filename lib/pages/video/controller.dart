@@ -954,7 +954,8 @@ class VideoDetailController extends GetxController
     defaultST = null;
   }
 
-  bool isQuerying = false;
+  Object? _activeQuery;
+  bool get isQuerying => _activeQuery != null;
 
   final languages = Rxn<List<LanguageItem>>();
   final currLang = Rxn<String>();
@@ -982,12 +983,12 @@ class VideoDetailController extends GetxController
     );
   }
 
-  Future<void> _supplementVideoQualities() async {
-    final quality = data.missingVideoQualityBelowHighest;
+  Future<void> _supplementVideoQualities(PlayUrlModel source) async {
+    final quality = source.missingVideoQualityBelowHighest;
     if (quality == -1) return;
     final result = await _getVideoUrl(quality);
     if (result case Success(:final response)) {
-      data.dash!.video!.merge(response.dash?.video);
+      source.dash!.video!.merge(response.dash?.video);
     }
   }
 
@@ -1005,21 +1006,26 @@ class VideoDetailController extends GetxController
     if (isQuerying) {
       return;
     }
-    isQuerying = true;
+    final query = _activeQuery = Object();
     try {
       await _queryVideoUrl(fromReset, autoFullScreenFlag);
     } finally {
-      isQuerying = false;
+      if (identical(_activeQuery, query)) _activeQuery = null;
     }
   }
 
   @pragma('vm:prefer-inline')
   Future<void> _queryVideoUrl(bool fromReset, bool autoFullScreenFlag) async {
+    final attempt = ++_selectionId;
+    final content = cid.value;
+    bool current() =>
+        !isClosed && attempt == _selectionId && content == cid.value;
     if (plPlayerController.enableSponsorBlock && isBlock && !fromReset) {
       querySponsorBlock(bvid: bvid, cid: cid.value);
     }
     if (PlatformUtils.isMobile || Platform.isLinux) {
       final isWiFi = await ConnectivityUtils.isWiFi;
+      if (!current()) return;
       if (plPlayerController.cacheVideoQa == null) {
         plPlayerController
           ..cacheVideoQa = isWiFi
@@ -1032,13 +1038,16 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
-    ++_selectionId;
     _selection = null;
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
+    if (!current()) return;
 
     if (result case Success(:final response)) {
+      if (response.dash != null) {
+        await _supplementVideoQualities(response);
+        if (!current()) return;
+      }
       data = response;
-      if (data.dash != null) await _supplementVideoQualities();
 
       languages.value = data.language?.items;
       currLang.value = data.curLanguage;
@@ -1442,6 +1451,8 @@ class VideoDetailController extends GetxController
   }
 
   void onReset({bool isStein = false}) {
+    _activeQuery = null;
+    ++_selectionId;
     if (isFileSource) {
       cacheLocalProgress();
     }

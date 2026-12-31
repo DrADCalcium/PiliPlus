@@ -43,14 +43,20 @@ List<SettingsModel> get playSettings => [
       title: '倾斜角度阈值',
       getSubtitle: () => '当前:「${Pref.angleDegrees}°」',
     ),
-  if (kDebugMode || Platform.isAndroid)
+  if (AudioNormalization.supportsStatic)
     NormalModel(
       title: '音量均衡',
       leading: const Icon(Icons.multitrack_audio),
       getSubtitle: () {
+        final config = AudioNormalization.activeConfig;
         final audioNormalization = AudioNormalization.getTitleFromConfig(
-          Pref.audioNormalization,
+          config,
         );
+        if (!AudioNormalization.loudnormRegExp.hasMatch(
+          AudioNormalization.getParamFromConfig(config),
+        )) {
+          return '当前:「$audioNormalization」';
+        }
         String fallback = Pref.fallbackNormalization;
         if (fallback == '0') {
           fallback = '';
@@ -594,15 +600,21 @@ Future<void> audioNormalization(
   final res = await showDialog<String>(
     context: context,
     builder: (context) {
-      String audioNormalization = fallback
+      final audioNormalization = fallback
           ? Pref.fallbackNormalization
-          : Pref.audioNormalization;
-      Set<String> values = {
+          : AudioNormalization.activeConfig;
+      final values = <String>{
         '0',
-        '1',
-        if (!fallback) '2',
-        audioNormalization,
-        '3',
+        if (!fallback) ...[
+          AudioNormalization.standard,
+          AudioNormalization.highDynamic,
+        ],
+        if (Platform.isAndroid) ...[
+          '1',
+          if (!fallback) '2',
+          audioNormalization,
+          '3',
+        ],
       };
       return SelectDialog<String>(
         title: fallback ? '服务器无loudnorm配置时使用' : '音量均衡',
@@ -612,16 +624,17 @@ Future<void> audioNormalization(
             .map(
               (e) => (
                 e,
-                switch (e) {
-                  '0' => AudioNormalization.disable.title,
-                  '1' => AudioNormalization.dynaudnorm.title,
-                  '2' => AudioNormalization.loudnorm.title,
-                  '3' => AudioNormalization.custom.title,
-                  _ => e,
-                },
+                e == '3'
+                    ? AudioNormalization.custom.title
+                    : AudioNormalization.getTitleFromConfig(e),
               ),
             )
             .toList(),
+        subtitleBuilder: (_, _, value) => switch (value) {
+          AudioNormalization.standard => const Text('统一不同视频的音量，保留原有强弱变化'),
+          AudioNormalization.highDynamic => const Text('目标响度较低，为音乐和番剧留出峰值余量'),
+          _ => null,
+        },
       );
     },
   );
